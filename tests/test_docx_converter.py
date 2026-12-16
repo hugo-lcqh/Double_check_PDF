@@ -121,6 +121,14 @@ def _setup_fake_windows_powershell(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     return ps_exe
 
 
+def _patch_posix_killpg(monkeypatch: pytest.MonkeyPatch, killpg_fn: Any) -> int:
+    """Patch os.killpg and signal.SIGKILL with raising=False for Windows compatibility."""
+    sigkill = int(getattr(signal, "SIGKILL", 9))
+    monkeypatch.setattr(os, "killpg", killpg_fn, raising=False)
+    monkeypatch.setattr(signal, "SIGKILL", sigkill, raising=False)
+    return sigkill
+
+
 class _FakePopen:
     """Configurable mock for subprocess.Popen supporting timeout, cancel, and kill tracking."""
 
@@ -326,6 +334,18 @@ class TestDetectDocxConverter:
         non_exec.write_bytes(b"not executable")
         non_exec.chmod(0o644)
         monkeypatch.setenv("PATH", str(bin_dir))
+
+        if os.name == "nt":
+            # Windows NTFS chmod(0o644) does not clear X_OK; simulate POSIX execute-bit check.
+            real_access = os.access
+            non_exec_resolved = non_exec.resolve()
+
+            def _fake_access(path: Any, mode: int, *args: Any, **kwargs: Any) -> bool:
+                if mode == os.X_OK and Path(path).resolve() == non_exec_resolved:
+                    return False
+                return real_access(path, mode, *args, **kwargs)
+
+            monkeypatch.setattr(os, "access", _fake_access)
 
         info = detect_docx_converter(platform="darwin", fixed_candidates=[])
         assert info == DocxConverterInfo(available=False, engine=None, executable_path=None)
@@ -644,7 +664,7 @@ class TestTimeoutCancelAndKillpg:
 
         fake_popen = _FakePopen(pid=55123, on_start=_on_start, wait_side_effect=_wait_timeout)
         monkeypatch.setattr(subprocess, "Popen", fake_popen)
-        monkeypatch.setattr(os, "killpg", _fake_killpg)
+        sigkill = _patch_posix_killpg(monkeypatch, _fake_killpg)
 
         # Advance monotonic clock deterministically past deadline on second check.
         ticks = iter([100.0, 100.0, 101.5])
@@ -662,7 +682,7 @@ class TestTimeoutCancelAndKillpg:
         assert result.pdf_bytes is None
         assert result.error_code == "DOCX_CONVERSION_TIMEOUT"
         assert result.warning
-        assert killpg_calls == [(55123, signal.SIGKILL)]
+        assert killpg_calls == [(55123, sigkill)]
         assert len(tmp_dirs) == 1
         assert not tmp_dirs[0].exists()
 
@@ -684,7 +704,7 @@ class TestTimeoutCancelAndKillpg:
 
         fake_popen = _FakePopen(pid=77123, wait_side_effect=_wait_timeout)
         monkeypatch.setattr(subprocess, "Popen", fake_popen)
-        monkeypatch.setattr(os, "killpg", _failing_killpg)
+        _patch_posix_killpg(monkeypatch, _failing_killpg)
 
         ticks = iter([10.0, 10.0, 12.0])
         monkeypatch.setattr(dc.time, "monotonic", lambda: next(ticks))
@@ -720,7 +740,7 @@ class TestTimeoutCancelAndKillpg:
 
         fake_popen = _FakePopen(pid=8888, wait_side_effect=_wait_timeout)
         monkeypatch.setattr(subprocess, "Popen", fake_popen)
-        monkeypatch.setattr(os, "killpg", _forbid_killpg)
+        _patch_posix_killpg(monkeypatch, _forbid_killpg)
 
         ticks = iter([50.0, 50.0, 55.0])
         monkeypatch.setattr(dc.time, "monotonic", lambda: next(ticks))
@@ -1016,7 +1036,7 @@ class TestTimeoutCancelAndKillpg:
 
         fake_popen = _FakePopen(pid=61234, on_start=_on_start, wait_side_effect=_wait_then_cancel)
         monkeypatch.setattr(subprocess, "Popen", fake_popen)
-        monkeypatch.setattr(os, "killpg", _fake_killpg)
+        sigkill = _patch_posix_killpg(monkeypatch, _fake_killpg)
 
         result = convert_docx_to_pdf(
             _make_minimal_docx(),
@@ -1027,7 +1047,7 @@ class TestTimeoutCancelAndKillpg:
         )
         assert result.success is False
         assert result.error_code == "DOCX_CONVERSION_CANCELLED"
-        assert killpg_calls == [(61234, signal.SIGKILL)]
+        assert killpg_calls == [(61234, sigkill)]
         assert len(tmp_dirs) == 1
         assert not tmp_dirs[0].exists()
 
@@ -1243,7 +1263,7 @@ class TestOutputValidationAndErrorFallback:
 
         fake_popen = _FakePopen(pid=91234, on_start=_on_start, wait_side_effect=_wait_boom)
         monkeypatch.setattr(subprocess, "Popen", fake_popen)
-        monkeypatch.setattr(os, "killpg", _fake_killpg)
+        sigkill = _patch_posix_killpg(monkeypatch, _fake_killpg)
 
         with pytest.raises(RuntimeError, match="unexpected interruption"):
             convert_docx_to_pdf(
@@ -1252,7 +1272,7 @@ class TestOutputValidationAndErrorFallback:
                 platform="darwin",
             )
 
-        assert killpg_calls == [(91234, signal.SIGKILL)]
+        assert killpg_calls == [(91234, sigkill)]
         assert len(tmp_dirs) == 1
         assert not tmp_dirs[0].exists()
 

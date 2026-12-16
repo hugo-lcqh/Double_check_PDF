@@ -607,7 +607,11 @@ def test_png_validator_rejects_animation_chunks(kind: bytes) -> None:
     assert validate_base64_png(base64.b64encode(animated).decode("ascii")) is None
 
 
-@pytest.mark.parametrize("pixels", [b"", b"\x00" * 65536, None])
+@pytest.mark.parametrize(
+    "pixels",
+    [b"", b"\x00" * 65536, None],
+    ids=["empty_pixel_data", "oversized_pixel_data", "corrupt_zlib_stream"],
+)
 def test_png_validator_checks_idat_data_after_container_crc(pixels: bytes | None) -> None:
     import zlib
 

@@ -95,11 +95,33 @@ _REALISTIC_VI_EN_CONTRACT_PAGES: tuple[str, ...] = (
 # ---------------------------------------------------------------------------
 
 
+def _find_pdfcheck_binary() -> Path:
+    """Locate the installed ``pdfcheck`` console script on POSIX and Windows."""
+    repo_root = Path(__file__).resolve().parents[1]
+    exe_dir = Path(sys.executable).parent
+    if sys.platform == "win32":
+        candidates = (
+            exe_dir / "pdfcheck.exe",
+            exe_dir / "pdfcheck",
+            repo_root / ".venv" / "Scripts" / "pdfcheck.exe",
+            repo_root / ".venv" / "Scripts" / "pdfcheck",
+        )
+    else:
+        candidates = (
+            exe_dir / "pdfcheck",
+            repo_root / ".venv" / "bin" / "pdfcheck",
+        )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise AssertionError(
+        "Expected installed pdfcheck binary; checked: " + ", ".join(str(p) for p in candidates)
+    )
+
+
 def _pdfcheck_cli_prefix() -> list[str]:
     """Return the installed ``pdfcheck`` console script path in the active venv."""
-    pdfcheck_bin = Path(sys.executable).parent / "pdfcheck"
-    assert pdfcheck_bin.is_file(), f"Expected installed pdfcheck binary at {pdfcheck_bin}"
-    return [str(pdfcheck_bin)]
+    return [str(_find_pdfcheck_binary())]
 
 
 def _run_cli_compare(
@@ -109,7 +131,14 @@ def _run_cli_compare(
 ) -> subprocess.CompletedProcess[str]:
     """Execute ``pdfcheck compare`` end-to-end as a real subprocess."""
     cmd = [*_pdfcheck_cli_prefix(), "compare", str(orig_path), str(mod_path), *extra_args]
-    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
 
 
 def _assert_security_headers(response: Any) -> None:
@@ -960,9 +989,13 @@ def test_e2e_scenario_8_html_report_self_contained_and_xss_safe_cli_and_api(
     _assert_html_self_contained_and_xss_safe(forged_resp.text)
     assert "Dữ liệu ảnh base64 PNG không hợp lệ" in forged_resp.text
 
-    # CLI --output-html with XSS filenames (POSIX-safe, no '/') and XSS PDF payloads
-    p_orig = tmp_path / "hop_dong_<img src=x onerror=alert(1)>.pdf"
-    p_mod = tmp_path / 'tra_ve_"><svg onload=alert(2)>.pdf'
+    # CLI --output-html with XSS filenames (OS-safe, no illegal path chars) and XSS PDF payloads
+    if sys.platform == "win32":
+        p_orig = tmp_path / "hop_dong_'onerror=alert(1)'.pdf"
+        p_mod = tmp_path / "tra_ve_'onload=alert(2)'.pdf"
+    else:
+        p_orig = tmp_path / "hop_dong_<img src=x onerror=alert(1)>.pdf"
+        p_mod = tmp_path / 'tra_ve_"><svg onload=alert(2)>.pdf'
     cli_html_out = tmp_path / "cli_report.html"
     p_orig.write_bytes(orig_bytes)
     p_mod.write_bytes(mod_bytes)
@@ -1382,10 +1415,10 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
     for err_code in (*ERROR_STATUS_CODES.keys(), *DOCX_ERROR_STATUS_CODES.keys()):
         assert err_code in js_text, f"Error code '{err_code}' missing from app.js"
 
-    # Also verify static files match STATIC_DIR
-    assert (STATIC_DIR / "index.html").read_text(encoding="utf-8") == html_text
-    assert (STATIC_DIR / "styles.css").read_text(encoding="utf-8") == css_text
-    assert (STATIC_DIR / "app.js").read_text(encoding="utf-8") == js_text
+    # Also verify static files match STATIC_DIR (compare raw bytes so Windows CRLF checkouts match)
+    assert resp_index.content == (STATIC_DIR / "index.html").read_bytes()
+    assert resp_css.content == (STATIC_DIR / "styles.css").read_bytes()
+    assert resp_js.content == (STATIC_DIR / "app.js").read_bytes()
     assert "function api_compare" not in js_text  # sanity guard
     assert len(inspect.signature(app.router.routes[-1].endpoint).parameters) >= 0
 

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import io
 import os
+import re
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -13,14 +15,21 @@ import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 _WINDOWS_UNICODE_FONT_NAMES: tuple[str, ...] = (
-    "arial.ttf",
     "segoeui.ttf",
     "tahoma.ttf",
+    "calibri.ttf",
+    "verdana.ttf",
+    "arial.ttf",
     "times.ttf",
 )
 _WINDOWS_FONTS_DIR = (
     Path(os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows") / "Fonts"
 )
+
+_FONT_PROBE_TEXT: str = "Hợp đồng A - B 100"
+_FONT_PROBE_HIDDEN_TEXT: str = "\u200b\u202e\u0430\u0435\u043e"
+_TOUNICODE_NBSP_RE = re.compile(rb"(?m)^(<[0-9a-fA-F]+>[ \t]+)<00[aA]0>([ \t]*\r?)$")
+_TOUNICODE_SHY_RE = re.compile(rb"(?m)^(<[0-9a-fA-F]+>[ \t]+)<00[aA][dD]>([ \t]*\r?)$")
 
 _UNICODE_FONT_CANDIDATES: tuple[str, ...] = (
     "/System/Library/Fonts/Helvetica.ttc",
@@ -70,8 +79,8 @@ SAMPLE_SCANNED_CONTRACT_PAGES: tuple[str, ...] = (
 )
 
 
-def resolve_unicode_font_path() -> str | None:
-    """Return the first available system TrueType/TTC font supporting Vietnamese and Unicode."""
+def _iter_unicode_font_candidates() -> list[str]:
+    """Return ordered candidate paths for system TrueType/TTC Unicode fonts."""
     candidates: list[str] = list(_UNICODE_FONT_CANDIDATES)
     windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot")
     if windir:
@@ -80,8 +89,74 @@ def resolve_unicode_font_path() -> str | None:
             font_path = str(runtime_fonts_dir / font_name)
             if font_path not in candidates:
                 candidates.append(font_path)
-    for candidate in candidates:
-        if Path(candidate).is_file():
+    return candidates
+
+
+def _patch_font_tounicode_collisions(doc: pymupdf.Document, font_xref: int) -> None:
+    """Repair MuPDF ToUnicode reverse-cmap collisions (U+00A0->U+0020, U+00AD->U+002D)."""
+    tounicode_key = doc.xref_get_key(font_xref, "ToUnicode")
+    if tounicode_key[0] != "xref":
+        return
+    tounicode_xref = int(tounicode_key[1].split()[0])
+    raw = doc.xref_stream(tounicode_xref)
+    if not raw or b"begincmap" not in raw:
+        return
+    patched = _TOUNICODE_NBSP_RE.sub(rb"\1<0020>\2", raw)
+    patched = _TOUNICODE_SHY_RE.sub(rb"\1<002d>\2", patched)
+    if patched != raw:
+        doc.update_stream(tounicode_xref, patched)
+
+
+@lru_cache(maxsize=None)
+def _font_preserves_probe_text(
+    font_path: str,
+    *,
+    require_hidden_controls: bool = False,
+    patch_collisions: bool = False,
+) -> bool:
+    """Verify a font round-trips Vietnamese, ASCII space, and ASCII hyphen cleanly in PyMuPDF."""
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=595.0, height=842.0)
+        font_xref = page.insert_font(fontname="probe", fontfile=font_path)
+        if patch_collisions:
+            _patch_font_tounicode_collisions(doc, font_xref)
+        page.insert_text((50.0, 60.0), _FONT_PROBE_TEXT, fontname="probe", fontsize=11.0)
+        if require_hidden_controls:
+            page.insert_text((50.0, 80.0), _FONT_PROBE_HIDDEN_TEXT, fontname="probe", fontsize=11.0)
+        extracted = page.get_text("text", flags=pymupdf.TEXT_PRESERVE_WHITESPACE)
+    except Exception:
+        return False
+    finally:
+        doc.close()
+
+    if "\xa0" in extracted or "\u00ad" in extracted or _FONT_PROBE_TEXT not in extracted:
+        return False
+    if require_hidden_controls and not all(ch in extracted for ch in _FONT_PROBE_HIDDEN_TEXT):
+        return False
+    return True
+
+
+def resolve_unicode_font_path() -> str | None:
+    """Return the first system TrueType/TTC font that cleanly preserves Vietnamese and ASCII."""
+    existing = [candidate for candidate in _iter_unicode_font_candidates() if Path(candidate).is_file()]
+    for candidate in existing:
+        if _font_preserves_probe_text(candidate, require_hidden_controls=True):
+            return candidate
+    for candidate in existing:
+        if _font_preserves_probe_text(candidate, require_hidden_controls=False):
+            return candidate
+    return None
+
+
+def _resolve_patchable_unicode_font_path() -> str | None:
+    """Fallback for platforms where installed TTFs collide U+0020/U+00A0 or U+002D/U+00AD GIDs."""
+    existing = [candidate for candidate in _iter_unicode_font_candidates() if Path(candidate).is_file()]
+    for candidate in existing:
+        if _font_preserves_probe_text(candidate, require_hidden_controls=True, patch_collisions=True):
+            return candidate
+    for candidate in existing:
+        if _font_preserves_probe_text(candidate, require_hidden_controls=False, patch_collisions=True):
             return candidate
     return None
 
@@ -92,12 +167,17 @@ def _register_page_font(page: pymupdf.Page) -> str:
     if font_path is not None:
         page.insert_font(fontname="testuni", fontfile=font_path)
         return "testuni"
+    fallback_path = _resolve_patchable_unicode_font_path()
+    if fallback_path is not None:
+        font_xref = page.insert_font(fontname="testuni", fontfile=fallback_path)
+        _patch_font_tounicode_collisions(page.parent, font_xref)
+        return "testuni"
     return "helv"
 
 
 def _load_pil_font(font_size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     """Load a Pillow TrueType font with Vietnamese/English glyphs, else default bitmap font."""
-    font_path = resolve_unicode_font_path()
+    font_path = resolve_unicode_font_path() or _resolve_patchable_unicode_font_path()
     if font_path is not None:
         try:
             return ImageFont.truetype(font_path, size=font_size)

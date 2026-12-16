@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import ctypes
 import importlib
 import ipaddress
@@ -17,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import IO, Any
 
 from pdf_checker import __version__
@@ -38,7 +39,68 @@ EXIT_ERROR: int = 1
 EXIT_INVALID_INPUT: int = 2
 
 _ATTACH_PARENT_PROCESS: int = 0xFFFFFFFF
-_FALLBACK_STREAMS: list[IO[str]] = []
+
+
+class _NonTtyStreamWrapper:
+    """Wrap a fallback stream (such as ``os.devnull``) so ``isatty()`` always returns ``False``."""
+
+    def __init__(self, stream: IO[str]) -> None:
+        self._stream = stream
+
+    @property
+    def encoding(self) -> str:
+        return self._stream.encoding
+
+    @property
+    def closed(self) -> bool:
+        return self._stream.closed
+
+    def write(self, data: str) -> int:
+        return self._stream.write(data)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        self._stream.writelines(lines)
+
+    def flush(self) -> None:
+        self._stream.flush()
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def fileno(self) -> int:
+        return self._stream.fileno()
+
+    def readable(self) -> bool:
+        return self._stream.readable()
+
+    def writable(self) -> bool:
+        return self._stream.writable()
+
+    def seekable(self) -> bool:
+        return self._stream.seekable()
+
+    def isatty(self) -> bool:
+        return False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+_FALLBACK_STREAMS: list[IO[str] | _NonTtyStreamWrapper] = []
+
+
+def _close_fallback_streams() -> None:
+    """Close any fallback stdio streams opened for windowed execution."""
+    while _FALLBACK_STREAMS:
+        stream = _FALLBACK_STREAMS.pop()
+        try:
+            if not stream.closed:
+                stream.close()
+        except OSError:
+            pass
+
+
+atexit.register(_close_fallback_streams)
 
 
 def _load_win32_kernel32() -> Any:
@@ -54,10 +116,10 @@ def _load_win32_kernel32() -> Any:
 
 
 def _ensure_stdio_streams() -> None:
-    """Replace ``None`` stdio streams with ``os.devnull`` in windowed PyInstaller builds."""
+    """Replace ``None`` stdio streams with non-TTY ``os.devnull`` in windowed PyInstaller builds."""
     for attr in ("stdout", "stderr"):
         if getattr(sys, attr, None) is None:
-            stream = open(os.devnull, "w", encoding="utf-8")
+            stream = _NonTtyStreamWrapper(open(os.devnull, "w", encoding="utf-8"))
             _FALLBACK_STREAMS.append(stream)
             setattr(sys, attr, stream)
 

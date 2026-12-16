@@ -1770,7 +1770,11 @@ def test_open_docx_zip_safely_rejects_zip_bombs_and_ratio(
     ],
 )
 def test_open_docx_zip_safely_rejects_path_traversal(bad_path: str) -> None:
-    malicious = _build_minimal_docx(extra_entries=[(bad_path, b"<x/>")])
+    import zipfile
+
+    info = zipfile.ZipInfo()
+    info.filename = bad_path
+    malicious = _build_minimal_docx(extra_entries=[(info, b"<x/>")])
     with pytest.raises(PdfSecurityError) as exc:
         security.open_docx_zip_safely(malicious, "traversal.docx")
     assert exc.value.error_code == "CORRUPT_DOCX"

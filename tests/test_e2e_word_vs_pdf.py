@@ -243,10 +243,15 @@ def _install_mock_converter(
             executable_path=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
         )
     elif engine == "libreoffice":
+        lo_path = (
+            r"C:\Program Files\LibreOffice\program\soffice.exe"
+            if sys.platform == "win32"
+            else "/usr/bin/soffice"
+        )
         info = DocxConverterInfo(
             available=True,
             engine="libreoffice",
-            executable_path="/usr/bin/soffice",
+            executable_path=lo_path,
         )
     else:
         raise ValueError(f"Unexpected mock engine: {engine!r}")
@@ -376,13 +381,38 @@ def _assert_html_self_contained_and_xss_safe(html_text: str) -> None:
     assert auditor.forbidden_findings == [], f"Unsafe HTML constructs: {auditor.forbidden_findings}"
 
 
+def _find_pdfcheck_binary() -> Path:
+    """Locate the installed ``pdfcheck`` console script on POSIX and Windows."""
+    repo_root = Path(__file__).resolve().parents[1]
+    exe_dir = Path(sys.executable).parent
+    if sys.platform == "win32":
+        candidates = (
+            exe_dir / "pdfcheck.exe",
+            exe_dir / "pdfcheck",
+            repo_root / ".venv" / "Scripts" / "pdfcheck.exe",
+            repo_root / ".venv" / "Scripts" / "pdfcheck",
+        )
+    else:
+        candidates = (
+            exe_dir / "pdfcheck",
+            repo_root / ".venv" / "bin" / "pdfcheck",
+        )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise AssertionError(
+        "Missing pdfcheck binary; checked: " + ", ".join(str(p) for p in candidates)
+    )
+
+
 def _run_cli_subprocess(*args: str) -> subprocess.CompletedProcess[str]:
-    pdfcheck_bin = Path(sys.executable).parent / "pdfcheck"
-    assert pdfcheck_bin.is_file(), f"Missing pdfcheck binary at {pdfcheck_bin}"
+    pdfcheck_bin = _find_pdfcheck_binary()
     return subprocess.run(
         [str(pdfcheck_bin), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
 

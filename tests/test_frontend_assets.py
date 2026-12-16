@@ -514,7 +514,13 @@ def test_app_js_passes_node_syntax_check() -> None:
     node_bin = shutil.which("node")
     if node_bin is None:
         pytest.skip("node executable not installed in environment")
-    proc = subprocess.run([node_bin, "--check", str(APP_JS)], capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        [node_bin, "--check", str(APP_JS)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
     assert proc.returncode == 0, f"app.js failed node --check:\n{proc.stderr}"
 
 
@@ -543,7 +549,10 @@ def test_ux_fixes_static_contracts(assets: dict[str, str]) -> None:
     assert "Hiện tất cả" in js
 
 
-def test_ux_fixes_runtime_behavior_in_node_vm(assets: dict[str, str]) -> None:
+def test_ux_fixes_runtime_behavior_in_node_vm(
+    assets: dict[str, str],
+    tmp_path: Path,
+) -> None:
     """Execute app.js in Node VM against index.html DOM to verify UX-1, UX-2, UX-3, and UX-5."""
     node_bin = shutil.which("node")
     if node_bin is None:
@@ -554,8 +563,8 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
 
-const htmlPath = process.argv[1];
-const jsPath = process.argv[2];
+const htmlPath = process.argv[2];
+const jsPath = process.argv[3];
 const htmlText = fs.readFileSync(htmlPath, "utf8");
 const jsCode = fs.readFileSync(jsPath, "utf8");
 
@@ -1292,10 +1301,13 @@ function makeBaseReport(overrides) {
 });
 """
 
+    runner_script = tmp_path / "ux_vm_runner.cjs"
+    runner_script.write_text(node_script, encoding="utf-8")
     proc = subprocess.run(
-        [node_bin, "-e", node_script, str(INDEX_HTML), str(APP_JS)],
+        [node_bin, str(runner_script), str(INDEX_HTML), str(APP_JS)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert proc.returncode == 0, f"Node VM UX runtime tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
