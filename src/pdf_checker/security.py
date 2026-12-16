@@ -2,21 +2,31 @@
 
 from __future__ import annotations
 
+import codecs
+import ctypes
 import math
 import os
 import re
-import resource
+import stat
 import sys
+import unicodedata
+import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
+import zipfile
+import zlib
 from bisect import bisect_right
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack, asynccontextmanager
 from io import BytesIO
 from pathlib import PurePosixPath, PureWindowsPath
 from struct import Struct
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import pymupdf
 from starlette.datastructures import FormData, Headers, UploadFile
+
+if TYPE_CHECKING:
+    from pdf_checker.models import DocumentFormat, DocumentSide, WorkBudget
 
 try:
     from python_multipart.exceptions import MultipartParseError
@@ -26,10 +36,13 @@ except ImportError:  # python-multipart 0.0.12 used the original package name.
     from multipart.multipart import MultipartParser, parse_options_header
 
 PDF_MAGIC: bytes = b"%PDF-"
+DOCX_MAGIC: bytes = b"PK\x03\x04"
+OLE2_MAGIC: bytes = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 UPLOAD_CHUNK_SIZE: int = 65_536
 MAX_FILENAME_LENGTH: int = 180
 MAX_OCR_LANG_SEGMENTS: int = 5
 DEFAULT_FILENAME: str = "document.pdf"
+DEFAULT_DOCX_FILENAME: str = "document.docx"
 
 MAX_OCR_PAGES: int = 50
 MAX_RENDER_AXIS_PX: int = 3000
@@ -38,11 +51,21 @@ MAX_TOTAL_CHARS: int = 10_000_000
 MAX_PDF_OBJECTS = 100_000
 MAX_PDF_STREAM_BYTES = 32 * 1024 * 1024
 MAX_PDF_DECODED_BYTES = 128 * 1024 * 1024
+MAX_PDF_PAGE_IMAGE_DECODED_BYTES = 128 * 1024 * 1024
+MAX_PDF_TOTAL_IMAGE_DECODED_BYTES = 1024 * 1024 * 1024
 MAX_PDF_IMAGE_PIXELS = 16_000_000
 PDF_WORKER_MEMORY_BYTES = 1024 * 1024 * 1024
 MIN_DPI: int = 72
 MAX_DPI: int = 250
 DEFAULT_DPI: int = 120
+
+MAX_DOCX_ENTRIES: int = 2_000
+MAX_DOCX_MEMBER_BYTES: int = 16 * 1024 * 1024
+MAX_DOCX_UNCOMPRESSED_BYTES: int = 64 * 1024 * 1024
+MAX_DOCX_COMPRESSION_RATIO: int = 100
+DOCX_COMPRESSION_RATIO_MIN_BYTES: int = 65_536
+DOCX_MAX_XML_NODES: int = 500_000
+DOCX_MAX_XML_DEPTH: int = 256
 
 _OCR_LANG_RE = re.compile(r"^[a-z]{3}(?:\+[a-z]{3})*\Z")
 
@@ -86,6 +109,25 @@ ERROR_STATUS_CODES: dict[str, int] = {
     "INVALID_PAGE_NUMBER": 400,
 }
 
+DOCX_ERROR_STATUS_CODES: dict[str, int] = {
+    "INVALID_DOCX_MAGIC": 400,
+    "CORRUPT_DOCX": 400,
+    "UNSUPPORTED_DOC_FORMAT": 400,
+    "MODIFIED_MUST_BE_PDF": 400,
+    "VISUAL_DIFF_UNSUPPORTED_FOR_DOCX": 400,
+    "ENCRYPTED_DOCX": 422,
+    "MACRO_ENABLED_DOCX": 422,
+    "DOCX_RESOURCE_LIMIT": 413,
+    "DOCX_CONVERSION_FAILED": 500,
+}
+
+
+def get_error_status_code(error_code: str, default: int = 400) -> int:
+    """Resolve HTTP status code across PDF and DOCX error status tables."""
+    if error_code in ERROR_STATUS_CODES:
+        return ERROR_STATUS_CODES[error_code]
+    return DOCX_ERROR_STATUS_CODES.get(error_code, default)
+
 
 class PdfSecurityError(ValueError):
     """Structured security or input validation error with HTTP status code mapping."""
@@ -102,7 +144,7 @@ class PdfSecurityError(ValueError):
         self.status_code = (
             status_code
             if status_code is not None
-            else ERROR_STATUS_CODES.get(error_code, 400)
+            else get_error_status_code(error_code, 400)
         )
 
 
@@ -115,7 +157,7 @@ class AsyncReadableUpload(Protocol):
 
 
 MAX_FORM_FILES = 2
-MAX_FORM_FIELDS = 4
+MAX_FORM_FIELDS = 6
 MAX_FORM_FIELD_BYTES = 1024
 MAX_PART_HEADER_BYTES = 8192
 MAX_MULTIPART_OVERHEAD = 64 * 1024
@@ -276,18 +318,27 @@ async def read_multipart_in_memory(
 def sanitize_filename(filename: str | None) -> str:
     """Sanitize a user-supplied filename for display/metadata use only.
 
-    Strips null bytes, ASCII control characters (< 0x20, 0x7F), directory traversal
-    segments across POSIX and Windows path styles, and leading dots. Caps output at
-    180 characters and falls back to 'document.pdf'. Never use the returned string
-    to construct local filesystem paths.
+    Normalizes Unicode to NFC, strips null bytes, Unicode control characters
+    (category Cc, including ASCII < 0x20, 0x7F, and C1 0x80..0x9F), Unicode
+    format characters (category Cf, e.g. Bidi overrides and zero-width marks),
+    directory traversal segments across POSIX and Windows path styles, and
+    leading dots. Caps output at 180 characters and falls back to 'document.pdf'.
+    Never use the returned string to construct local filesystem paths.
     """
     if not filename or not isinstance(filename, str):
         return DEFAULT_FILENAME
 
-    # Remove null bytes and ASCII control characters first so they cannot obscure separators.
-    cleaned = "".join(ch for ch in filename if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+    # Remove null bytes, Unicode control (Cc) and format (Cf, e.g. Bidi/ZW) chars
+    # first so they cannot obscure separators or spoof filename display.
+    cleaned = "".join(
+        ch for ch in filename
+        if ord(ch) >= 0x20 and ord(ch) != 0x7F and unicodedata.category(ch) not in {"Cc", "Cf"}
+    )
     if not cleaned:
         return DEFAULT_FILENAME
+
+    # Normalize decomposed macOS NFD filenames (e.g. Vietnamese diacritics) to NFC.
+    cleaned = unicodedata.normalize("NFC", cleaned)
 
     # Extract basename across both Windows and POSIX path semantics.
     name = PureWindowsPath(cleaned).name
@@ -353,6 +404,775 @@ def validate_pdf_bytes(
         )
 
     return payload
+
+
+_OLE2_ENCRYPTED_MARKERS: tuple[bytes, ...] = (
+    "EncryptedPackage".encode("utf-16-le"),
+    "EncryptionInfo".encode("utf-16-le"),
+    b"EncryptedPackage",
+    b"EncryptionInfo",
+)
+_OLE2_LEGACY_DOC_MARKERS: tuple[bytes, ...] = (
+    "WordDocument".encode("utf-16-le"),
+    b"WordDocument",
+)
+_FORBIDDEN_XML_DTD_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_XML_DECL_ENCODING_RE = re.compile(
+    rb'^\s*<\?xml[^>]+encoding\s*=\s*["\']([A-Za-z0-9._-]+)["\']',
+    re.IGNORECASE,
+)
+
+
+def _has_ole2_encryption_markers(payload: bytes) -> bool:
+    return any(marker in payload for marker in _OLE2_ENCRYPTED_MARKERS)
+
+
+def _has_ole2_legacy_doc_markers(payload: bytes) -> bool:
+    return any(marker in payload for marker in _OLE2_LEGACY_DOC_MARKERS)
+
+
+def _unsupported_doc_error(safe_name: str) -> PdfSecurityError:
+    return PdfSecurityError(
+        f"File '{safe_name}' là định dạng Word cũ (.doc) không được hỗ trợ. "
+        "Vui lòng mở trong Word và chọn Save As / Lưu thành định dạng .docx rồi thử lại.",
+        error_code="UNSUPPORTED_DOC_FORMAT",
+        status_code=400,
+    )
+
+
+def _modified_must_be_pdf_error(safe_name: str) -> PdfSecurityError:
+    return PdfSecurityError(
+        f"File '{safe_name}' là tệp Word không hợp lệ cho ô 2 (Bản trả về). "
+        "Ô 2 bắt buộc là tệp PDF; vui lòng đặt tệp Word (.docx) vào ô 1 (Bản gốc).",
+        error_code="MODIFIED_MUST_BE_PDF",
+        status_code=400,
+    )
+
+
+def _encrypted_docx_error(safe_name: str) -> PdfSecurityError:
+    return PdfSecurityError(
+        f"File '{safe_name}' is password-protected/encrypted DOCX and cannot be processed.",
+        error_code="ENCRYPTED_DOCX",
+        status_code=422,
+    )
+
+
+def _macro_docx_error(safe_name: str) -> PdfSecurityError:
+    return PdfSecurityError(
+        f"File '{safe_name}' contains macros (.docm/VBA) and is rejected for security reasons.",
+        error_code="MACRO_ENABLED_DOCX",
+        status_code=422,
+    )
+
+
+def _is_macro_zip_member(lower_name: str) -> bool:
+    basename = lower_name.rsplit("/", 1)[-1]
+    return basename in {"vbaproject.bin", "vbadata.xml"} or lower_name.endswith(".docm")
+
+
+def _is_macro_content_type(content_type: str) -> bool:
+    lowered = content_type.lower()
+    return (
+        "macroenabled" in lowered
+        or "vbaproject" in lowered
+        or "vbadata" in lowered
+    )
+
+
+def _inspect_zip_for_ooxml(payload: bytes) -> tuple[bool, bool]:
+    """Inspect a ZIP central directory without decompressing any entries.
+
+    Returns (has_ooxml_markers, has_vba_member).
+    """
+    try:
+        with zipfile.ZipFile(BytesIO(payload), "r") as zf:
+            has_ooxml = False
+            has_vba = False
+            for info in zf.infolist():
+                lower = info.filename.lower()
+                if lower in {"[content_types].xml", "word/document.xml"}:
+                    has_ooxml = True
+                if _is_macro_zip_member(lower):
+                    has_vba = True
+            return has_ooxml, has_vba
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, ValueError, OSError):
+        return False, False
+
+
+def detect_document_format(
+    data: bytes,
+    filename: str = DEFAULT_FILENAME,
+    side: DocumentSide = "original",
+    max_bytes: int = MAX_FILE_SIZE_BYTES,
+) -> DocumentFormat:
+    """Detect whether uploaded bytes represent a PDF or DOCX while enforcing side rules."""
+    if side not in ("original", "modified"):
+        raise ValueError("side must be 'original' or 'modified'.")
+
+    safe_name = sanitize_filename(filename)
+    ext = PurePosixPath(safe_name).suffix.lower()
+
+    if not isinstance(data, (bytes, bytearray)):
+        error_code = "CORRUPT_DOCX" if (side == "original" and ext in {".docx", ".docm"}) else "CORRUPT_PDF"
+        raise PdfSecurityError(
+            f"File '{safe_name}' payload must be bytes.",
+            error_code=error_code,
+            status_code=400,
+        )
+
+    payload = bytes(data) if isinstance(data, bytearray) else data
+
+    if len(payload) == 0:
+        raise PdfSecurityError(
+            f"File '{safe_name}' is empty.",
+            error_code="EMPTY_FILE",
+            status_code=400,
+        )
+
+    if max_bytes <= 0 or len(payload) > max_bytes:
+        raise PdfSecurityError(
+            f"File '{safe_name}' exceeds maximum allowed size of {max_bytes} bytes.",
+            error_code="FILE_TOO_LARGE",
+            status_code=413,
+        )
+
+    if payload.startswith(PDF_MAGIC):
+        return "pdf"
+
+    if side == "modified":
+        if payload.startswith(DOCX_MAGIC):
+            has_ooxml, _ = _inspect_zip_for_ooxml(payload)
+            if has_ooxml or ext in {".docx", ".docm"}:
+                raise _modified_must_be_pdf_error(safe_name)
+        elif payload.startswith(OLE2_MAGIC):
+            if (
+                _has_ole2_encryption_markers(payload)
+                or _has_ole2_legacy_doc_markers(payload)
+                or ext in {".doc", ".docx", ".docm"}
+            ):
+                raise _modified_must_be_pdf_error(safe_name)
+        raise PdfSecurityError(
+            f"File '{safe_name}' does not have a valid %PDF- header.",
+            error_code="INVALID_PDF_MAGIC",
+            status_code=400,
+        )
+
+    # side == "original"
+    if payload.startswith(OLE2_MAGIC):
+        if _has_ole2_encryption_markers(payload) or ext in {".docx", ".docm"}:
+            raise _encrypted_docx_error(safe_name)
+        if _has_ole2_legacy_doc_markers(payload) or ext == ".doc":
+            raise _unsupported_doc_error(safe_name)
+        raise PdfSecurityError(
+            f"File '{safe_name}' does not have a valid %PDF- header.",
+            error_code="INVALID_PDF_MAGIC",
+            status_code=400,
+        )
+
+    if payload.startswith(DOCX_MAGIC):
+        if ext == ".docm":
+            raise _macro_docx_error(safe_name)
+        has_ooxml, has_vba = _inspect_zip_for_ooxml(payload)
+        if has_ooxml:
+            if has_vba:
+                raise _macro_docx_error(safe_name)
+            return "docx"
+        if ext == ".docx":
+            if has_vba:
+                raise _macro_docx_error(safe_name)
+            return "docx"
+        raise PdfSecurityError(
+            f"File '{safe_name}' does not have a valid %PDF- header.",
+            error_code="INVALID_PDF_MAGIC",
+            status_code=400,
+        )
+
+    if ext == ".docm":
+        raise _macro_docx_error(safe_name)
+    if ext == ".doc":
+        raise _unsupported_doc_error(safe_name)
+    if ext == ".docx":
+        raise PdfSecurityError(
+            f"File '{safe_name}' does not have a valid DOCX/ZIP header.",
+            error_code="INVALID_DOCX_MAGIC",
+            status_code=400,
+        )
+    raise PdfSecurityError(
+        f"File '{safe_name}' does not have a valid %PDF- header.",
+        error_code="INVALID_PDF_MAGIC",
+        status_code=400,
+    )
+
+
+def validate_docx_bytes(
+    data: bytes,
+    filename: str = DEFAULT_DOCX_FILENAME,
+    max_bytes: int = MAX_FILE_SIZE_BYTES,
+) -> bytes:
+    """Validate raw DOCX payload size, magic header, and reject OLE2/.doc/.docm."""
+    safe_name = sanitize_filename(filename)
+    ext = PurePosixPath(safe_name).suffix.lower()
+
+    if not isinstance(data, (bytes, bytearray)):
+        raise PdfSecurityError(
+            f"File '{safe_name}' payload must be bytes.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        )
+
+    payload = bytes(data) if isinstance(data, bytearray) else data
+
+    if len(payload) == 0:
+        raise PdfSecurityError(
+            f"File '{safe_name}' is empty.",
+            error_code="EMPTY_FILE",
+            status_code=400,
+        )
+
+    if max_bytes <= 0 or len(payload) > max_bytes:
+        raise PdfSecurityError(
+            f"File '{safe_name}' exceeds maximum allowed size of {max_bytes} bytes.",
+            error_code="FILE_TOO_LARGE",
+            status_code=413,
+        )
+
+    if payload.startswith(OLE2_MAGIC):
+        if _has_ole2_encryption_markers(payload) or ext in {".docx", ".docm"}:
+            raise _encrypted_docx_error(safe_name)
+        if _has_ole2_legacy_doc_markers(payload) or ext == ".doc":
+            raise _unsupported_doc_error(safe_name)
+        raise PdfSecurityError(
+            f"File '{safe_name}' does not have a valid DOCX/ZIP header.",
+            error_code="INVALID_DOCX_MAGIC",
+            status_code=400,
+        )
+
+    if ext == ".docm":
+        raise _macro_docx_error(safe_name)
+
+    if ext == ".doc" and not payload.startswith(DOCX_MAGIC):
+        raise _unsupported_doc_error(safe_name)
+
+    if not payload.startswith(DOCX_MAGIC):
+        raise PdfSecurityError(
+            f"File '{safe_name}' does not have a valid DOCX/ZIP header.",
+            error_code="INVALID_DOCX_MAGIC",
+            status_code=400,
+        )
+
+    return payload
+
+
+def _validate_zip_member_path(name: str, safe_filename: str) -> None:
+    if not name or "\x00" in name:
+        raise PdfSecurityError(
+            f"DOCX archive '{safe_filename}' contains an invalid member path.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        )
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
+        raise PdfSecurityError(
+            f"DOCX archive '{safe_filename}' contains control characters in member path.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        )
+    if (
+        "\\" in name
+        or name.startswith("/")
+        or (len(name) >= 2 and name[1] == ":")
+        or PureWindowsPath(name).drive
+    ):
+        raise PdfSecurityError(
+            f"DOCX archive '{safe_filename}' contains an unsafe absolute or backslash path.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        )
+    segments = [seg for seg in name.split("/") if seg != ""]
+    if any(seg in {".", ".."} for seg in segments):
+        raise PdfSecurityError(
+            f"DOCX archive '{safe_filename}' contains a path traversal member.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        )
+
+
+def read_docx_zip_member_limited(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo | str,
+    budget: WorkBudget | None = None,
+    max_member_bytes: int | None = None,
+) -> bytes:
+    """Stream-read a DOCX ZIP member in 64 KiB chunks with size, budget, and ratio limits."""
+    limit = MAX_DOCX_MEMBER_BYTES if max_member_bytes is None else max_member_bytes
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise PdfSecurityError(
+            "Invalid DOCX member size limit.",
+            error_code="DOCX_RESOURCE_LIMIT",
+            status_code=413,
+        )
+
+    if isinstance(info, str):
+        try:
+            member_info = zf.getinfo(info)
+        except KeyError as exc:
+            raise PdfSecurityError(
+                f"DOCX member '{info}' was not found in archive.",
+                error_code="CORRUPT_DOCX",
+                status_code=400,
+            ) from exc
+    else:
+        member_info = info
+
+    member_name = member_info.filename
+    if member_info.flag_bits & 0x1:
+        raise _encrypted_docx_error(member_name)
+
+    if member_info.file_size > limit:
+        raise PdfSecurityError(
+            f"DOCX member '{member_name}' exceeds maximum allowed size of {limit} bytes.",
+            error_code="DOCX_RESOURCE_LIMIT",
+            status_code=413,
+        )
+
+    compressed_size = member_info.compress_size
+    if member_info.file_size > DOCX_COMPRESSION_RATIO_MIN_BYTES and (
+        compressed_size <= 0
+        or member_info.file_size > compressed_size * MAX_DOCX_COMPRESSION_RATIO
+    ):
+        raise PdfSecurityError(
+            f"DOCX member '{member_name}' exceeds maximum compression ratio "
+            f"({MAX_DOCX_COMPRESSION_RATIO}:1).",
+            error_code="DOCX_RESOURCE_LIMIT",
+            status_code=413,
+        )
+
+    buf = bytearray()
+    try:
+        with zf.open(member_info, "r") as stream:
+            while True:
+                chunk = stream.read(UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                chunk_len = len(chunk)
+                new_total = len(buf) + chunk_len
+                if new_total > limit:
+                    raise PdfSecurityError(
+                        f"DOCX member '{member_name}' exceeds maximum allowed size of {limit} bytes.",
+                        error_code="DOCX_RESOURCE_LIMIT",
+                        status_code=413,
+                    )
+                if budget is not None and not budget.consume(chunk_len):
+                    raise PdfSecurityError(
+                        f"DOCX archive exceeds total uncompressed budget while reading '{member_name}'.",
+                        error_code="DOCX_RESOURCE_LIMIT",
+                        status_code=413,
+                    )
+                if new_total > DOCX_COMPRESSION_RATIO_MIN_BYTES and (
+                    compressed_size <= 0
+                    or new_total > compressed_size * MAX_DOCX_COMPRESSION_RATIO
+                ):
+                    raise PdfSecurityError(
+                        f"DOCX member '{member_name}' exceeds maximum compression ratio "
+                        f"({MAX_DOCX_COMPRESSION_RATIO}:1).",
+                        error_code="DOCX_RESOURCE_LIMIT",
+                        status_code=413,
+                    )
+                buf.extend(chunk)
+    except PdfSecurityError:
+        raise
+    except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, ValueError, OSError) as exc:
+        if isinstance(exc, RuntimeError) and "encrypted" in str(exc).lower():
+            raise _encrypted_docx_error(member_name) from exc
+        raise PdfSecurityError(
+            f"DOCX member '{member_name}' is corrupt or cannot be decompressed.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        ) from exc
+
+    return bytes(buf)
+
+
+_XML_LEADING_ASCII_BYTES: frozenset[int] = frozenset({
+    ord("<"),
+    ord(" "),
+    ord("\t"),
+    ord("\n"),
+    ord("\r"),
+})
+
+
+def _decode_ooxml_xml_bytes(raw_xml: bytes, part_name: str) -> str:
+    """Decode raw XML bytes handling UTF-8/UTF-16/UTF-32 BOMs, BOMless UTF-16/32, and declarations."""
+    if not isinstance(raw_xml, (bytes, bytearray)):
+        raise PdfSecurityError(
+            f"DOCX XML part '{part_name}' must be bytes.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        )
+    data = bytes(raw_xml) if isinstance(raw_xml, bytearray) else raw_xml
+    if not data:
+        raise PdfSecurityError(
+            f"DOCX XML part '{part_name}' is empty.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        )
+
+    try:
+        if data.startswith(codecs.BOM_UTF32_LE):
+            text = data[4:].decode("utf-32-le")
+        elif data.startswith(codecs.BOM_UTF32_BE):
+            text = data[4:].decode("utf-32-be")
+        elif data.startswith(codecs.BOM_UTF8):
+            text = data[3:].decode("utf-8")
+        elif data.startswith(codecs.BOM_UTF16_LE):
+            text = data[2:].decode("utf-16-le")
+        elif data.startswith(codecs.BOM_UTF16_BE):
+            text = data[2:].decode("utf-16-be")
+        elif len(data) >= 4 and data[:3] == b"\x00\x00\x00" and data[3] in _XML_LEADING_ASCII_BYTES:
+            text = data.decode("utf-32-be")
+        elif len(data) >= 4 and data[0] in _XML_LEADING_ASCII_BYTES and data[1:4] == b"\x00\x00\x00":
+            text = data.decode("utf-32-le")
+        elif len(data) >= 2 and data[0] == 0 and data[1] in _XML_LEADING_ASCII_BYTES:
+            text = data.decode("utf-16-be")
+        elif len(data) >= 2 and data[0] in _XML_LEADING_ASCII_BYTES and data[1] == 0:
+            text = data.decode("utf-16-le")
+        else:
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                match = _XML_DECL_ENCODING_RE.match(data[:200])
+                if match is None:
+                    raise
+                encoding = match.group(1).decode("ascii", errors="strict")
+                text = data.decode(encoding)
+    except (UnicodeDecodeError, LookupError) as exc:
+        raise PdfSecurityError(
+            f"DOCX XML part '{part_name}' has invalid character encoding.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        ) from exc
+
+    if text.startswith("\ufeff"):
+        text = text.lstrip("\ufeff")
+    if "\x00" in text:
+        raise PdfSecurityError(
+            f"DOCX XML part '{part_name}' contains forbidden NUL characters.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        )
+    return text
+
+
+def _parse_xml_with_safe_expat(
+    xml_input: str | bytes,
+    part_name: str,
+    node_budget: WorkBudget,
+) -> ET.Element:
+    """Parse XML with libexpat C-level handlers blocking all DTD/ENTITY/external constructs.
+
+    Also enforces DOCX_MAX_XML_DEPTH and node_budget while streaming elements so
+    deep or huge trees fail before full allocation.
+    """
+    target = ET.TreeBuilder()
+    parser = expat.ParserCreate(None, "}")
+    parser.buffer_text = True
+    parser.ordered_attributes = True
+    if hasattr(parser, "SetParamEntityParsing"):
+        parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+
+    def _reject_unsafe_xml(*_args: Any) -> Any:
+        raise PdfSecurityError(
+            f"DOCX XML part '{part_name}' contains forbidden DTD or ENTITY declarations.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        )
+
+    parser.StartDoctypeDeclHandler = _reject_unsafe_xml
+    parser.EntityDeclHandler = _reject_unsafe_xml
+    parser.UnparsedEntityDeclHandler = _reject_unsafe_xml
+    parser.ExternalEntityRefHandler = _reject_unsafe_xml
+    parser.NotationDeclHandler = _reject_unsafe_xml
+    parser.SkippedEntityHandler = _reject_unsafe_xml
+
+    max_depth = DOCX_MAX_XML_DEPTH
+    current_depth = 0
+    names: dict[str, str] = {}
+
+    def _fixname(name: str) -> str:
+        cached = names.get(name)
+        if cached is not None:
+            return cached
+        fixed = "{" + name if "}" in name else name
+        names[name] = fixed
+        return fixed
+
+    def _start_element(tag: str, attrib_in: list[str]) -> None:
+        nonlocal current_depth
+        current_depth += 1
+        if current_depth > max_depth:
+            raise PdfSecurityError(
+                f"DOCX XML part '{part_name}' exceeds maximum nesting depth ({max_depth}).",
+                error_code="DOCX_RESOURCE_LIMIT",
+                status_code=413,
+            )
+        if not node_budget.consume(1):
+            raise PdfSecurityError(
+                f"DOCX XML part '{part_name}' exceeds maximum XML node budget.",
+                error_code="DOCX_RESOURCE_LIMIT",
+                status_code=413,
+            )
+        attrib: dict[str, str] = {}
+        if attrib_in:
+            for idx in range(0, len(attrib_in), 2):
+                attrib[_fixname(attrib_in[idx])] = attrib_in[idx + 1]
+        target.start(_fixname(tag), attrib)
+
+    def _end_element(tag: str) -> None:
+        nonlocal current_depth
+        current_depth -= 1
+        target.end(_fixname(tag))
+
+    parser.StartElementHandler = _start_element
+    parser.EndElementHandler = _end_element
+    parser.CharacterDataHandler = target.data
+
+    try:
+        parser.Parse(xml_input, True)
+        root = target.close()
+    except PdfSecurityError:
+        raise
+    except RecursionError as exc:
+        raise PdfSecurityError(
+            f"DOCX XML part '{part_name}' exceeds maximum nesting depth.",
+            error_code="DOCX_RESOURCE_LIMIT",
+            status_code=413,
+        ) from exc
+    except (expat.ExpatError, ET.ParseError, ValueError) as exc:
+        raise PdfSecurityError(
+            f"DOCX XML part '{part_name}' is malformed XML.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        ) from exc
+
+    if root is None:
+        raise PdfSecurityError(
+            f"DOCX XML part '{part_name}' contains no root element.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        )
+    return root
+
+
+def parse_ooxml_xml_safely(
+    raw_xml: bytes,
+    part_name: str = "document.xml",
+    node_budget: WorkBudget | None = None,
+) -> ET.Element:
+    """Safely parse OOXML XML bytes blocking DTD/ENTITY, deep nesting, and excessive nodes."""
+    xml_text = _decode_ooxml_xml_bytes(raw_xml, part_name)
+
+    if _FORBIDDEN_XML_DTD_RE.search(xml_text):
+        raise PdfSecurityError(
+            f"DOCX XML part '{part_name}' contains forbidden DTD or ENTITY declarations.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        )
+
+    if node_budget is not None:
+        budget = node_budget
+    else:
+        from pdf_checker.models import WorkBudget
+
+        budget = WorkBudget(DOCX_MAX_XML_NODES)
+
+    return _parse_xml_with_safe_expat(xml_text, part_name, budget)
+
+
+def open_docx_zip_safely(
+    data: bytes,
+    filename: str = DEFAULT_DOCX_FILENAME,
+    max_bytes: int = MAX_FILE_SIZE_BYTES,
+) -> zipfile.ZipFile:
+    """Validate and open a DOCX OOXML ZIP archive safely in memory.
+
+    Enforces entry count, member/total uncompressed limits, compression ratio,
+    safe paths (no traversal/absolute/null/backslash), no symlinks, no duplicate
+    entries, no macros (.docm/VBA/macroEnabled), no DTD/ENTITY in XML parts, and
+    required OOXML structure ([Content_Types].xml + word/document.xml or _rels/.rels target).
+    Guarantees closing the ZipFile handle if any check fails.
+    """
+    safe_name = sanitize_filename(filename)
+    payload = validate_docx_bytes(data, filename=safe_name, max_bytes=max_bytes)
+    payload_len = len(payload)
+
+    try:
+        zf = zipfile.ZipFile(BytesIO(payload), mode="r")
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, ValueError, OSError) as exc:
+        raise PdfSecurityError(
+            f"File '{safe_name}' is not a valid ZIP/DOCX archive.",
+            error_code="CORRUPT_DOCX",
+            status_code=400,
+        ) from exc
+
+    try:
+        infos = zf.infolist()
+        if not infos:
+            raise PdfSecurityError(
+                f"DOCX archive '{safe_name}' contains no entries.",
+                error_code="CORRUPT_DOCX",
+                status_code=400,
+            )
+        if len(infos) > MAX_DOCX_ENTRIES:
+            raise PdfSecurityError(
+                f"DOCX archive '{safe_name}' has {len(infos)} entries, exceeding limit of {MAX_DOCX_ENTRIES}.",
+                error_code="DOCX_RESOURCE_LIMIT",
+                status_code=413,
+            )
+
+        name_map: dict[str, zipfile.ZipInfo] = {}
+        total_uncompressed = 0
+
+        for info in infos:
+            raw_name = info.filename
+            orig_name = getattr(info, "orig_filename", raw_name)
+            if orig_name != raw_name or "\x00" in orig_name:
+                raise PdfSecurityError(
+                    f"DOCX archive '{safe_name}' contains a null byte in member path.",
+                    error_code="CORRUPT_DOCX",
+                    status_code=400,
+                )
+            _validate_zip_member_path(raw_name, safe_name)
+
+            if info.flag_bits & 0x1:
+                raise _encrypted_docx_error(safe_name)
+
+            unix_mode = info.external_attr >> 16
+            file_fmt = stat.S_IFMT(unix_mode)
+            if stat.S_ISLNK(unix_mode) or (
+                file_fmt != 0 and not (stat.S_ISREG(unix_mode) or stat.S_ISDIR(unix_mode))
+            ):
+                raise PdfSecurityError(
+                    f"DOCX archive '{safe_name}' contains a forbidden symlink or special file entry.",
+                    error_code="CORRUPT_DOCX",
+                    status_code=400,
+                )
+
+            lower_name = raw_name.lower()
+            if lower_name in name_map:
+                raise PdfSecurityError(
+                    f"DOCX archive '{safe_name}' contains duplicate entry '{raw_name}'.",
+                    error_code="CORRUPT_DOCX",
+                    status_code=400,
+                )
+            name_map[lower_name] = info
+
+            if _is_macro_zip_member(lower_name):
+                raise _macro_docx_error(safe_name)
+
+            if info.file_size < 0 or info.compress_size < 0 or info.compress_size > payload_len:
+                raise PdfSecurityError(
+                    f"DOCX archive '{safe_name}' contains invalid entry size metadata.",
+                    error_code="CORRUPT_DOCX",
+                    status_code=400,
+                )
+
+            if info.file_size > MAX_DOCX_MEMBER_BYTES:
+                raise PdfSecurityError(
+                    f"DOCX member '{raw_name}' exceeds maximum member size ({MAX_DOCX_MEMBER_BYTES} bytes).",
+                    error_code="DOCX_RESOURCE_LIMIT",
+                    status_code=413,
+                )
+
+            total_uncompressed += info.file_size
+            if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
+                raise PdfSecurityError(
+                    f"DOCX archive '{safe_name}' exceeds maximum uncompressed size "
+                    f"({MAX_DOCX_UNCOMPRESSED_BYTES} bytes).",
+                    error_code="DOCX_RESOURCE_LIMIT",
+                    status_code=413,
+                )
+
+            if info.file_size > DOCX_COMPRESSION_RATIO_MIN_BYTES and (
+                info.compress_size <= 0
+                or info.file_size > info.compress_size * MAX_DOCX_COMPRESSION_RATIO
+            ):
+                raise PdfSecurityError(
+                    f"DOCX member '{raw_name}' exceeds maximum compression ratio "
+                    f"({MAX_DOCX_COMPRESSION_RATIO}:1).",
+                    error_code="DOCX_RESOURCE_LIMIT",
+                    status_code=413,
+                )
+
+        content_types_info = name_map.get("[content_types].xml")
+        if content_types_info is None:
+            raise PdfSecurityError(
+                f"DOCX archive '{safe_name}' is missing required '[Content_Types].xml'.",
+                error_code="CORRUPT_DOCX",
+                status_code=400,
+            )
+
+        from pdf_checker.models import WorkBudget
+
+        byte_budget = WorkBudget(MAX_DOCX_UNCOMPRESSED_BYTES)
+        xml_budget = WorkBudget(DOCX_MAX_XML_NODES)
+        checked_xml_members: set[str] = set()
+
+        ct_bytes = read_docx_zip_member_limited(zf, content_types_info, budget=byte_budget)
+        ct_root = parse_ooxml_xml_safely(ct_bytes, part_name="[Content_Types].xml", node_budget=xml_budget)
+        checked_xml_members.add("[content_types].xml")
+        for elem in ct_root.iter():
+            content_type = elem.attrib.get("ContentType", "")
+            if content_type and _is_macro_content_type(content_type):
+                raise _macro_docx_error(safe_name)
+
+        has_main_doc = "word/document.xml" in name_map
+        rels_info = name_map.get("_rels/.rels")
+        resolved_targets: list[str] = []
+        if rels_info is not None:
+            rels_bytes = read_docx_zip_member_limited(zf, rels_info, budget=byte_budget)
+            rels_root = parse_ooxml_xml_safely(rels_bytes, part_name="_rels/.rels", node_budget=xml_budget)
+            checked_xml_members.add("_rels/.rels")
+            for elem in rels_root.iter():
+                tag = elem.tag.rsplit("}", 1)[-1]
+                if tag != "Relationship":
+                    continue
+                rel_type = (elem.attrib.get("Type") or "").strip()
+                target_mode = (elem.attrib.get("TargetMode") or "").strip().lower()
+                target = (elem.attrib.get("Target") or "").strip()
+                if target_mode == "external" or not target:
+                    continue
+                if rel_type.endswith("/officeDocument"):
+                    normalized = target.lstrip("/")
+                    _validate_zip_member_path(normalized, safe_name)
+                    if normalized.lower() in name_map:
+                        has_main_doc = True
+                        resolved_targets.append(normalized.lower())
+
+        if not has_main_doc:
+            raise PdfSecurityError(
+                f"DOCX archive '{safe_name}' is missing required 'word/document.xml'.",
+                error_code="CORRUPT_DOCX",
+                status_code=400,
+            )
+
+        # Preflight XML/rels/VML members via safe Expat parser for ZIP bombs and DTD/ENTITY payloads.
+        for lower_name, info in name_map.items():
+            if lower_name in checked_xml_members or info.is_dir():
+                continue
+            if (
+                lower_name.endswith(".xml")
+                or lower_name.endswith(".rels")
+                or lower_name.endswith(".vml")
+                or lower_name in resolved_targets
+            ):
+                member_bytes = read_docx_zip_member_limited(zf, info, budget=byte_budget)
+                parse_ooxml_xml_safely(member_bytes, part_name=info.filename, node_budget=xml_budget)
+                checked_xml_members.add(lower_name)
+
+        return zf
+    except BaseException:
+        zf.close()
+        raise
 
 
 async def read_upload_stream_limited(
@@ -485,6 +1305,124 @@ def compute_render_scale(
     return clamp_render_dpi(dpi, page_width_pt, page_height_pt, max_axis_px=max_axis_px) / 72.0
 
 
+_JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+_WORKER_JOB_HANDLE: int | None = None
+
+
+class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class _IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_uint64),
+        ("WriteOperationCount", ctypes.c_uint64),
+        ("OtherOperationCount", ctypes.c_uint64),
+        ("ReadTransferCount", ctypes.c_uint64),
+        ("WriteTransferCount", ctypes.c_uint64),
+        ("OtherTransferCount", ctypes.c_uint64),
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+        ("IoInfo", _IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+def _win32_last_error() -> int:
+    get_last_error = getattr(ctypes, "get_last_error", None)
+    return int(get_last_error()) if callable(get_last_error) else 0
+
+
+def _load_win32_kernel32() -> Any:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel32.SetInformationJobObject.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+    ]
+    kernel32.SetInformationJobObject.restype = ctypes.c_int32
+    kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.AssignProcessToJobObject.restype = ctypes.c_int32
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int32
+    return kernel32
+
+
+def _apply_windows_job_limit(
+    limit_bytes: int = PDF_WORKER_MEMORY_BYTES,
+    *,
+    kernel32: Any | None = None,
+) -> int:
+    """Create/update a Win32 Job Object capping worker process memory and killing children on close."""
+    global _WORKER_JOB_HANDLE
+
+    if isinstance(limit_bytes, bool) or not isinstance(limit_bytes, int) or limit_bytes <= 0:
+        raise ValueError("limit_bytes must be a positive integer.")
+
+    dll = _load_win32_kernel32() if kernel32 is None else kernel32
+    info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    info.BasicLimitInformation.LimitFlags = (
+        _JOB_OBJECT_LIMIT_PROCESS_MEMORY | _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    )
+    info.ProcessMemoryLimit = limit_bytes
+
+    if _WORKER_JOB_HANDLE is not None:
+        if not dll.SetInformationJobObject(
+            _WORKER_JOB_HANDLE,
+            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        ):
+            raise OSError(_win32_last_error(), "SetInformationJobObject failed")
+        return _WORKER_JOB_HANDLE
+
+    job = dll.CreateJobObjectW(None, None)
+    if not job:
+        raise OSError(_win32_last_error(), "CreateJobObjectW failed")
+
+    try:
+        if not dll.SetInformationJobObject(
+            job,
+            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        ):
+            raise OSError(_win32_last_error(), "SetInformationJobObject failed")
+
+        if not dll.AssignProcessToJobObject(job, dll.GetCurrentProcess()):
+            raise OSError(_win32_last_error(), "AssignProcessToJobObject failed")
+    except BaseException:
+        dll.CloseHandle(job)
+        raise
+
+    _WORKER_JOB_HANDLE = int(job)
+    return _WORKER_JOB_HANDLE
+
+
 def _darwin_virtual_size() -> int:
     from ctypes import CDLL, byref, c_uint64, get_errno, sizeof
 
@@ -499,7 +1437,13 @@ def _darwin_virtual_size() -> int:
 
 
 def limit_pdf_worker_memory() -> None:
-    """Apply a kernel-enforced address-space limit before receiving a PDF job."""
+    """Apply a kernel-enforced address-space or Win32 Job Object limit before receiving a PDF job."""
+    if sys.platform == "win32":
+        _apply_windows_job_limit(PDF_WORKER_MEMORY_BYTES)
+        return
+
+    import resource
+
     limit = PDF_WORKER_MEMORY_BYTES
     if sys.platform == "darwin":
         # Apple Silicon reserves hundreds of GiB of virtual space without backing
@@ -696,84 +1640,104 @@ def _check_inline_decode_parameters(params, filters: list[str], geometry: tuple[
 
 
 def _validate_inline_jpeg_sof(
-    data: bytes, start: int, outer_filters: list[str], geometry: tuple[int, int, int, int],
+    data: bytes,
+    start: int,
+    outer_filters: list[str],
+    geometry: tuple[int, int, int, int],
+    *,
+    data_buffer=None,
 ) -> None:
     """Verify JPEG SOF dimensions/components match the inline header before libjpeg runs."""
     width, height, bits, channels = geometry
-    if not outer_filters:
-        mv = memoryview(data)
-        pos = start
-        end = len(mv)
+    stream = None
+    try:
+        if not outer_filters:
+            mv = memoryview(data)
+            pos = start
+            end = len(mv)
 
-        def read_byte() -> int:
-            nonlocal pos
-            if pos >= end:
-                raise _pdf_resource_limit()
-            val = mv[pos]
-            pos += 1
-            return val
+            def read_byte() -> int:
+                nonlocal pos
+                if pos >= end:
+                    raise _pdf_resource_limit()
+                val = mv[pos]
+                pos += 1
+                return val
 
-        def skip_bytes(count: int) -> None:
-            nonlocal pos
-            if pos + count > end:
-                raise _pdf_resource_limit()
-            pos += count
-    else:
-        m = pymupdf.mupdf
-        stream = m.fz_open_buffer(m.fz_new_buffer_from_copied_data(data))
-        m.fz_seek(stream, start, os.SEEK_SET)
-        for name in outer_filters:
-            if name == "ASCIIHexDecode":
-                stream = m.fz_open_ahxd(stream)
-            elif name == "ASCII85Decode":
-                stream = m.fz_open_a85d(stream)
+            def skip_bytes(count: int) -> None:
+                nonlocal pos
+                if pos + count > end:
+                    raise _pdf_resource_limit()
+                pos += count
+        else:
+            m = pymupdf.mupdf
+            if data_buffer is not None:
+                stream = m.fz_open_buffer(data_buffer)
+                m.fz_seek(stream, start, os.SEEK_SET)
             else:
-                raise _pdf_resource_limit()
+                stream = m.fz_open_buffer(m.fz_new_buffer_from_copied_data(data[start:]))
+            for name in outer_filters:
+                if name == "ASCIIHexDecode":
+                    stream = m.fz_open_ahxd(stream)
+                elif name == "ASCII85Decode":
+                    stream = m.fz_open_a85d(stream)
+                else:
+                    raise _pdf_resource_limit()
 
-        def read_byte() -> int:
-            val = m.fz_read_byte(stream)
-            if val < 0:
-                raise _pdf_resource_limit()
-            return val
+            def read_byte() -> int:
+                val = m.fz_read_byte(stream)
+                if val < 0:
+                    raise _pdf_resource_limit()
+                return val
 
-        def skip_bytes(count: int) -> None:
-            if m.fz_skip(stream, count) != count:
-                raise _pdf_resource_limit()
+            def skip_bytes(count: int) -> None:
+                if m.fz_skip(stream, count) != count:
+                    raise _pdf_resource_limit()
 
-    if read_byte() != 0xFF or read_byte() != 0xD8:
+        if read_byte() != 0xFF or read_byte() != 0xD8:
+            raise _pdf_resource_limit()
+        for _ in range(256):
+            if read_byte() != 0xFF:
+                raise _pdf_resource_limit()
+            while (marker := read_byte()) == 0xFF:
+                continue
+            if marker in (0xD9, 0xDA):
+                break
+            if marker == 0x01 or 0xD0 <= marker <= 0xD8:
+                continue
+            seg_len = (read_byte() << 8) | read_byte()
+            if seg_len < 2:
+                raise _pdf_resource_limit()
+            if marker in _JPEG_SOF_MARKERS:
+                if seg_len < 8:
+                    raise _pdf_resource_limit()
+                precision = read_byte()
+                sof_h = (read_byte() << 8) | read_byte()
+                sof_w = (read_byte() << 8) | read_byte()
+                sof_components = read_byte()
+                if (
+                    precision != bits
+                    or sof_w != width
+                    or sof_h != height
+                    or sof_components != channels
+                ):
+                    raise _pdf_resource_limit()
+                return
+            skip_bytes(seg_len - 2)
         raise _pdf_resource_limit()
-    for _ in range(256):
-        if read_byte() != 0xFF:
-            raise _pdf_resource_limit()
-        while (marker := read_byte()) == 0xFF:
-            continue
-        if marker in (0xD9, 0xDA):
-            break
-        if marker == 0x01 or 0xD0 <= marker <= 0xD8:
-            continue
-        seg_len = (read_byte() << 8) | read_byte()
-        if seg_len < 2:
-            raise _pdf_resource_limit()
-        if marker in _JPEG_SOF_MARKERS:
-            if seg_len < 8:
-                raise _pdf_resource_limit()
-            precision = read_byte()
-            sof_h = (read_byte() << 8) | read_byte()
-            sof_w = (read_byte() << 8) | read_byte()
-            sof_components = read_byte()
-            if (
-                precision != bits
-                or sof_w != width
-                or sof_h != height
-                or sof_components != channels
-            ):
-                raise _pdf_resource_limit()
-            return
-        skip_bytes(seg_len - 2)
-    raise _pdf_resource_limit()
+    finally:
+        stream = None
 
 
-def _inline_image_cost(pdf, source, lexbuf, data: bytes, limit: int) -> int:
+def _inline_image_cost(
+    pdf,
+    source,
+    lexbuf,
+    data: bytes,
+    limit: int,
+    *,
+    data_buffer=None,
+) -> int:
     m = pymupdf.mupdf
     start = m.fz_tell(source)
     header_stream = m.fz_open_buffer(m.fz_new_buffer_from_copied_data(data[start:start + _MAX_INLINE_HEADER_BYTES]))
@@ -797,7 +1761,9 @@ def _inline_image_cost(pdf, source, lexbuf, data: bytes, limit: int) -> int:
     _check_inline_decode_parameters(params, filters, geometry)
     is_dct = bool(filters and filters[-1] == "DCTDecode")
     if is_dct:
-        _validate_inline_jpeg_sof(data, separator.end(), filters[:-1], geometry)
+        _validate_inline_jpeg_sof(
+            data, separator.end(), filters[:-1], geometry, data_buffer=data_buffer,
+        )
     packed_bytes = ((width * channels * bits + 7) // 8) * height
     m.fz_seek(source, separator.end(), os.SEEK_SET)
     # A null compression-parameter pointer opens the complete decoder chain
@@ -984,7 +1950,8 @@ def _check_inline_content(
         for part in parts:
             offsets.append(offsets[-1] + len(part) + 1)
         budgets = [MAX_PDF_STREAM_BYTES - stream_costs[xref] for xref in group]
-        source = m.fz_open_buffer(m.fz_new_buffer_from_copied_data(data))
+        data_buffer = m.fz_new_buffer_from_copied_data(data)
+        source = m.fz_open_buffer(data_buffer)
         lexbuf = m.PdfLexbuf(m.PDF_LEXBUF_SMALL)
         try:
             while (token := m.pdf_lex(source, lexbuf)) != m.PDF_TOK_EOF:
@@ -992,11 +1959,259 @@ def _check_inline_content(
                     raise _pdf_resource_limit()
                 if token == m.PDF_TOK_KEYWORD and lexbuf.m_internal.scratch == "BI":
                     index = bisect_right(offsets, m.fz_tell(source) - 2) - 1
-                    cost = _inline_image_cost(pdf, source, lexbuf, data, min(remaining, budgets[index]))
+                    cost = _inline_image_cost(
+                        pdf,
+                        source,
+                        lexbuf,
+                        data,
+                        min(remaining, budgets[index]),
+                        data_buffer=data_buffer,
+                    )
                     budgets[index] -= cost
                     remaining -= cost
         except (pymupdf.mupdf.FzErrorBase, UnicodeError) as exc:
             raise _pdf_resource_limit() from exc
+
+
+def _check_page_image_budgets(
+    doc,
+    pdf,
+    xref_count: int,
+    image_costs: dict[int, int],
+    page_image_limit: int,
+) -> None:
+    """Enforce per-page (and unreferenced) decoded image frame budgets."""
+    if not image_costs or sum(image_costs.values()) <= page_image_limit:
+        return
+
+    m = pymupdf.mupdf
+    max_steps = max(_GRAPHIC_WALK_MIN_STEPS, xref_count * 32)
+    steps = 0
+    memo: dict[tuple[str, int], frozenset[int]] = {}
+    active: set[tuple[str, int]] = set()
+
+    def step() -> None:
+        nonlocal steps
+        steps += 1
+        if steps > max_steps:
+            raise _pdf_resource_limit()
+
+    def collect_image_obj(img_obj, depth: int) -> tuple[frozenset[int], bool]:
+        step()
+        if depth > _GRAPHIC_WALK_MAX_DEPTH:
+            raise _pdf_resource_limit()
+        if m.pdf_is_null(img_obj) or not m.pdf_is_stream(img_obj):
+            return frozenset(), False
+        xref = m.pdf_to_num(img_obj)
+        if xref not in image_costs:
+            return frozenset(), False
+        key = ("img", xref)
+        if key in memo:
+            return memo[key], False
+        if key in active:
+            return frozenset(), True
+        active.add(key)
+        cycle_hit = False
+        found: set[int] = {xref}
+        try:
+            resolved = m.pdf_resolve_indirect(img_obj)
+            for mask_key in ("SMask", "Mask"):
+                mask = m.pdf_dict_gets(resolved, mask_key)
+                if m.pdf_is_stream(mask):
+                    sub, sub_cycle = collect_image_obj(mask, depth + 1)
+                    found.update(sub)
+                    cycle_hit = cycle_hit or sub_cycle
+            alternates = m.pdf_dict_gets(resolved, "Alternates")
+            if m.pdf_is_array(alternates):
+                alt_arr = m.pdf_resolve_indirect(alternates)
+                for idx in range(m.pdf_array_len(alt_arr)):
+                    step()
+                    alt_entry = m.pdf_array_get(alt_arr, idx)
+                    if m.pdf_is_dict(alt_entry):
+                        alt_img = m.pdf_dict_gets(m.pdf_resolve_indirect(alt_entry), "Image")
+                        if m.pdf_is_stream(alt_img):
+                            sub, sub_cycle = collect_image_obj(alt_img, depth + 1)
+                            found.update(sub)
+                            cycle_hit = cycle_hit or sub_cycle
+        finally:
+            active.discard(key)
+        result = frozenset(found)
+        if not cycle_hit:
+            memo[key] = result
+        return result, cycle_hit
+
+    def collect_resources(res_obj, depth: int) -> tuple[frozenset[int], bool]:
+        step()
+        if depth > _GRAPHIC_WALK_MAX_DEPTH:
+            raise _pdf_resource_limit()
+        if m.pdf_is_null(res_obj) or not m.pdf_is_dict(res_obj):
+            return frozenset(), False
+
+        cache_key: tuple[str, int] | None = None
+        if m.pdf_is_indirect(res_obj):
+            cache_key = ("res", m.pdf_to_num(res_obj))
+            if cache_key in memo:
+                return memo[cache_key], False
+            if cache_key in active:
+                return frozenset(), True
+            active.add(cache_key)
+
+        cycle_hit = False
+        found: set[int] = set()
+        try:
+            res = m.pdf_resolve_indirect(res_obj)
+
+            xobjs = m.pdf_dict_gets(res, "XObject")
+            if m.pdf_is_dict(xobjs):
+                xobjs_dict = m.pdf_resolve_indirect(xobjs)
+                for idx in range(m.pdf_dict_len(xobjs_dict)):
+                    step()
+                    entry = m.pdf_dict_get_val(xobjs_dict, idx)
+                    if not m.pdf_is_stream(entry):
+                        continue
+                    xref = m.pdf_to_num(entry)
+                    if xref in image_costs:
+                        sub, sub_cycle = collect_image_obj(entry, depth + 1)
+                    else:
+                        sub, sub_cycle = collect_stream_resources(entry, depth + 1)
+                    found.update(sub)
+                    cycle_hit = cycle_hit or sub_cycle
+
+            patterns = m.pdf_dict_gets(res, "Pattern")
+            if m.pdf_is_dict(patterns):
+                pat_dict = m.pdf_resolve_indirect(patterns)
+                for idx in range(m.pdf_dict_len(pat_dict)):
+                    step()
+                    entry = m.pdf_dict_get_val(pat_dict, idx)
+                    if m.pdf_is_stream(entry):
+                        sub, sub_cycle = collect_stream_resources(entry, depth + 1)
+                        found.update(sub)
+                        cycle_hit = cycle_hit or sub_cycle
+
+            fonts = m.pdf_dict_gets(res, "Font")
+            if m.pdf_is_dict(fonts):
+                font_dict = m.pdf_resolve_indirect(fonts)
+                for idx in range(m.pdf_dict_len(font_dict)):
+                    step()
+                    entry = m.pdf_dict_get_val(font_dict, idx)
+                    if m.pdf_is_dict(entry):
+                        font_res = m.pdf_dict_gets(m.pdf_resolve_indirect(entry), "Resources")
+                        if not m.pdf_is_null(font_res):
+                            sub, sub_cycle = collect_resources(font_res, depth + 1)
+                            found.update(sub)
+                            cycle_hit = cycle_hit or sub_cycle
+
+            gstates = m.pdf_dict_gets(res, "ExtGState")
+            if m.pdf_is_dict(gstates):
+                gs_dict = m.pdf_resolve_indirect(gstates)
+                for idx in range(m.pdf_dict_len(gs_dict)):
+                    step()
+                    entry = m.pdf_dict_get_val(gs_dict, idx)
+                    if m.pdf_is_dict(entry):
+                        smask = m.pdf_dict_gets(m.pdf_resolve_indirect(entry), "SMask")
+                        if m.pdf_is_dict(smask) and not m.pdf_is_stream(smask):
+                            g_stream = m.pdf_dict_gets(m.pdf_resolve_indirect(smask), "G")
+                            if m.pdf_is_stream(g_stream):
+                                sub, sub_cycle = collect_stream_resources(g_stream, depth + 1)
+                                found.update(sub)
+                                cycle_hit = cycle_hit or sub_cycle
+        finally:
+            if cache_key is not None:
+                active.discard(cache_key)
+
+        result = frozenset(found)
+        if cache_key is not None and not cycle_hit:
+            memo[cache_key] = result
+        return result, cycle_hit
+
+    def collect_stream_resources(stream_obj, depth: int) -> tuple[frozenset[int], bool]:
+        step()
+        if depth > _GRAPHIC_WALK_MAX_DEPTH:
+            raise _pdf_resource_limit()
+        if not m.pdf_is_stream(stream_obj):
+            return frozenset(), False
+        key = ("stream", m.pdf_to_num(stream_obj))
+        if key in memo:
+            return memo[key], False
+        if key in active:
+            return frozenset(), True
+        active.add(key)
+        cycle_hit = False
+        try:
+            stream_res = m.pdf_dict_gets(m.pdf_resolve_indirect(stream_obj), "Resources")
+            result, cycle_hit = collect_resources(stream_res, depth + 1)
+        finally:
+            active.discard(key)
+        if not cycle_hit:
+            memo[key] = result
+        return result, cycle_hit
+
+    def resolve_page_resources(page_obj):
+        node = page_obj
+        seen_parents: set[int] = set()
+        for _ in range(_GRAPHIC_WALK_MAX_DEPTH):
+            step()
+            if m.pdf_is_null(node) or not m.pdf_is_dict(node):
+                return None
+            if m.pdf_is_indirect(node):
+                node_num = m.pdf_to_num(node)
+                if node_num in seen_parents:
+                    return None
+                seen_parents.add(node_num)
+            resolved = m.pdf_resolve_indirect(node)
+            res = m.pdf_dict_gets(resolved, "Resources")
+            if not m.pdf_is_null(res):
+                return res
+            node = m.pdf_dict_gets(resolved, "Parent")
+        raise _pdf_resource_limit()
+
+    referenced_images: set[int] = set()
+    for page_index in range(doc.page_count):
+        page = m.pdf_lookup_page_obj(pdf, page_index)
+        page_images: set[int] = set()
+
+        page_res = resolve_page_resources(page)
+        if page_res is not None:
+            sub, _ = collect_resources(page_res, 0)
+            page_images.update(sub)
+
+        annots = m.pdf_dict_gets(page, "Annots")
+        if m.pdf_is_array(annots):
+            annot_arr = m.pdf_resolve_indirect(annots)
+            for annot_idx in range(m.pdf_array_len(annot_arr)):
+                step()
+                annot = m.pdf_array_get(annot_arr, annot_idx)
+                if not m.pdf_is_dict(annot):
+                    continue
+                ap = m.pdf_dict_gets(m.pdf_resolve_indirect(annot), "AP")
+                if not m.pdf_is_dict(ap) or m.pdf_is_stream(ap):
+                    continue
+                ap_dict = m.pdf_resolve_indirect(ap)
+                for ap_key in ("N", "R", "D"):
+                    ap_entry = m.pdf_dict_gets(ap_dict, ap_key)
+                    if m.pdf_is_null(ap_entry):
+                        continue
+                    if m.pdf_is_stream(ap_entry):
+                        sub, _ = collect_stream_resources(ap_entry, 1)
+                        page_images.update(sub)
+                    elif m.pdf_is_dict(ap_entry):
+                        sub_dict = m.pdf_resolve_indirect(ap_entry)
+                        for sub_idx in range(m.pdf_dict_len(sub_dict)):
+                            step()
+                            sub_val = m.pdf_dict_get_val(sub_dict, sub_idx)
+                            if m.pdf_is_stream(sub_val):
+                                sub, _ = collect_stream_resources(sub_val, 1)
+                                page_images.update(sub)
+
+        if sum(image_costs[xref] for xref in page_images) > page_image_limit:
+            raise _pdf_resource_limit()
+        referenced_images.update(page_images)
+
+    unreferenced_cost = sum(
+        cost for xref, cost in image_costs.items() if xref not in referenced_images
+    )
+    if unreferenced_cost > page_image_limit:
+        raise _pdf_resource_limit()
 
 
 def preflight_pdf_document(doc: pymupdf.Document, *, max_pages: int | None = None) -> None:
@@ -1009,8 +2224,11 @@ def preflight_pdf_document(doc: pymupdf.Document, *, max_pages: int | None = Non
     if xref_count > MAX_PDF_OBJECTS:
         raise _pdf_resource_limit()
     remaining = MAX_PDF_DECODED_BYTES
+    page_image_limit = min(MAX_PDF_PAGE_IMAGE_DECODED_BYTES, MAX_PDF_DECODED_BYTES)
+    image_remaining = MAX_PDF_TOTAL_IMAGE_DECODED_BYTES
     compressed_objects = 0
     content_costs: dict[int, int] = {}
+    image_costs: dict[int, int] = {}
     initial_streams: set[int] = set()
     for xref in range(1, xref_count):
         # Entries stored inside an object stream cannot themselves contain streams.
@@ -1023,19 +2241,27 @@ def preflight_pdf_document(doc: pymupdf.Document, *, max_pages: int | None = Non
             compressed_objects += count
             if count < 0 or compressed_objects > MAX_PDF_OBJECTS:
                 raise _pdf_resource_limit()
-        limit = min(remaining, MAX_PDF_STREAM_BYTES)
-        cost = _stream_cost(pdf, xref, obj, limit)
-        if cost > limit:
-            raise _pdf_resource_limit()
-        remaining -= cost
         subtype = m.pdf_to_name(m.pdf_dict_gets(obj, "Subtype"))
-        if subtype != "Image":
+        if subtype == "Image":
+            limit = min(image_remaining, page_image_limit, MAX_PDF_STREAM_BYTES)
+            cost = _stream_cost(pdf, xref, obj, limit)
+            if cost > limit:
+                raise _pdf_resource_limit()
+            image_remaining -= cost
+            image_costs[xref] = cost
+        else:
+            limit = min(remaining, MAX_PDF_STREAM_BYTES)
+            cost = _stream_cost(pdf, xref, obj, limit)
+            if cost > limit:
+                raise _pdf_resource_limit()
+            remaining -= cost
             content_costs[xref] = cost
         obj_type = m.pdf_to_name(m.pdf_dict_gets(obj, "Type"))
         pattern_type = m.pdf_to_int64(m.pdf_dict_gets(obj, "PatternType"))
         if subtype == "Form" or pattern_type == 1 or (obj_type == "Pattern" and pattern_type != 2):
             initial_streams.add(xref)
     if max_pages is None or doc.page_count <= max_pages:
+        _check_page_image_budgets(doc, pdf, xref_count, image_costs, page_image_limit)
         graphic_streams = _collect_graphic_streams(pdf, xref_count, content_costs, initial_streams)
         _check_inline_content(doc, pdf, graphic_streams, content_costs, remaining)
     else:
@@ -1106,29 +2332,47 @@ def open_pdf_safely(
 
 __all__ = [
     "AsyncReadableUpload",
+    "DEFAULT_DOCX_FILENAME",
     "DEFAULT_DPI",
     "DEFAULT_FILENAME",
+    "DOCX_COMPRESSION_RATIO_MIN_BYTES",
+    "DOCX_ERROR_STATUS_CODES",
+    "DOCX_MAGIC",
+    "DOCX_MAX_XML_DEPTH",
+    "DOCX_MAX_XML_NODES",
     "ERROR_STATUS_CODES",
     "MAX_CHARS_PER_PAGE",
+    "MAX_DOCX_COMPRESSION_RATIO",
+    "MAX_DOCX_ENTRIES",
+    "MAX_DOCX_MEMBER_BYTES",
+    "MAX_DOCX_UNCOMPRESSED_BYTES",
     "MAX_DPI",
     "MAX_FILENAME_LENGTH",
     "MAX_FILE_SIZE_BYTES",
+    "MAX_FORM_FIELDS",
     "MAX_OCR_LANG_SEGMENTS",
     "MAX_OCR_PAGES",
     "MAX_PAGES",
     "MAX_RENDER_AXIS_PX",
     "MAX_TOTAL_CHARS",
     "MIN_DPI",
+    "OLE2_MAGIC",
     "PDF_MAGIC",
     "PdfSecurityError",
     "UPLOAD_CHUNK_SIZE",
     "clamp_render_dpi",
     "compute_render_scale",
+    "detect_document_format",
+    "get_error_status_code",
     "load_max_file_size_bytes",
     "load_max_pages",
+    "open_docx_zip_safely",
     "open_pdf_safely",
+    "parse_ooxml_xml_safely",
+    "read_docx_zip_member_limited",
     "read_upload_stream_limited",
     "sanitize_filename",
+    "validate_docx_bytes",
     "validate_ocr_lang",
     "validate_page_number",
     "validate_pdf_bytes",

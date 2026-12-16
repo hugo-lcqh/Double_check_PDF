@@ -11,11 +11,13 @@ from pdf_checker.models import (
     VERDICT_LABELS,
     AnomalyType,
     ChangeType,
+    ComparisonChecks,
     ComparisonMetadata,
     ComparisonReport,
     DiffChange,
     DiffToken,
     DiffTokenOp,
+    DocxMode,
     ExtractedDocument,
     ExtractedPage,
     ExtractionMethod,
@@ -41,6 +43,7 @@ def test_package_version() -> None:
 def test_enum_values_match_spec() -> None:
     assert [e.value for e in OcrMode] == ["auto", "force", "off"]
     assert [e.value for e in VisualScope] == ["changed_only", "all", "none"]
+    assert [e.value for e in DocxMode] == ["auto", "text_only"]
     assert [e.value for e in ExtractionMethod] == ["digital", "ocr", "empty"]
     assert [e.value for e in RiskLevel] == ["critical", "high", "medium", "low"]
     assert [e.value for e in ChangeType] == [
@@ -59,6 +62,9 @@ def test_enum_values_match_spec() -> None:
         "invisible_unicode",
         "bidi_override",
         "homoglyph_char",
+        "docx_vanished_text",
+        "docx_track_changes",
+        "docx_hidden_comment",
     ]
     assert [e.value for e in Verdict] == [
         "SAFE_EXACT_MATCH",
@@ -452,3 +458,284 @@ def test_comparison_report_full_json_round_trip() -> None:
     restored = ComparisonReport.model_validate_json(serialized)
     assert restored == report
     assert ComparisonReport.model_validate(report.model_dump(mode="json")) == report
+
+
+def test_docx_model_fields_defaults_checks_and_validation() -> None:
+    doc_pdf = ExtractedDocument(filename="a.pdf", page_count=0, pages=[])
+    doc_docx = ExtractedDocument(
+        filename="a.docx",
+        page_count=0,
+        pages=[],
+        source_format="docx",
+        docx_headers_footers=["Công ty TNHH ABC"],
+    )
+    assert doc_pdf.source_format == "pdf"
+    assert doc_pdf.docx_headers_footers == []
+    doc_pdf.docx_headers_footers.append("isolated")
+    assert doc_docx.docx_headers_footers == ["Công ty TNHH ABC"]
+
+    with pytest.raises(ValidationError):
+        ExtractedDocument(
+            filename="bad.doc",
+            page_count=0,
+            pages=[],
+            source_format="doc",  # type: ignore[arg-type]
+        )
+
+    # ComparisonChecks: PDF-vs-PDF requires visual checks when visual_diff_applicable is True.
+    complete_pdf_checks = ComparisonChecks(
+        visual_status="completed",
+        visual_diff_applicable=True,
+        visual_exact_match=True,
+        page_sizes_match=True,
+        ocr_complete=True,
+        link_inspection_complete=True,
+    )
+    assert complete_pdf_checks.incomplete is False
+
+    for bad_visual_kwargs in (
+        {"visual_status": "disabled"},
+        {"visual_exact_match": None},
+        {"page_sizes_match": None},
+        {"png_budget_exhausted": True},
+    ):
+        updated = complete_pdf_checks.model_copy(update=bad_visual_kwargs)
+        assert updated.incomplete is True
+
+    # ComparisonChecks: docx_vs_pdf skips visual checks cleanly when visual_diff_applicable is False.
+    complete_docx_text_checks = ComparisonChecks(
+        visual_status="skipped_docx_source",
+        visual_diff_applicable=False,
+        visual_exact_match=None,
+        page_sizes_match=None,
+        png_budget_exhausted=True,
+        ocr_complete=True,
+        link_inspection_complete=True,
+    )
+    assert complete_docx_text_checks.incomplete is False
+
+    for bad_non_visual_kwargs in (
+        {"ocr_complete": False},
+        {"extraction_incomplete": True},
+        {"diff_incomplete": True},
+        {"hidden_text_incomplete": True},
+        {"link_inspection_complete": False},
+        {"unverified_interactive_content": ["oleObject"]},
+    ):
+        updated = complete_docx_text_checks.model_copy(update=bad_non_visual_kwargs)
+        assert updated.incomplete is True
+
+    with pytest.raises(ValidationError):
+        ComparisonChecks(visual_status="unknown")  # type: ignore[arg-type]
+
+    # ComparisonMetadata defaults and DOCX modes
+    meta_default = ComparisonMetadata(
+        compared_at="2026-12-16T09:00:00Z",
+        original_filename="orig.pdf",
+        modified_filename="mod.pdf",
+        original_page_count=2,
+        modified_page_count=2,
+        page_count_diff=0,
+        ocr_mode=OcrMode.AUTO,
+        ocr_lang="vie+eng",
+    )
+    assert meta_default.comparison_mode == "pdf_vs_pdf"
+    assert meta_default.original_format == "pdf"
+    assert meta_default.modified_format == "pdf"
+    assert meta_default.docx_mode is DocxMode.AUTO
+    assert meta_default.docx_converter_engine is None
+
+    meta_tier1 = ComparisonMetadata(
+        compared_at="2026-12-16T09:00:00Z",
+        original_filename="orig.docx",
+        modified_filename="mod.pdf",
+        original_page_count=3,
+        modified_page_count=3,
+        page_count_diff=0,
+        ocr_mode=OcrMode.AUTO,
+        ocr_lang="vie+eng",
+        comparison_mode="docx_via_pdf",
+        original_format="docx",
+        modified_format="pdf",
+        docx_mode=DocxMode.AUTO,
+        docx_converter_engine="libreoffice",
+    )
+    assert meta_tier1.docx_converter_engine == "libreoffice"
+
+    meta_tier2 = ComparisonMetadata(
+        compared_at="2026-12-16T09:00:00Z",
+        original_filename="orig.docx",
+        modified_filename="mod.pdf",
+        original_page_count=0,
+        modified_page_count=4,
+        page_count_diff=0,
+        ocr_mode=OcrMode.OFF,
+        ocr_lang="vie+eng",
+        comparison_mode="docx_vs_pdf",
+        original_format="docx",
+        modified_format="pdf",
+        docx_mode=DocxMode.TEXT_ONLY,
+        docx_converter_engine=None,
+    )
+    assert meta_tier2.original_page_count == 0
+    assert meta_tier2.page_count_diff == 0
+
+    for bad_meta in (
+        {"comparison_mode": "word_only"},
+        {"original_format": "doc"},
+        {"modified_format": "rtf"},
+        {"docx_mode": "hybrid"},
+        {"docx_converter_engine": "pandoc"},
+    ):
+        with pytest.raises(ValidationError):
+            ComparisonMetadata(
+                compared_at="2026-12-16T09:00:00Z",
+                original_filename="orig.docx",
+                modified_filename="mod.pdf",
+                original_page_count=1,
+                modified_page_count=1,
+                page_count_diff=0,
+                ocr_mode=OcrMode.AUTO,
+                ocr_lang="vie+eng",
+                **bad_meta,  # type: ignore[arg-type]
+            )
+
+
+def test_legacy_pdf_vs_pdf_and_docx_reports_json_round_trip() -> None:
+    # Legacy PDF-vs-PDF report JSON without any new DOCX fields must load cleanly.
+    legacy_payload = {
+        "verdict": "SAFE_EXACT_MATCH",
+        "verdict_label": "AN TOÀN - KHỚP 100%",
+        "verdict_summary": "Hai văn bản trùng khớp hoàn toàn.",
+        "metadata": {
+            "compared_at": "2026-01-15T10:00:00Z",
+            "original_filename": "old_orig.pdf",
+            "modified_filename": "old_mod.pdf",
+            "original_page_count": 1,
+            "modified_page_count": 1,
+            "page_count_diff": 0,
+            "ocr_mode": "auto",
+            "ocr_lang": "vie+eng",
+            "ocr_used_pages": [],
+            "warnings": [],
+            "checks": {
+                "visual_status": "completed",
+                "visual_exact_match": True,
+                "page_sizes_match": True,
+                "ocr_required": False,
+                "ocr_complete": True,
+                "extraction_incomplete": False,
+                "diff_incomplete": False,
+                "hidden_text_incomplete": False,
+                "png_budget_exhausted": False,
+                "link_inspection_complete": True,
+                "link_changes": [],
+                "unverified_interactive_content": [],
+            },
+            "incomplete": False,
+        },
+        "similarity": {
+            "strict_similarity": 100.0,
+            "normalized_similarity": 100.0,
+            "strict_exact_match": True,
+            "normalized_exact_match": True,
+            "original_char_count": 100,
+            "modified_char_count": 100,
+            "total_deleted_chars": 0,
+            "total_inserted_chars": 0,
+        },
+        "risk_summary": {
+            "critical": 0,
+            "high": 0,
+            "medium": 0,
+            "low": 0,
+            "anomaly_count": 0,
+            "total_changes": 0,
+        },
+        "page_diffs": [],
+        "changes": [],
+        "anomalies": [],
+        "visual_pages": [],
+    }
+    legacy_report = ComparisonReport.model_validate_json(json.dumps(legacy_payload))
+    assert legacy_report.metadata.comparison_mode == "pdf_vs_pdf"
+    assert legacy_report.metadata.original_format == "pdf"
+    assert legacy_report.metadata.modified_format == "pdf"
+    assert legacy_report.metadata.docx_mode is DocxMode.AUTO
+    assert legacy_report.metadata.docx_converter_engine is None
+    assert legacy_report.metadata.checks.visual_diff_applicable is True
+    assert legacy_report.metadata.checks.incomplete is False
+
+    # DOCX report with all three new Word anomaly types round-trips cleanly.
+    docx_report = ComparisonReport(
+        verdict=Verdict.HIGH_RISK_ALERT,
+        verdict_label=Verdict.HIGH_RISK_ALERT.label,
+        verdict_summary="Phát hiện nội dung ẩn trong tệp Word gốc.",
+        metadata=ComparisonMetadata(
+            compared_at="2026-12-16T09:15:00Z",
+            original_filename="hop_dong.docx",
+            modified_filename="hop_dong_ky.pdf",
+            original_page_count=0,
+            modified_page_count=2,
+            page_count_diff=0,
+            ocr_mode=OcrMode.AUTO,
+            ocr_lang="vie+eng",
+            comparison_mode="docx_vs_pdf",
+            original_format="docx",
+            modified_format="pdf",
+            docx_mode=DocxMode.TEXT_ONLY,
+            docx_converter_engine=None,
+            checks=ComparisonChecks(
+                visual_status="skipped_docx_source",
+                visual_diff_applicable=False,
+                ocr_complete=True,
+                link_inspection_complete=True,
+            ),
+        ),
+        similarity=SimilarityMetrics(
+            strict_similarity=99.0,
+            normalized_similarity=99.5,
+            strict_exact_match=False,
+            normalized_exact_match=False,
+            original_char_count=500,
+            modified_char_count=502,
+            total_deleted_chars=0,
+            total_inserted_chars=2,
+        ),
+        risk_summary=RiskSummary(critical=1, high=1, medium=1, anomaly_count=3),
+        page_diffs=[],
+        changes=[],
+        anomalies=[
+            HiddenTextAnomaly(
+                id="anom-docx-1",
+                document_side="original",
+                page_num=1,
+                anomaly_type=AnomalyType.DOCX_VANISHED_TEXT,
+                risk_level=RiskLevel.CRITICAL,
+                description="Văn bản ẩn w:vanish trong Word",
+                snippet="Điều khoản miễn trừ ẩn",
+            ),
+            HiddenTextAnomaly(
+                id="anom-docx-2",
+                document_side="original",
+                page_num=1,
+                anomaly_type=AnomalyType.DOCX_TRACK_CHANGES,
+                risk_level=RiskLevel.HIGH,
+                description="Track Changes chưa chấp nhận",
+                snippet="20% -> 5%",
+            ),
+            HiddenTextAnomaly(
+                id="anom-docx-3",
+                document_side="original",
+                page_num=1,
+                anomaly_type=AnomalyType.DOCX_HIDDEN_COMMENT,
+                risk_level=RiskLevel.MEDIUM,
+                description="Comment ẩn trong Word",
+                snippet="Lưu ý nội bộ",
+            ),
+        ],
+    )
+    serialized = docx_report.model_dump_json()
+    reloaded = ComparisonReport.model_validate_json(serialized)
+    assert reloaded == docx_report
+    assert reloaded.metadata.checks.incomplete is False

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Double Check PDF — Đối chiếu Hợp đồng PDF Nội bộ</title>
+  <title>Double Check PDF — Đối chiếu Hợp đồng Word &amp; PDF Nội bộ</title>
   <link rel="stylesheet" href="/static/styles.css">
   <script src="/static/app.js" defer></script>
 </head>
@@ -21,7 +21,7 @@
         </span>
         <div>
           <h1 class="brand-title">Double Check PDF</h1>
-          <p class="brand-subtitle">Đối chiếu hợp đồng PDF · Rà soát rủi ro pháp lý &amp; chữ ẩn</p>
+          <p class="brand-subtitle">Đối chiếu hợp đồng Word (.docx) &amp; PDF · Rà soát rủi ro pháp lý &amp; chữ ẩn</p>
         </div>
       </div>
 
@@ -34,6 +34,10 @@
           <span id="health-dot" class="status-dot status-dot-pending" aria-hidden="true"></span>
           <span id="health-text">Đang kiểm tra máy chủ cục bộ...</span>
         </span>
+        <span id="docx-converter-pill" class="status-pill status-pill-muted" role="status" aria-live="polite">
+          <span id="docx-converter-dot" class="status-dot status-dot-pending" aria-hidden="true"></span>
+          <span id="docx-converter-text">Word → PDF: đang kiểm tra...</span>
+        </span>
       </div>
     </div>
   </header>
@@ -42,17 +46,20 @@
     <section class="card upload-section" aria-labelledby="upload-heading">
       <div class="section-header">
         <div>
-          <h2 id="upload-heading" class="section-title">Tải lên 2 bản hợp đồng PDF cần đối chiếu</h2>
-          <p class="section-desc">Kéo thả hoặc chọn file PDF từ máy tính. Mọi thao tác đọc, OCR và so sánh đều xử lý trực tiếp trên máy cục bộ.</p>
+          <h2 id="upload-heading" class="section-title">Tải lên 2 bản hợp đồng cần đối chiếu</h2>
+          <p class="section-desc">Ô 1 hỗ trợ bản gốc Word (.docx) hoặc PDF; Ô 2 là bản PDF đối tác trả về. Mọi thao tác đọc, chuyển đổi, OCR và so sánh đều xử lý trực tiếp trên máy cục bộ.</p>
         </div>
         <button type="button" id="btn-reset" class="btn btn-ghost">Làm mới</button>
       </div>
 
       <form id="compare-form" novalidate>
         <div class="dropzone-grid">
-          <div id="dropzone-original" class="dropzone" tabindex="0" role="button" aria-label="Chọn hoặc kéo thả bản PDF Gốc trước khi gửi ký">
-            <input id="input-original" class="sr-only" type="file" name="original_file" accept="application/pdf,.pdf">
-            <div class="dropzone-badge">1 · BẢN GỐC</div>
+          <div id="dropzone-original" class="dropzone" tabindex="0" role="button" aria-label="Chọn hoặc kéo thả bản Gốc (Word .docx hoặc PDF) trước khi gửi ký">
+            <input id="input-original" class="sr-only" type="file" name="original_file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+            <div class="dropzone-badge-row">
+              <span class="dropzone-badge">1 · BẢN GỐC</span>
+              <span id="file-format-original" class="format-badge format-badge-neutral">PDF / WORD</span>
+            </div>
             <div class="dropzone-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -61,19 +68,22 @@
                 <polyline points="9 15 12 12 15 15"></polyline>
               </svg>
             </div>
-            <p class="dropzone-title">Bản PDF Gốc (Trước khi gửi ký)</p>
-            <p class="dropzone-hint">Kéo thả file .pdf vào đây hoặc bấm để chọn file</p>
+            <p class="dropzone-title">Bản Gốc — Word (.docx) hoặc PDF</p>
+            <p class="dropzone-hint">Kéo thả file .docx hoặc .pdf vào đây hoặc bấm để chọn file</p>
             <div id="file-info-original" class="file-chip hidden" aria-live="polite">
               <div class="file-chip-meta">
-                <span id="file-name-original" class="file-chip-name"></span>
+                <div class="file-chip-name-row">
+                  <span id="file-chip-badge-original" class="format-chip-badge">PDF</span>
+                  <span id="file-name-original" class="file-chip-name"></span>
+                </div>
                 <span id="file-size-original" class="file-chip-size"></span>
               </div>
-              <button type="button" id="btn-clear-original" class="btn-icon-clear" aria-label="Xoá file PDF Gốc">×</button>
+              <button type="button" id="btn-clear-original" class="btn-icon-clear" aria-label="Xoá file Bản Gốc">×</button>
             </div>
           </div>
 
           <div class="swap-column">
-            <button type="button" id="btn-swap" class="btn btn-secondary btn-swap" aria-label="Đổi vị trí giữa bản PDF Gốc và bản PDF Đối chiếu" title="Đổi chỗ 2 file">
+            <button type="button" id="btn-swap" class="btn btn-secondary btn-swap" aria-label="Đổi vị trí giữa bản Gốc và bản PDF Đối chiếu" title="Đổi chỗ 2 file">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="17 1 21 5 17 9"></polyline>
                 <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
@@ -86,7 +96,10 @@
 
           <div id="dropzone-modified" class="dropzone" tabindex="0" role="button" aria-label="Chọn hoặc kéo thả bản PDF Nhà cung cấp gửi lại">
             <input id="input-modified" class="sr-only" type="file" name="modified_file" accept="application/pdf,.pdf">
-            <div class="dropzone-badge dropzone-badge-alt">2 · BẢN TRẢ VỀ</div>
+            <div class="dropzone-badge-row">
+              <span class="dropzone-badge dropzone-badge-alt">2 · BẢN TRẢ VỀ</span>
+              <span id="file-format-modified" class="format-badge format-badge-pdf">CHỈ PDF</span>
+            </div>
             <div class="dropzone-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -98,7 +111,10 @@
             <p class="dropzone-hint">Kéo thả file .pdf đã ký / phản hồi vào đây hoặc bấm để chọn</p>
             <div id="file-info-modified" class="file-chip hidden" aria-live="polite">
               <div class="file-chip-meta">
-                <span id="file-name-modified" class="file-chip-name"></span>
+                <div class="file-chip-name-row">
+                  <span id="file-chip-badge-modified" class="format-chip-badge format-chip-pdf">PDF</span>
+                  <span id="file-name-modified" class="file-chip-name"></span>
+                </div>
                 <span id="file-size-modified" class="file-chip-size"></span>
               </div>
               <button type="button" id="btn-clear-modified" class="btn-icon-clear" aria-label="Xoá file PDF Nhà cung cấp gửi lại">×</button>
@@ -142,11 +158,20 @@
                 <option value="200">200 DPI (Chi tiết cao)</option>
               </select>
             </div>
+
+            <div id="field-docx-mode" class="form-field form-field-docx">
+              <label for="select-docx-mode">Xử lý file Word (.docx ở Ô 1)</label>
+              <select id="select-docx-mode" name="docx_mode" aria-describedby="docx-mode-help">
+                <option value="auto" selected>Tự động chuyển Word → PDF nếu có MS Word / LibreOffice (đối chiếu ảnh 1:1)</option>
+                <option value="text_only">Chỉ đối chiếu văn bản thuần siêu nhanh (quét pháp y XML Word + xem trước PDF trả về)</option>
+              </select>
+              <span id="docx-mode-help" class="field-hint">Áp dụng khi Ô 1 là tệp Word (.docx). Bỏ qua khi đối chiếu PDF ↔ PDF.</span>
+            </div>
           </div>
         </fieldset>
 
         <div class="submit-bar">
-          <p id="form-hint" class="submit-hint">Vui lòng chọn đủ cả 2 bản PDF (tối đa 50 MB / file) để bắt đầu.</p>
+          <p id="form-hint" class="submit-hint">Vui lòng chọn Bản Gốc (.docx hoặc .pdf) và Bản PDF trả về (tối đa 50 MB / file) để bắt đầu.</p>
           <button type="submit" id="btn-compare" class="btn btn-primary btn-lg" disabled>
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="11" cy="11" r="8"></circle>
@@ -168,13 +193,13 @@
         </article>
         <article class="guide-item">
           <span class="guide-step">02</span>
-          <h3>Quét chữ ẩn &amp; đánh lừa Unicode</h3>
-          <p>Phát hiện chữ trắng trên nền trắng, cỡ chữ siêu nhỏ dưới 4pt, chữ nằm ngoài lề trang, ký tự vô hình Zero-Width, Bidi và chữ đồng hình.</p>
+          <h3>Quét chữ ẩn Word/PDF &amp; Unicode</h3>
+          <p>Phát hiện chữ trắng trên nền trắng, cỡ chữ &lt;4pt, chữ ẩn Word (w:vanish), Track Changes, Comment ẩn, Zero-Width, Bidi và chữ đồng hình.</p>
         </article>
         <article class="guide-item">
           <span class="guide-step">03</span>
-          <h3>Đối chiếu trực quan từng trang</h3>
-          <p>Tô màu pixel đỏ (bị xoá), xanh lá (mới thêm), vàng cam (bị sửa) giúp xác minh chữ ký, con dấu hay điều khoản bị dán đè bằng hình ảnh.</p>
+          <h3>Đối chiếu trực quan &amp; Hybrid Word → PDF</h3>
+          <p>Hỗ trợ cả PDF ↔ PDF lẫn Word (.docx) ↔ PDF: tự động dựng ảnh đối chiếu 1:1 (nếu có MS Word/LibreOffice) hoặc xem trước trang PDF trả về.</p>
         </article>
       </div>
     </section>
@@ -182,8 +207,8 @@
     <section id="state-loading" class="card state-panel hidden" role="status" aria-live="polite" aria-busy="true">
       <div class="loading-inner">
         <div class="spinner" aria-hidden="true"></div>
-        <h2 class="state-title">Đang đối chiếu hợp đồng PDF...</h2>
-        <p id="loading-stage" class="state-desc">Đang kiểm tra tính hợp lệ và trích xuất nội dung từ 2 bản PDF...</p>
+        <h2 id="loading-title" class="state-title">Đang đối chiếu hợp đồng...</h2>
+        <p id="loading-stage" class="state-desc">Đang kiểm tra tính hợp lệ và trích xuất nội dung từ 2 bản hợp đồng...</p>
         <ol class="progress-steps" aria-label="Các bước xử lý">
           <li id="step-1" class="progress-step is-active">1. Kiểm tra định dạng &amp; đọc trang PDF</li>
           <li id="step-2" class="progress-step">2. Quét chữ ẩn, font siêu nhỏ &amp; Unicode</li>
@@ -197,7 +222,7 @@
     <section id="state-error" class="card error-panel hidden" role="alert" aria-live="assertive">
       <div class="error-header">
         <span class="error-badge" id="error-code-badge">LỖI XỬ LÝ</span>
-        <h2 id="error-title" class="error-title">Không thể hoàn tất đối chiếu PDF</h2>
+        <h2 id="error-title" class="error-title">Không thể hoàn tất đối chiếu hợp đồng</h2>
       </div>
       <p id="error-message" class="error-message"></p>
       <p id="error-detail" class="error-detail hidden"></p>
@@ -211,7 +236,10 @@
       <div id="verdict-banner" class="verdict-banner">
         <div class="verdict-top">
           <div class="verdict-main">
-            <div class="verdict-kicker">KẾT LUẬN ĐỐI CHIẾU</div>
+            <div class="verdict-kicker-row">
+              <span class="verdict-kicker">KẾT LUẬN ĐỐI CHIẾU</span>
+              <span id="verdict-mode-badge" class="mode-badge mode-badge-pdf">PDF ↔ PDF</span>
+            </div>
             <h2 id="verdict-label" class="verdict-title"></h2>
             <p id="verdict-summary" class="verdict-summary"></p>
           </div>
@@ -236,11 +264,11 @@
 
         <dl class="meta-strip">
           <div class="meta-cell">
-            <dt>Bản PDF Gốc</dt>
+            <dt id="meta-orig-label">Bản PDF Gốc</dt>
             <dd id="meta-orig-file"></dd>
           </div>
           <div class="meta-cell">
-            <dt>Bản PDF Gửi lại</dt>
+            <dt id="meta-mod-label">Bản PDF Trả về</dt>
             <dd id="meta-mod-file"></dd>
           </div>
           <div class="meta-cell">
@@ -248,10 +276,15 @@
             <dd id="meta-pages"></dd>
           </div>
           <div class="meta-cell">
-            <dt>OCR &amp; Thời điểm</dt>
+            <dt>Cấu hình &amp; Thời điểm</dt>
             <dd id="meta-ocr-time"></dd>
           </div>
         </dl>
+      </div>
+
+      <div id="mode-info-banner" class="info-banner hidden" role="status">
+        <strong id="mode-info-title" class="info-banner-title"></strong>
+        <p id="mode-info-body" class="info-banner-body"></p>
       </div>
 
       <div id="warnings-banner" class="warning-banner hidden" role="status">
@@ -396,10 +429,15 @@
         </section>
 
         <section id="panel-visual" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-visual">
-          <div class="visual-legend" aria-label="Chú giải màu sắc ảnh đối chiếu trực quan">
+          <div id="visual-legend" class="visual-legend" aria-label="Chú giải màu sắc ảnh đối chiếu trực quan">
             <span class="legend-item"><span class="legend-swatch swatch-del" aria-hidden="true"></span> Đỏ: Bị xoá / chỉ có ở bản gốc</span>
             <span class="legend-item"><span class="legend-swatch swatch-ins" aria-hidden="true"></span> Xanh lá: Mới thêm ở bản gửi lại</span>
             <span class="legend-item"><span class="legend-swatch swatch-mod" aria-hidden="true"></span> Vàng cam: Vùng bị sửa đổi / thay đổi nét</span>
+          </div>
+
+          <div id="visual-docx-note" class="info-banner info-banner-compact hidden" role="status">
+            <strong class="info-banner-title">Chế độ xem trước trang PDF trả về (Word ↔ PDF văn bản thuần)</strong>
+            <p class="info-banner-body">Không tạo ảnh Overlay pixel vì bản gốc là tệp Word (.docx) chưa chuyển đổi sang PDF. Ảnh bên dưới hiển thị trực tiếp trang PDF trả về để bạn đối chiếu chữ ký, con dấu và bố cục.</p>
           </div>
 
           <div class="toolbar">
@@ -408,7 +446,7 @@
               <select id="select-visual-page" class="toolbar-select" aria-label="Chọn trang đối chiếu trực quan"></select>
             </div>
 
-            <div class="toolbar-group" role="group" aria-label="Chế độ bố cục ảnh trực quan">
+            <div id="visual-layout-group" class="toolbar-group" role="group" aria-label="Chế độ bố cục ảnh trực quan">
               <button type="button" id="btn-visual-layout-tri" class="btn btn-toggle is-active" aria-pressed="true">3 ảnh (Gốc · Trả về · Overlay)</button>
               <button type="button" id="btn-visual-layout-overlay" class="btn btn-toggle" aria-pressed="false">Chỉ Overlay phóng to</button>
             </div>
@@ -434,10 +472,10 @@
             <div class="filter-inputs">
               <div class="filter-control">
                 <label for="filter-anomaly-side" class="sr-only">Lọc theo tài liệu</label>
-                <select id="filter-anomaly-side" aria-label="Lọc bất thường theo bản PDF">
-                  <option value="all">Cả 2 bản PDF</option>
-                  <option value="original">Chỉ PDF Gốc</option>
-                  <option value="modified">Chỉ PDF Gửi lại</option>
+                <select id="filter-anomaly-side" aria-label="Lọc bất thường theo tài liệu">
+                  <option value="all">Cả 2 tài liệu</option>
+                  <option value="original">Chỉ Bản Gốc</option>
+                  <option value="modified">Chỉ Bản Trả về (PDF)</option>
                 </select>
               </div>
               <div class="filter-control">
@@ -451,6 +489,9 @@
                   <option value="invisible_unicode">Ký tự Unicode vô hình</option>
                   <option value="bidi_override">Ký tự đảo hướng Bidi</option>
                   <option value="homoglyph_char">Ký tự đồng hình giả mạo</option>
+                  <option value="docx_vanished_text">Chữ ẩn trong Word (w:vanish / webHidden)</option>
+                  <option value="docx_track_changes">Theo dõi chỉnh sửa Word (Track Changes)</option>
+                  <option value="docx_hidden_comment">Ghi chú ẩn trong Word (Comment)</option>
                 </select>
               </div>
             </div>

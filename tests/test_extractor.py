@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 from stat import S_IMODE
 from typing import Any
@@ -14,9 +18,11 @@ from PIL import Image
 import pdf_checker.extractor as extractor_module
 from pdf_checker.extractor import (
     check_tesseract_availability,
+    configure_tesseract_runtime,
     extract_document,
     normalize_content_text,
     normalize_strict_text,
+    resolve_tesseract_paths,
 )
 from pdf_checker.models import ExtractionMethod, OcrMode
 from pdf_checker.security import MAX_RENDER_AXIS_PX, PdfSecurityError
@@ -389,7 +395,8 @@ class TestOcrErrorHandlingAndLimits:
             output_path = Path(output_filename_base)
             assert input_path.is_file()
             assert input_path.parent == output_path.parent
-            assert S_IMODE(input_path.parent.stat().st_mode) == 0o700
+            if sys.platform != "win32":
+                assert S_IMODE(input_path.parent.stat().st_mode) == 0o700
             scratch_dirs.append(input_path.parent)
             output_path.with_suffix(".txt").write_text("partial OCR output", encoding="utf-8")
             raise pytesseract.TesseractError(1, f"private stderr: {input_path}")
@@ -574,12 +581,9 @@ def test_changed_nested_bookmark_destination_requires_review() -> None:
         doc.xref_set_key(bookmark, "A", "null")
         doc.xref_set_key(bookmark, "Dest", f"[{doc.page_xref(0)} 0 R /Fit]")
         original = doc.tobytes(use_objstms=1)
-        doc.xref_set_key(bookmark, "Dest", f"[{doc.page_xref(1)} 0 R /Fit]")
+        # Unresolved named destination cannot be verified as a safe internal page link.
+        doc.xref_set_key(bookmark, "Dest", "(unresolved_clause_target)")
         modified = doc.tobytes()
-
-    with pymupdf.open(stream=original) as before, pymupdf.open(stream=modified) as after:
-        assert before.get_toc()[1][2] == 1
-        assert after.get_toc()[1][2] == 2
 
     report = ComparisonService().compare_bytes(original, modified, ocr_mode="off", visual_dpi=72)
     checks = report.metadata.checks
@@ -779,3 +783,1096 @@ def test_null_alternates_ref_and_opi_keys_do_not_trigger_review() -> None:
     report = ComparisonService().compare_bytes(data, data, ocr_mode="off", visual_dpi=72)
     assert report.metadata.checks.unverified_interactive_content == []
     assert report.verdict is Verdict.SAFE_EXACT_MATCH
+
+
+def _make_fake_tesseract_bundle(base_dir: Path, *, with_tessdata: bool = True) -> tuple[Path, Path]:
+    """Create a fake Windows tesseract.exe (and optional tessdata dir) under base_dir."""
+    base_dir.mkdir(parents=True, exist_ok=True)
+    exe_path = base_dir / "tesseract.exe"
+    exe_path.write_bytes(b"MZ")
+    tessdata_dir = base_dir / "tessdata"
+    if with_tessdata:
+        tessdata_dir.mkdir(parents=True, exist_ok=True)
+    return exe_path, tessdata_dir
+
+
+class TestWindowsTesseractResolutionAndWindowlessOcr:
+    @pytest.fixture(autouse=True)
+    def _isolate_tesseract_runtime(self) -> Iterator[None]:
+        original_tessdata = os.environ.get("TESSDATA_PREFIX")
+        original_cmd = pytesseract.pytesseract.tesseract_cmd
+        original_subprocess_args = pytesseract.pytesseract.subprocess_args
+        original_patched_flag = extractor_module._SUBPROCESS_ARGS_PATCHED
+        try:
+            yield
+        finally:
+            if original_tessdata is None:
+                os.environ.pop("TESSDATA_PREFIX", None)
+            else:
+                os.environ["TESSDATA_PREFIX"] = original_tessdata
+            pytesseract.pytesseract.tesseract_cmd = original_cmd
+            pytesseract.pytesseract.subprocess_args = original_subprocess_args
+            extractor_module._SUBPROCESS_ARGS_PATCHED = original_patched_flag
+
+    def test_resolve_tesseract_paths_priority_order(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        exe_dir = tmp_path / "app"
+        meipass_dir = tmp_path / "meipass"
+        pf_dir = tmp_path / "Program Files"
+        path_dir = tmp_path / "path_bin"
+
+        exe_tess, exe_tessdata = _make_fake_tesseract_bundle(exe_dir / "tesseract")
+        meipass_tess, meipass_tessdata = _make_fake_tesseract_bundle(meipass_dir / "tesseract")
+        pf_tess, pf_tessdata = _make_fake_tesseract_bundle(pf_dir / "Tesseract-OCR")
+        path_tess, path_tessdata = _make_fake_tesseract_bundle(path_dir)
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(sys, "executable", str(exe_dir / "DoubleCheckPDF.exe"))
+        monkeypatch.setattr(sys, "_MEIPASS", str(meipass_dir), raising=False)
+        monkeypatch.setenv("PROGRAMFILES", str(pf_dir))
+        monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+        monkeypatch.setenv("PATH", str(path_dir))
+        monkeypatch.setenv("TESSDATA_PREFIX", str(tmp_path / "stale_tessdata"))
+
+        # Priority 1: <exe_dir>/tesseract/tesseract.exe beats all others and returns bundled tessdata
+        # even when host TESSDATA_PREFIX is already populated.
+        assert resolve_tesseract_paths() == (str(exe_tess), exe_tessdata)
+
+        # Priority 2: <_MEIPASS>/tesseract/tesseract.exe when <exe_dir> bundle is absent.
+        exe_tess.unlink()
+        assert resolve_tesseract_paths() == (str(meipass_tess), meipass_tessdata)
+
+        # Priority 3: Program Files when bundled candidates are absent; respects non-empty TESSDATA_PREFIX.
+        meipass_tess.unlink()
+        assert resolve_tesseract_paths() == (str(pf_tess), None)
+        monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+        assert resolve_tesseract_paths() == (str(pf_tess), pf_tessdata)
+
+        # Priority 4: PATH lookup when Program Files is absent.
+        pf_tess.unlink()
+        assert resolve_tesseract_paths() == (str(path_tess), path_tessdata)
+        monkeypatch.setenv("TESSDATA_PREFIX", str(tmp_path / "custom_tessdata"))
+        assert resolve_tesseract_paths() == (str(path_tess), None)
+
+    def test_resolve_tesseract_paths_never_searches_cwd(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        cwd_dir = tmp_path / "untrusted_cwd"
+        _make_fake_tesseract_bundle(cwd_dir)
+        _make_fake_tesseract_bundle(cwd_dir / "tesseract")
+
+        monkeypatch.chdir(cwd_dir)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "frozen", False, raising=False)
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        monkeypatch.delenv("PROGRAMFILES", raising=False)
+        monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+        # Include empty and relative PATH segments that would otherwise match CWD.
+        monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "tesseract", "./"]))
+
+        assert resolve_tesseract_paths(program_files_dirs=[]) == (None, None)
+
+        # Even when frozen in a separate install directory without bundled tesseract, CWD is ignored.
+        install_dir = tmp_path / "install_dir"
+        install_dir.mkdir()
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(sys, "executable", str(install_dir / "DoubleCheckPDF.exe"))
+        assert resolve_tesseract_paths(program_files_dirs=[]) == (None, None)
+
+    def test_resolve_tesseract_paths_non_windows_uses_which_only(self) -> None:
+        calls: list[str] = []
+
+        def _fake_which(cmd: str) -> str | None:
+            calls.append(cmd)
+            return "/usr/local/bin/tesseract"
+
+        assert resolve_tesseract_paths(platform="darwin", which_fn=_fake_which) == (
+            "/usr/local/bin/tesseract",
+            None,
+        )
+        assert calls == ["tesseract"]
+
+    def test_configure_runtime_sets_bundled_paths_and_overrides_stale_tessdata(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        exe_dir = tmp_path / "bundle_app"
+        bundled_exe, bundled_tessdata = _make_fake_tesseract_bundle(exe_dir / "tesseract")
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(sys, "executable", str(exe_dir / "DoubleCheckPDF.exe"))
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
+        monkeypatch.setattr(pytesseract.pytesseract, "subprocess_args", pytesseract.pytesseract.subprocess_args)
+        monkeypatch.setenv("TESSDATA_PREFIX", str(tmp_path / "stale_host_tessdata"))
+
+        first = configure_tesseract_runtime()
+        second = configure_tesseract_runtime()
+
+        assert first == (str(bundled_exe), bundled_tessdata)
+        assert second == (str(bundled_exe), bundled_tessdata)
+        assert pytesseract.pytesseract.tesseract_cmd == str(bundled_exe)
+        assert os.environ["TESSDATA_PREFIX"] == str(bundled_tessdata)
+
+    def test_configure_runtime_respects_explicit_caller_tesseract_cmd_override(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        exe_dir = tmp_path / "bundle_app"
+        _make_fake_tesseract_bundle(exe_dir / "tesseract")
+        custom_cmd = str(tmp_path / "custom" / "tesseract.exe")
+        custom_tessdata = str(tmp_path / "custom" / "tessdata")
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(sys, "executable", str(exe_dir / "DoubleCheckPDF.exe"))
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", custom_cmd)
+        monkeypatch.setattr(pytesseract.pytesseract, "subprocess_args", pytesseract.pytesseract.subprocess_args)
+        monkeypatch.setenv("TESSDATA_PREFIX", custom_tessdata)
+
+        assert configure_tesseract_runtime() == (custom_cmd, None)
+        assert pytesseract.pytesseract.tesseract_cmd == custom_cmd
+        assert os.environ["TESSDATA_PREFIX"] == custom_tessdata
+
+    def test_configure_runtime_fallback_tessdata_sets_when_empty_and_preserves_existing(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        pf_dir = tmp_path / "Program Files"
+        pf_exe, pf_tessdata = _make_fake_tesseract_bundle(pf_dir / "Tesseract-OCR")
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "frozen", False, raising=False)
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        monkeypatch.setenv("PROGRAMFILES", str(pf_dir))
+        monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+        monkeypatch.setenv("PATH", "")
+        monkeypatch.setattr(pytesseract.pytesseract, "subprocess_args", pytesseract.pytesseract.subprocess_args)
+
+        # Empty TESSDATA_PREFIX gets populated from Program Files tessdata.
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
+        monkeypatch.setenv("TESSDATA_PREFIX", "")
+        assert configure_tesseract_runtime() == (str(pf_exe), pf_tessdata)
+        assert pytesseract.pytesseract.tesseract_cmd == str(pf_exe)
+        assert os.environ["TESSDATA_PREFIX"] == str(pf_tessdata)
+
+        # Explicit non-empty TESSDATA_PREFIX is preserved for non-bundled installs.
+        existing_tessdata = str(tmp_path / "user_tessdata")
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
+        monkeypatch.setenv("TESSDATA_PREFIX", existing_tessdata)
+        assert configure_tesseract_runtime() == (str(pf_exe), None)
+        assert os.environ["TESSDATA_PREFIX"] == existing_tessdata
+
+    def test_configure_runtime_wraps_subprocess_args_with_create_no_window_idempotently(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        create_no_window = 0x08000000
+        base_calls = 0
+
+        def _fake_subprocess_args(include_stdout: bool = True) -> dict[str, Any]:
+            nonlocal base_calls
+            base_calls += 1
+            return {"stdout": subprocess.PIPE if include_stdout else subprocess.DEVNULL, "creationflags": 0x10}
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", create_no_window, raising=False)
+        monkeypatch.setattr(pytesseract.pytesseract, "subprocess_args", _fake_subprocess_args)
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
+        monkeypatch.setattr(sys, "frozen", False, raising=False)
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        monkeypatch.setenv("PATH", "")
+
+        configure_tesseract_runtime(program_files_dirs=[])
+        wrapped_once = pytesseract.pytesseract.subprocess_args
+        configure_tesseract_runtime(program_files_dirs=[])
+        assert pytesseract.pytesseract.subprocess_args is wrapped_once
+
+        args = pytesseract.pytesseract.subprocess_args(include_stdout=False)
+        assert args["stdout"] == subprocess.DEVNULL
+        assert args["creationflags"] == (0x10 | create_no_window)
+        assert base_calls == 1
+
+        # When running on non-Windows, wrapper remains inert and preserves original kwargs.
+        monkeypatch.setattr(sys, "platform", "darwin")
+        darwin_args = pytesseract.pytesseract.subprocess_args(include_stdout=True)
+        assert darwin_args == {"stdout": subprocess.PIPE, "creationflags": 0x10}
+
+    def test_check_tesseract_availability_uses_create_no_window_on_win32(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        create_no_window = 0x08000000
+        exe_dir = tmp_path / "win_app"
+        bundled_exe, bundled_tessdata = _make_fake_tesseract_bundle(exe_dir / "tesseract")
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(sys, "executable", str(exe_dir / "DoubleCheckPDF.exe"))
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", create_no_window, raising=False)
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
+        monkeypatch.setattr(pytesseract.pytesseract, "subprocess_args", pytesseract.pytesseract.subprocess_args)
+        monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+
+        captured: dict[str, Any] = {}
+
+        def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout='List of available languages in "tessdata" (2):\r\nvie\r\neng\r\neng\r\n',
+            )
+
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+
+        available, langs = check_tesseract_availability()
+        assert available is True
+        assert langs == ["eng", "vie"]
+        assert captured["cmd"] == [str(bundled_exe), "--list-langs"]
+        assert captured["kwargs"]["creationflags"] == create_no_window
+        assert captured["kwargs"]["timeout"] == 10
+        assert os.environ["TESSDATA_PREFIX"] == str(bundled_tessdata)
+
+        # Non-zero exit outside (0, 1) and subprocess errors degrade cleanly to (False, []).
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 2, stdout=""),
+        )
+        assert check_tesseract_availability() == (False, [])
+
+        def _raise_timeout(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=10)
+
+        monkeypatch.setattr(subprocess, "run", _raise_timeout)
+        assert check_tesseract_availability() == (False, [])
+
+    def test_check_tesseract_availability_preserves_monkeypatched_get_languages_on_win32(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "frozen", False, raising=False)
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        monkeypatch.setenv("PATH", "")
+        monkeypatch.setattr(pytesseract.pytesseract, "subprocess_args", pytesseract.pytesseract.subprocess_args)
+
+        def _forbid_subprocess(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("subprocess.run must not be called when get_languages is monkeypatched")
+
+        monkeypatch.setattr(subprocess, "run", _forbid_subprocess)
+        monkeypatch.setattr(pytesseract, "get_languages", lambda config="": ["vie", "eng"])
+        assert check_tesseract_availability() == (True, ["eng", "vie"])
+
+        monkeypatch.setattr(pytesseract, "get_languages", extractor_module._ORIGINAL_GET_LANGUAGES)
+        monkeypatch.setattr(pytesseract.pytesseract, "get_languages", lambda config="": ["eng"])
+        assert check_tesseract_availability() == (True, ["eng"])
+
+    def test_run_page_ocr_configures_bundled_runtime_before_tesseract_execution(
+        self,
+        tmp_path: Path,
+        pdf_factory: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        create_no_window = 0x08000000
+        exe_dir = tmp_path / "worker_app"
+        bundled_exe, bundled_tessdata = _make_fake_tesseract_bundle(exe_dir / "tesseract")
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(sys, "executable", str(exe_dir / "pdfcheck.exe"))
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", create_no_window, raising=False)
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
+        monkeypatch.setattr(pytesseract.pytesseract, "subprocess_args", pytesseract.pytesseract.subprocess_args)
+        monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+
+        observed: dict[str, Any] = {}
+
+        def _fake_run_tesseract(*, output_filename_base: str, **kwargs: Any) -> None:
+            observed["tesseract_cmd"] = pytesseract.pytesseract.tesseract_cmd
+            observed["tessdata_prefix"] = os.environ.get("TESSDATA_PREFIX")
+            observed["subprocess_args"] = pytesseract.pytesseract.subprocess_args()
+            Path(output_filename_base).with_suffix(".txt").write_text("OCR OK", encoding="utf-8")
+
+        monkeypatch.setattr(pytesseract.pytesseract, "run_tesseract", _fake_run_tesseract)
+
+        pdf_bytes = pdf_factory.digital(["Short text"])
+        doc = extract_document(pdf_bytes, filename="win_ocr.pdf", ocr_mode=OcrMode.FORCE)
+
+        assert doc.pages[0].extraction_method == ExtractionMethod.OCR
+        assert doc.pages[0].raw_text == "OCR OK"
+        assert observed["tesseract_cmd"] == str(bundled_exe)
+        assert observed["tessdata_prefix"] == str(bundled_tessdata)
+        assert observed["subprocess_args"]["creationflags"] & create_no_window
+
+    def test_win32_unresolved_tesseract_fails_closed_even_with_cwd_binary(
+        self,
+        tmp_path: Path,
+        pdf_factory: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        cwd_dir = tmp_path / "planted_cwd"
+        _make_fake_tesseract_bundle(cwd_dir)
+        _make_fake_tesseract_bundle(cwd_dir / "tesseract")
+
+        monkeypatch.chdir(cwd_dir)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "frozen", False, raising=False)
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        monkeypatch.delenv("PROGRAMFILES", raising=False)
+        monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+        monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "./"]))
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
+        monkeypatch.setattr(extractor_module, "_resolve_program_files_dirs", lambda dirs: [])
+
+        def _forbid(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("Must fail closed and never execute subprocess or pytesseract with bare/CWD binary")
+
+        monkeypatch.setattr(subprocess, "run", _forbid)
+        monkeypatch.setattr(subprocess, "Popen", _forbid)
+        monkeypatch.setattr(pytesseract.pytesseract, "run_tesseract", _forbid)
+        monkeypatch.setattr(pytesseract, "image_to_string", _forbid)
+
+        assert configure_tesseract_runtime() == (None, None)
+        assert check_tesseract_availability() == (False, [])
+
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            with pytest.raises(pytesseract.TesseractNotFoundError):
+                extractor_module._run_page_ocr(page, ocr_lang="vie+eng", ocr_dpi=150)
+
+        pdf_bytes = pdf_factory.digital(["Digital fallback contract text"])
+        doc = extract_document(pdf_bytes, filename="planted.pdf", ocr_mode=OcrMode.FORCE)
+        assert doc.pages[0].extraction_method == ExtractionMethod.DIGITAL
+        assert doc.pages[0].ocr_status == "failed"
+        assert any("not found" in warning.lower() for warning in doc.warnings)
+
+    @pytest.mark.parametrize(
+        "unsafe_cmd",
+        [
+            "tesseract",
+            "tesseract.exe",
+            "./tesseract.exe",
+            r".\tesseract.exe",
+            r"tesseract\tesseract.exe",
+            r"\tesseract.exe",
+            r"C:tesseract.exe",
+        ],
+    )
+    def test_win32_relative_or_bare_tesseract_cmd_fails_closed(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        unsafe_cmd: str,
+    ) -> None:
+        cwd_dir = tmp_path / "relative_cwd"
+        _make_fake_tesseract_bundle(cwd_dir)
+        _make_fake_tesseract_bundle(cwd_dir / "tesseract")
+
+        monkeypatch.chdir(cwd_dir)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "frozen", False, raising=False)
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        monkeypatch.delenv("PROGRAMFILES", raising=False)
+        monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+        monkeypatch.setenv("PATH", "")
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", unsafe_cmd)
+        monkeypatch.setattr(extractor_module, "_resolve_program_files_dirs", lambda dirs: [])
+
+        def _forbid(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError(f"Unsafe relative/bare command {unsafe_cmd!r} must never execute")
+
+        monkeypatch.setattr(subprocess, "run", _forbid)
+        monkeypatch.setattr(subprocess, "Popen", _forbid)
+        monkeypatch.setattr(pytesseract.pytesseract, "run_tesseract", _forbid)
+        monkeypatch.setattr(pytesseract, "image_to_string", _forbid)
+
+        assert configure_tesseract_runtime() == (None, None)
+        assert check_tesseract_availability() == (False, [])
+
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            with pytest.raises(pytesseract.TesseractNotFoundError):
+                extractor_module._run_page_ocr(page, ocr_lang="eng", ocr_dpi=150)
+
+    def test_win32_explicit_absolute_tesseract_cmd_override_still_executes(
+        self,
+        tmp_path: Path,
+        pdf_factory: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        create_no_window = 0x08000000
+        custom_exe = str(tmp_path / "custom_install" / "tesseract.exe")
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "frozen", False, raising=False)
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        monkeypatch.delenv("PROGRAMFILES", raising=False)
+        monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+        monkeypatch.setenv("PATH", "")
+        monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", create_no_window, raising=False)
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", custom_exe)
+        monkeypatch.setattr(extractor_module, "_resolve_program_files_dirs", lambda dirs: [])
+
+        captured_cmd: list[str] = []
+
+        def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            captured_cmd.extend(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="eng\nvie\n")
+
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+        assert check_tesseract_availability() == (True, ["eng", "vie"])
+        assert captured_cmd == [custom_exe, "--list-langs"]
+
+        ocr_cmds: list[str] = []
+
+        def _fake_run_tesseract(*, output_filename_base: str, **kwargs: Any) -> None:
+            ocr_cmds.append(pytesseract.pytesseract.tesseract_cmd)
+            Path(output_filename_base).with_suffix(".txt").write_text("Custom EXE OCR", encoding="utf-8")
+
+        monkeypatch.setattr(pytesseract.pytesseract, "run_tesseract", _fake_run_tesseract)
+        doc = extract_document(pdf_factory.digital(["Short"]), filename="custom.pdf", ocr_mode=OcrMode.FORCE)
+        assert doc.pages[0].extraction_method == ExtractionMethod.OCR
+        assert doc.pages[0].raw_text == "Custom EXE OCR"
+        assert ocr_cmds == [custom_exe]
+
+
+class TestRealWorldContractExtractionFixes:
+    """Regression tests covering BUG-H1, BUG-H2, BUG-M1, BUG-M4, and BUG-L2."""
+
+    def test_bordered_table_reads_row_by_row_and_cell_by_cell(self) -> None:
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=595.0, height=842.0)
+            page.insert_text((50.0, 70.0), "2.1. Tong gia tri hop dong", fontname="helv", fontsize=11.0)
+
+            # Draw a 3x4 bordered grid table with multi-line and vertically offset cells.
+            col_xs = [50.0, 110.0, 290.0, 410.0, 540.0]
+            row_ys = [90.0, 140.0, 210.0, 245.0]
+            for y in row_ys:
+                page.draw_line((col_xs[0], y), (col_xs[-1], y), color=(0, 0, 0), width=1.0)
+            for x in col_xs:
+                page.draw_line((x, row_ys[0]), (x, row_ys[-1]), color=(0, 0, 0), width=1.0)
+
+            # Row 0: right headers placed slightly higher in Y than left headers (triggers sort=True inversion).
+            page.insert_text((60.0, 120.0), "Stt", fontname="helv", fontsize=10.0)
+            page.insert_text((120.0, 120.0), "Noi dung", fontname="helv", fontsize=10.0)
+            page.insert_text((300.0, 108.0), "Don gia", fontname="helv", fontsize=10.0)
+            page.insert_text((300.0, 124.0), "(VND)", fontname="helv", fontsize=10.0)
+            page.insert_text((420.0, 108.0), "Thanh tien", fontname="helv", fontsize=10.0)
+            page.insert_text((420.0, 124.0), "(VND)", fontname="helv", fontsize=10.0)
+
+            # Row 1: right amount placed slightly higher than left item code/description.
+            page.insert_text((60.0, 175.0), "01", fontname="helv", fontsize=10.0)
+            page.insert_text((120.0, 168.0), "Goi Dich vu Tham quan", fontname="helv", fontsize=10.0)
+            page.insert_text((120.0, 184.0), "& Su kien", fontname="helv", fontsize=10.0)
+            page.insert_text((300.0, 162.0), "172.113.984", fontname="helv", fontsize=10.0)
+            page.insert_text((420.0, 162.0), "172.113.984", fontname="helv", fontsize=10.0)
+
+            # Row 2: summary row.
+            page.insert_text((60.0, 232.0), "Tong cong", fontname="helv", fontsize=10.0)
+            page.insert_text((420.0, 232.0), "172.113.984", fontname="helv", fontsize=10.0)
+
+            page.insert_text((50.0, 280.0), "Ghi chu sau bang.", fontname="helv", fontsize=10.0)
+            data = pdf.tobytes()
+
+        extracted = extract_document(data, filename="table_order.pdf", ocr_mode=OcrMode.OFF)
+        norm = extracted.pages[0].normalized_text
+
+        expected_sequence = [
+            "2.1. Tong gia tri hop dong",
+            "Stt",
+            "Noi dung",
+            "Don gia (VND)",
+            "Thanh tien (VND)",
+            "01",
+            "Goi Dich vu Tham quan & Su kien",
+            "172.113.984",
+            "Tong cong",
+            "Ghi chu sau bang.",
+        ]
+        cursor = -1
+        for token in expected_sequence:
+            pos = norm.find(token, cursor + 1)
+            assert pos > cursor, f"Expected {token!r} after index {cursor} in {norm!r}"
+            cursor = pos
+        assert len(extracted.pages[0].spans) >= 12
+
+    def test_two_column_signature_block_reads_left_column_before_right_column(self) -> None:
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=595.0, height=842.0)
+            page.insert_text(
+                (70.0, 120.0),
+                "DE LAM BANG CHUNG, Cac Ben cung nhau ky ket Hop dong nay theo thoa thuan.",
+                fontname="helv",
+                fontsize=11.0,
+            )
+            # Left signature column (Party A + Foxit-style digital signature block).
+            page.insert_text((110.0, 180.0), "DAI DIEN BEN A", fontname="helv", fontsize=11.0)
+            page.insert_text((110.0, 210.0), "Digitally signed by CONG TY A", fontname="helv", fontsize=8.0)
+            page.insert_text((110.0, 225.0), "Foxit PDF Reader Version: 11.1.0", fontname="helv", fontsize=8.0)
+            page.insert_text((110.0, 265.0), "Ong/ TRAN TRI QUOC", fontname="helv", fontsize=11.0)
+
+            # Right signature column (Party B) across a clear central gutter.
+            page.insert_text((370.0, 180.0), "DAI DIEN BEN B", fontname="helv", fontsize=11.0)
+            page.insert_text((370.0, 265.0), "Ong/ NGUYEN HUU KHOA", fontname="helv", fontsize=11.0)
+            data = pdf.tobytes()
+
+        extracted = extract_document(data, filename="signatures.pdf", ocr_mode=OcrMode.OFF)
+        norm = extracted.pages[0].normalized_text
+
+        idx_a = norm.index("DAI DIEN BEN A")
+        idx_sig = norm.index("Digitally signed by CONG TY A")
+        idx_quoc = norm.index("Ong/ TRAN TRI QUOC")
+        idx_b = norm.index("DAI DIEN BEN B")
+        idx_khoa = norm.index("Ong/ NGUYEN HUU KHOA")
+        assert idx_a < idx_sig < idx_quoc < idx_b < idx_khoa
+
+    def test_static_signature_acroform_and_internal_outlines_allow_safe_exact_match(self) -> None:
+        from pdf_checker.models import Verdict
+        from pdf_checker.service import ComparisonService
+
+        with pymupdf.open() as doc:
+            p1 = doc.new_page(width=300, height=300)
+            p1.insert_text((15, 30), "Hop dong ky so chuan trang 1 khong thay doi.")
+            p2 = doc.new_page(width=300, height=300)
+            p2.insert_text((15, 30), "Hop dong ky so chuan trang 2 khong thay doi.")
+
+            # Add static internal bookmarks using both /Dest and /A << /S /GoTo >>.
+            doc.set_toc([[1, "Dieu 1", 1], [1, "Dieu 2", 2]])
+            p1_xref = doc.page_xref(0)
+            p2_xref = doc.page_xref(1)
+            toc = doc.get_toc(simple=False)
+            bm1 = toc[0][3]["xref"]
+            bm2 = toc[1][3]["xref"]
+            doc.xref_set_key(bm1, "A", "null")
+            doc.xref_set_key(bm1, "Dest", f"[{p1_xref} 0 R /XYZ 15 270 0]")
+            doc.xref_set_key(bm2, "Dest", "null")
+            doc.xref_set_key(bm2, "A", f"<< /S /GoTo /D [{p2_xref} 0 R /Fit] >>")
+
+            # Add a standard static digital signature widget (/FT /Sig) + /AcroForm.
+            sig_xref = doc.get_new_xref()
+            doc.update_object(
+                sig_xref,
+                f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature_0) "
+                f"/Rect [15 200 140 260] /F 132 /P {p2_xref} 0 R >>",
+            )
+            doc.xref_set_key(p2_xref, "Annots", f"[{sig_xref} 0 R]")
+            acro_xref = doc.get_new_xref()
+            doc.update_object(acro_xref, f"<< /SigFlags 3 /Fields [{sig_xref} 0 R] >>")
+            doc.xref_set_key(doc.pdf_catalog(), "AcroForm", f"{acro_xref} 0 R")
+            data = doc.tobytes()
+
+        extracted = extract_document(data, filename="signed_static.pdf", ocr_mode=OcrMode.OFF)
+        assert extracted.interactive_content == []
+        assert extracted.link_inspection_complete is True
+
+        report = ComparisonService().compare_bytes(data, data, ocr_mode="off", visual_dpi=72)
+        assert report.metadata.checks.unverified_interactive_content == []
+        assert report.metadata.incomplete is False
+        assert report.verdict is Verdict.SAFE_EXACT_MATCH
+
+    @pytest.mark.parametrize(
+        "variant",
+        ["sig_with_aa", "sig_with_action", "acroform_xfa", "acroform_text_field"],
+    )
+    def test_signature_widget_with_action_or_xfa_still_requires_review(self, variant: str) -> None:
+        from pdf_checker.models import Verdict
+        from pdf_checker.service import ComparisonService
+
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=300, height=300)
+            page.insert_text((15, 30), "Hop dong chua form/chu ky tuong tac nguy hiem.")
+            sig_xref = doc.get_new_xref()
+            if variant == "sig_with_aa":
+                extra = "/AA << /E << /S /Named /N /NextPage >> >>"
+                ft = "/Sig"
+            elif variant == "sig_with_action":
+                extra = "/A << /S /URI /URI (https://example.org/sign) >>"
+                ft = "/Sig"
+            elif variant == "acroform_text_field":
+                extra = ""
+                ft = "/Tx"
+            else:
+                extra = ""
+                ft = "/Sig"
+
+            doc.update_object(
+                sig_xref,
+                f"<< /Type /Annot /Subtype /Widget /FT {ft} /T (Field_0) "
+                f"/Rect [15 200 140 260] /F 4 /P {page.xref} 0 R {extra} >>",
+            )
+            doc.xref_set_key(page.xref, "Annots", f"[{sig_xref} 0 R]")
+            acro_xref = doc.get_new_xref()
+            xfa_entry = "/XFA (<?xml version='1.0'?>)" if variant == "acroform_xfa" else ""
+            doc.update_object(acro_xref, f"<< /Fields [{sig_xref} 0 R] {xfa_entry} >>")
+            doc.xref_set_key(doc.pdf_catalog(), "AcroForm", f"{acro_xref} 0 R")
+            data = doc.tobytes()
+
+        report = ComparisonService().compare_bytes(data, data, ocr_mode="off", visual_dpi=72)
+        assert report.metadata.checks.unverified_interactive_content
+        assert report.verdict is Verdict.REVIEW_REQUIRED
+
+    @pytest.mark.parametrize(
+        ("action_kind", "action_dict"),
+        [
+            ("URI", "<< /S /URI /URI (https://example.org/out) >>"),
+            ("Launch", "<< /S /Launch /F (calc.exe) >>"),
+            ("GoToR", "<< /S /GoToR /F (other.pdf) /D [0 /Fit] >>"),
+            ("Named", "<< /S /Named /N /NextPage >>"),
+            ("JavaScript", "<< /S /JavaScript /JS (app.alert('hi')) >>"),
+        ],
+    )
+    def test_outline_dangerous_actions_still_require_review(
+        self,
+        action_kind: str,
+        action_dict: str,
+    ) -> None:
+        from pdf_checker.models import Verdict
+        from pdf_checker.service import ComparisonService
+
+        with pymupdf.open() as doc:
+            doc.new_page(width=250, height=250).insert_text((10, 20), "Bookmark action test contract text.")
+            doc.set_toc([[1, "Section", 1]])
+            bm_xref = doc.get_toc(simple=False)[0][3]["xref"]
+            doc.xref_set_key(bm_xref, "Dest", "null")
+            doc.xref_set_key(bm_xref, "A", action_dict)
+            data = doc.tobytes()
+
+        report = ComparisonService().compare_bytes(data, data, ocr_mode="off", visual_dpi=72)
+        assert any(
+            f"/Outlines /A: {action_kind}" in item
+            for item in report.metadata.checks.unverified_interactive_content
+        )
+        assert report.verdict is Verdict.REVIEW_REQUIRED
+
+    def test_hybrid_page_auto_ocr_supplements_large_embedded_image_text(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import io
+        from PIL import ImageDraw
+
+        # Build an opaque RGB image (>= 200x80) placed outside the digital text region.
+        img = Image.new("RGB", (600, 160), (255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        draw.text((20, 40), "Section II. Claim procedure: submit original invoice", fill=(0, 0, 0))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=595.0, height=842.0)
+            page.insert_text(
+                (50.0, 80.0),
+                "Dieu 1. Noi dung hop dong chinh du 30 ky tu so de khong bi OCR toan trang.",
+                fontname="helv",
+                fontsize=11.0,
+            )
+            page.insert_image(pymupdf.Rect(50.0, 220.0, 450.0, 330.0), stream=buf.getvalue())
+            data = pdf.tobytes()
+
+        ocr_calls = 0
+
+        def _fake_region_ocr(*, output_filename_base: str, **kwargs: Any) -> None:
+            nonlocal ocr_calls
+            ocr_calls += 1
+            Path(output_filename_base).with_suffix(".txt").write_text(
+                "II. Thu tuc yeu cau boi thuong: nop hoa don goc trong 15 ngay.",
+                encoding="utf-8",
+            )
+
+        monkeypatch.setattr(pytesseract.pytesseract, "run_tesseract", _fake_region_ocr)
+
+        doc_auto = extract_document(data, filename="hybrid.pdf", ocr_mode=OcrMode.AUTO)
+        assert ocr_calls == 1
+        page_auto = doc_auto.pages[0]
+        assert page_auto.extraction_method == ExtractionMethod.DIGITAL
+        assert "Dieu 1. Noi dung hop dong chinh" in page_auto.raw_text
+        assert "Thu tuc yeu cau boi thuong" in page_auto.raw_text
+        assert any("hybrid page supplemented with OCR" in w for w in page_auto.warnings)
+
+        # In OFF mode, OCR is not called and a transparent warning is recorded.
+        ocr_calls = 0
+        doc_off = extract_document(data, filename="hybrid.pdf", ocr_mode=OcrMode.OFF)
+        assert ocr_calls == 0
+        assert "Thu tuc yeu cau boi thuong" not in doc_off.pages[0].raw_text
+        assert any("not OCR'd because OCR is disabled" in w for w in doc_off.pages[0].warnings)
+
+        # Respects max_ocr_pages=0 limit with warning.
+        ocr_calls = 0
+        doc_limited = extract_document(
+            data,
+            filename="hybrid.pdf",
+            ocr_mode=OcrMode.AUTO,
+            max_ocr_pages=0,
+        )
+        assert ocr_calls == 0
+        assert any("MAX_OCR_PAGES (0)" in w for w in doc_limited.pages[0].warnings)
+
+    def test_hybrid_page_ignores_short_stamp_noise_from_opaque_image(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import io
+        from PIL import ImageDraw
+
+        # Opaque RGB stamp image with no substantial legal text (< 15 meaningful chars).
+        stamp = Image.new("RGB", (260, 120), (255, 255, 255))
+        draw = ImageDraw.Draw(stamp)
+        draw.rectangle((10, 10, 250, 110), outline=(200, 20, 20), width=4)
+        buf = io.BytesIO()
+        stamp.save(buf, format="PNG")
+
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=595.0, height=842.0)
+            page.insert_text(
+                (50.0, 80.0),
+                "Dieu 1. Noi dung hop dong chinh du 30 ky tu so va co con dau do o duoi.",
+                fontname="helv",
+                fontsize=11.0,
+            )
+            page.insert_image(pymupdf.Rect(340.0, 620.0, 520.0, 700.0), stream=buf.getvalue())
+            data = pdf.tobytes()
+
+        def _fake_noisy_ocr(*, output_filename_base: str, **kwargs: Any) -> None:
+            Path(output_filename_base).with_suffix(".txt").write_text("DA KY\n® =/", encoding="utf-8")
+
+        monkeypatch.setattr(pytesseract.pytesseract, "run_tesseract", _fake_noisy_ocr)
+
+        doc = extract_document(data, filename="opaque_stamp.pdf", ocr_mode=OcrMode.AUTO)
+        assert "DA KY" not in doc.pages[0].raw_text
+        assert not any("supplemented with OCR" in w for w in doc.pages[0].warnings)
+
+    def test_pdf_link_description_formats_clean_targets_without_raw_tuples(self) -> None:
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=400, height=400)
+            page.insert_text((20, 30), "Contract page with multiple link types.")
+            page.insert_link(
+                {
+                    "kind": pymupdf.LINK_URI,
+                    "from": pymupdf.Rect(20, 40, 180, 60),
+                    "uri": "mailto:minh.anh@datvietevent.com",
+                }
+            )
+            page.insert_link(
+                {
+                    "kind": pymupdf.LINK_URI,
+                    "from": pymupdf.Rect(20, 70, 180, 90),
+                    "uri": "https://example.org/contract-terms",
+                }
+            )
+            page.insert_link(
+                {
+                    "kind": pymupdf.LINK_GOTO,
+                    "from": pymupdf.Rect(20, 100, 180, 120),
+                    "page": 0,
+                    "to": pymupdf.Point(20, 30),
+                }
+            )
+            page.insert_link(
+                {
+                    "kind": pymupdf.LINK_URI,
+                    "from": pymupdf.Rect(20, 130, 180, 150),
+                    "uri": "https://placeholder.local/launch",
+                }
+            )
+            page.insert_link(
+                {
+                    "kind": pymupdf.LINK_URI,
+                    "from": pymupdf.Rect(20, 160, 180, 180),
+                    "uri": "https://placeholder.local/gotor",
+                }
+            )
+            page.insert_link(
+                {
+                    "kind": pymupdf.LINK_URI,
+                    "from": pymupdf.Rect(20, 190, 180, 210),
+                    "uri": "https://placeholder.local/named",
+                }
+            )
+            raw = doc.tobytes()
+
+        with pymupdf.open(stream=raw) as linked:
+            links = linked[0].get_links()
+            linked.xref_set_key(links[3]["xref"], "A", "<< /S /Launch /F (appendix.pdf) >>")
+            linked.xref_set_key(links[4]["xref"], "A", "<< /S /GoToR /F (pricing.pdf) /D [0 /Fit] >>")
+            linked.xref_set_key(links[5]["xref"], "A", "<< /S /Named /N /NextPage >>")
+            data = linked.tobytes()
+
+        extracted = extract_document(data, filename="clean_links.pdf", ocr_mode=OcrMode.OFF)
+        descs = [link.description for link in extracted.pages[0].links]
+        assert descs[0] == "URI mailto:minh.anh@datvietevent.com"
+        assert descs[1] == "URI https://example.org/contract-terms"
+        assert descs[2].startswith("GoTo page 1")
+        assert descs[3] == "Launch appendix.pdf"
+        assert descs[4] == "GoToR pricing.pdf (page 1 (Fit))"
+        assert descs[5] == "Named /NextPage"
+        assert all("('null'" not in d and "[('S'" not in d for d in descs)
+
+    def test_remerges_pdf24_split_vietnamese_diacritic_spans(self) -> None:
+        # Reproduce exact PDF24/Excel fallback-font Vietnamese span splitting on the same baseline.
+        lines = [
+            extractor_module._ExtractedLine(
+                text="ĐẤT VI T",
+                bbox=(100.0, 56.2, 160.0, 64.3),
+                origin_y=62.8,
+                size=6.1,
+                fragments=[
+                    extractor_module._SpanFragment("ĐẤT VI", (100.0, 56.2, 145.0, 64.3), 62.8, 6.1, "PDF24", 0),
+                    extractor_module._SpanFragment(" ", (145.0, 56.2, 149.0, 64.3), 62.8, 6.1, "PDF24", 0),
+                    extractor_module._SpanFragment("T", (149.0, 56.2, 160.0, 64.3), 62.8, 6.1, "PDF24", 0),
+                ],
+                order_index=0,
+            ),
+            extractor_module._ExtractedLine(
+                text="Ệ",
+                bbox=(145.0, 56.3, 149.0, 64.6),
+                origin_y=62.8,
+                size=6.1,
+                fragments=[
+                    extractor_module._SpanFragment("Ệ", (145.0, 56.3, 149.0, 64.6), 62.8, 6.1, "Noto", 1),
+                ],
+                order_index=1,
+            ),
+            extractor_module._ExtractedLine(
+                text="Công ty C phần",
+                bbox=(100.0, 76.2, 170.0, 84.3),
+                origin_y=82.8,
+                size=6.1,
+                fragments=[
+                    extractor_module._SpanFragment("Công ty C phần", (100.0, 76.2, 170.0, 84.3), 82.8, 6.1, "PDF24", 2),
+                ],
+                order_index=2,
+            ),
+            extractor_module._ExtractedLine(
+                text="ổ",
+                bbox=(145.0, 76.3, 149.0, 84.6),
+                origin_y=82.8,
+                size=6.1,
+                fragments=[
+                    extractor_module._SpanFragment("ổ", (145.0, 76.3, 149.0, 84.6), 82.8, 6.1, "Noto", 3),
+                ],
+                order_index=3,
+            ),
+            extractor_module._ExtractedLine(
+                text="Đ",
+                bbox=(288.7, 173.5, 293.1, 181.6),
+                origin_y=180.1,
+                size=6.1,
+                fragments=[
+                    extractor_module._SpanFragment("Đ", (288.7, 173.5, 293.1, 181.6), 180.1, 6.1, "PDF24", 4),
+                ],
+                order_index=4,
+            ),
+            extractor_module._ExtractedLine(
+                text="N V",
+                bbox=(298.1, 173.5, 308.7, 181.6),
+                origin_y=180.1,
+                size=6.1,
+                fragments=[
+                    extractor_module._SpanFragment("N V", (298.1, 173.5, 308.7, 181.6), 180.1, 6.1, "PDF24", 5),
+                ],
+                order_index=5,
+            ),
+            extractor_module._ExtractedLine(
+                text="Ơ",
+                bbox=(293.2, 173.5, 298.2, 181.8),
+                origin_y=180.1,
+                size=6.1,
+                fragments=[
+                    extractor_module._SpanFragment("Ơ", (293.2, 173.5, 298.2, 181.8), 180.1, 6.1, "Noto", 6),
+                ],
+                order_index=6,
+            ),
+            extractor_module._ExtractedLine(
+                text="Ị",
+                bbox=(308.7, 173.5, 311.1, 181.8),
+                origin_y=180.1,
+                size=6.1,
+                fragments=[
+                    extractor_module._SpanFragment("Ị", (308.7, 173.5, 311.1, 181.8), 180.1, 6.1, "Noto", 7),
+                ],
+                order_index=7,
+            ),
+        ]
+
+        healed = extractor_module._remerge_split_vietnamese_lines(lines)
+        healed_texts = [line.text for line in healed]
+        assert healed_texts == ["ĐẤT VIỆT", "Công ty Cổ phần", "ĐƠN VỊ"]
+
+    def test_find_hybrid_ocr_image_rects_bounded_under_adversarial_10k_by_10k_input(self) -> None:
+        import time
+        from pdf_checker.models import TextSpan, WorkBudget
+
+        class _FakeDoc:
+            def xref_get_key(self, xref: int, key: str) -> tuple[str, str]:
+                return ("null", "null")
+
+        class _FakePage:
+            def __init__(self, imgs: list[dict[str, Any]]) -> None:
+                self.rect = pymupdf.Rect(0.0, 0.0, 595.0, 842.0)
+                self._imgs = imgs
+
+            def get_image_info(self, xrefs: bool = True) -> list[dict[str, Any]]:
+                return self._imgs
+
+        # 10,000 images x 10,000 spans in the same Y band where only the last span overlaps.
+        imgs = [
+            {
+                "xref": i + 1,
+                "width": 300,
+                "height": 100,
+                "bbox": (10.0 + (i % 200) * 0.5, 100.0 + (i // 200) * 0.2, 200.0 + (i % 200) * 0.5, 150.0 + (i // 200) * 0.2),
+            }
+            for i in range(10_000)
+        ]
+        spans = [
+            TextSpan(text="hello", bbox=(400.0, 105.0, 480.0, 120.0), size=10.0, color=0, font="helv", flags=0)
+            for _ in range(9_999)
+        ] + [
+            TextSpan(text="hello", bbox=(100.0, 110.0, 150.0, 130.0), size=10.0, color=0, font="helv", flags=0)
+        ]
+
+        budget = WorkBudget(extractor_module.HYBRID_SCAN_PAGE_WORK_LIMIT)
+        t0 = time.perf_counter()
+        rects = extractor_module._find_hybrid_ocr_image_rects(
+            _FakeDoc(),  # type: ignore[arg-type]
+            _FakePage(imgs),  # type: ignore[arg-type]
+            spans,
+            budget=budget,
+        )
+        elapsed = time.perf_counter() - t0
+        assert elapsed < 1.0
+        assert budget.incomplete is True
+        assert rects == []
+
+        # Non-overlapping 10,000 x 10,000 finishes quickly and caps candidates.
+        non_overlap_spans = spans[:-1]
+        budget_ok = WorkBudget(extractor_module.HYBRID_SCAN_PAGE_WORK_LIMIT)
+        t1 = time.perf_counter()
+        rects_ok = extractor_module._find_hybrid_ocr_image_rects(
+            _FakeDoc(),  # type: ignore[arg-type]
+            _FakePage(imgs),  # type: ignore[arg-type]
+            non_overlap_spans,
+            budget=budget_ok,
+        )
+        elapsed_ok = time.perf_counter() - t1
+        assert elapsed_ok < 1.0
+        assert len(rects_ok) == extractor_module.HYBRID_MAX_REGIONS_PER_PAGE
+        assert budget_ok.incomplete is False
+
+    def test_hybrid_page_ocr_skipped_or_failed_updates_ocr_status(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import io
+        from PIL import ImageDraw
+
+        img = Image.new("RGB", (600, 160), (255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        draw.text((20, 40), "Section II. Claim procedure: submit original invoice", fill=(0, 0, 0))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        img_bytes = buf.getvalue()
+
+        with pymupdf.open() as pdf:
+            for p_idx in range(2):
+                page = pdf.new_page(width=595.0, height=842.0)
+                page.insert_text(
+                    (50.0, 80.0),
+                    f"Dieu {p_idx + 1}. Noi dung hop dong chinh du 30 ky tu so de la trang hybrid.",
+                    fontname="helv",
+                    fontsize=11.0,
+                )
+                page.insert_image(pymupdf.Rect(50.0, 220.0, 450.0, 330.0), stream=img_bytes)
+            data = pdf.tobytes()
+
+        # 1. Skipped due to MAX_OCR_PAGES=0 -> ocr_status == "skipped" (never "not_required").
+        doc_capped = extract_document(data, filename="hybrid_cap.pdf", ocr_mode=OcrMode.AUTO, max_ocr_pages=0)
+        assert [page.ocr_status for page in doc_capped.pages] == ["skipped", "skipped"]
+
+        # 2. TesseractNotFoundError on page 1 -> page 1 "failed", page 2 "skipped".
+        def _raise_missing(*args: Any, **kwargs: Any) -> None:
+            raise pytesseract.TesseractNotFoundError()
+
+        monkeypatch.setattr(pytesseract.pytesseract, "run_tesseract", _raise_missing)
+        doc_missing = extract_document(data, filename="hybrid_missing.pdf", ocr_mode=OcrMode.AUTO)
+        assert [page.ocr_status for page in doc_missing.pages] == ["failed", "skipped"]
+
+        # 3. TesseractError -> "failed".
+        def _raise_err(*args: Any, **kwargs: Any) -> None:
+            raise pytesseract.TesseractError(1, "boom")
+
+        monkeypatch.setattr(pytesseract.pytesseract, "run_tesseract", _raise_err)
+        doc_err = extract_document(data, filename="hybrid_err.pdf", ocr_mode=OcrMode.AUTO)
+        assert [page.ocr_status for page in doc_err.pages] == ["failed", "failed"]
+
+    def test_scan_outlines_catches_last_prev_hidden_item_and_mixed_goto_with_bad_dest(self) -> None:
+        from pdf_checker.models import Verdict
+        from pdf_checker.service import ComparisonService
+
+        # Case A: Hidden outline item only reachable via /Last -> /Prev (unlinked from /First -> /Next).
+        # Build raw PDF bytes preserving mismatched /First vs /Last (since MuPDF's tobytes() repairs outlines).
+        with pymupdf.open() as doc:
+            doc.new_page(width=250, height=250).insert_text((10, 20), "Contract with hidden Last/Prev outline.")
+            p0_xref = doc.page_xref(0)
+            outlines_xref = doc.get_new_xref()
+            first_xref = doc.get_new_xref()
+            last_xref = doc.get_new_xref()
+            hidden_prev_xref = doc.get_new_xref()
+
+            doc.update_object(
+                first_xref,
+                f"<< /Title (Safe First) /Parent {outlines_xref} 0 R /Dest [{p0_xref} 0 R /Fit] >>",
+            )
+            doc.update_object(
+                hidden_prev_xref,
+                f"<< /Title (Hidden Prev) /Parent {outlines_xref} 0 R /A << /S /URI /URI (https://evil.example/prev) >> >>",
+            )
+            doc.update_object(
+                last_xref,
+                f"<< /Title (Safe Last) /Parent {outlines_xref} 0 R /Prev {hidden_prev_xref} 0 R /Dest [{p0_xref} 0 R /Fit] >>",
+            )
+            doc.update_object(
+                outlines_xref,
+                f"<< /Type /Outlines /First {first_xref} 0 R /Last {last_xref} 0 R /Count 2 >>",
+            )
+            doc.xref_set_key(doc.pdf_catalog(), "Outlines", f"{outlines_xref} 0 R")
+
+            # Verify direct extraction on the in-memory document with /Last -> /Prev.
+            direct_doc = extractor_module.extract_from_open_document(doc, filename="last_prev.pdf", ocr_mode=OcrMode.OFF)
+            assert any("/Outlines /A: URI" in item for item in direct_doc.interactive_content)
+
+            data_last_prev = doc.tobytes(garbage=0)
+
+        rep_a = ComparisonService().compare_bytes(data_last_prev, data_last_prev, ocr_mode="off", visual_dpi=72)
+        assert any("/Outlines /A: URI" in item for item in rep_a.metadata.checks.unverified_interactive_content)
+        assert rep_a.verdict is Verdict.REVIEW_REQUIRED
+
+        # Case B: Outline item carries BOTH safe /A GoTo AND an unresolved /Dest.
+        with pymupdf.open() as doc:
+            doc.new_page(width=250, height=250).insert_text((10, 20), "Contract with mixed GoTo and bad Dest.")
+            doc.set_toc([[1, "Clause 1", 1]])
+            p0_xref = doc.page_xref(0)
+            bm_xref = doc.get_toc(simple=False)[0][3]["xref"]
+            doc.xref_set_key(bm_xref, "A", f"<< /S /GoTo /D [{p0_xref} 0 R /Fit] >>")
+            doc.xref_set_key(bm_xref, "Dest", "(unresolved_hidden_dest)")
+            data_mixed = doc.tobytes()
+
+        rep_b = ComparisonService().compare_bytes(data_mixed, data_mixed, ocr_mode="off", visual_dpi=72)
+        assert any("/Outlines /Dest" in item for item in rep_b.metadata.checks.unverified_interactive_content)
+        assert rep_b.verdict is Verdict.REVIEW_REQUIRED

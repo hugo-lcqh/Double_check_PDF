@@ -1,0 +1,173 @@
+name: Build Windows Executable
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      allow_unpinned_tesseract:
+        description: 'Allow empty SHA-256 placeholders in tesseract-sources.json (manual bootstrap only)'
+        type: boolean
+        default: false
+        required: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, Test & Smoke-Test Windows EXE
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: 'x64'
+          cache: 'pip'
+          cache-dependency-path: |
+            pyproject.toml
+            packaging/windows/requirements-build.txt
+
+      - name: Ensure Inno Setup 6 (ISCC.exe) is installed
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          $candidates = @(
+            (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+            (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+          )
+          $found = $null
+          $cmd = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+          if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source)) {
+            $found = $cmd.Source
+          }
+          else {
+            foreach ($candidate in $candidates) {
+              if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+                $found = $candidate
+                break
+              }
+            }
+          }
+
+          if ($null -eq $found) {
+            Write-Host "ISCC.exe not preinstalled; installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) {
+              throw "Chocolatey failed to install innosetup (exit code $LASTEXITCODE)."
+            }
+            foreach ($candidate in $candidates) {
+              if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+                $found = $candidate
+                break
+              }
+            }
+          }
+
+          if ($null -eq $found) {
+            throw "ISCC.exe could not be located after installation."
+          }
+          Write-Host "Using ISCC.exe at: $found"
+
+      - name: Build, run full pytest (Tesseract vie+eng), smoke-test EXEs & verify /VERYSILENT installer
+        shell: pwsh
+        env:
+          ALLOW_UNPINNED_TESSERACT: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_unpinned_tesseract == true }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          $buildArgs = @(
+            "-VerifyInstaller"
+          )
+          if ($env:ALLOW_UNPINNED_TESSERACT -eq "true") {
+            Write-Warning "Manual workflow_dispatch bootstrap: forwarding -AllowUnpinnedTesseract."
+            $buildArgs += "-AllowUnpinnedTesseract"
+          }
+
+          & .\packaging\windows\build_windows.ps1 @buildArgs
+
+      - name: Verify expected Windows release artifacts
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          $required = @(
+            "dist\release\DoubleCheckPDF-Setup.exe",
+            "dist\release\DoubleCheckPDF-Windows-Portable.zip",
+            "dist\release\SHA256SUMS.txt"
+          )
+          foreach ($item in $required) {
+            if (-not (Test-Path -LiteralPath $item -PathType Leaf)) {
+              throw "Missing expected release artifact: $item"
+            }
+            $sizeMb = [math]::Round(((Get-Item -LiteralPath $item).Length / 1MB), 2)
+            Write-Host "[artifact] $item ($sizeMb MB)"
+          }
+          Write-Host "SHA256SUMS.txt:"
+          Get-Content -LiteralPath "dist\release\SHA256SUMS.txt"
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: double-check-pdf-windows
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            dist/release/DoubleCheckPDF-Setup.exe
+            dist/release/DoubleCheckPDF-Windows-Portable.zip
+            dist/release/SHA256SUMS.txt
+
+  release:
+    name: Publish GitHub Release Assets
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Windows build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: double-check-pdf-windows
+          path: release-assets
+
+      - name: Verify SHA256SUMS integrity before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Attach Windows artifacts to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          files: |
+            release-assets/DoubleCheckPDF-Setup.exe
+            release-assets/DoubleCheckPDF-Windows-Portable.zip
+            release-assets/SHA256SUMS.txt

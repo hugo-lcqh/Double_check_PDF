@@ -32,11 +32,13 @@ from pdf_checker.cli import EXIT_INVALID_INPUT, EXIT_OK, EXIT_THRESHOLD_EXCEEDED
 from pdf_checker.models import (
     AnomalyType,
     ChangeType,
+    ComparisonChecks,
     ComparisonMetadata,
     ComparisonReport,
     DiffChange,
     DiffToken,
     DiffTokenOp,
+    DocxMode,
     ExtractionMethod,
     HiddenTextAnomaly,
     OcrMode,
@@ -49,7 +51,12 @@ from pdf_checker.models import (
     VisualPageResult,
     VisualScope,
 )
-from pdf_checker.security import MAX_DPI, MIN_DPI
+from pdf_checker.security import (
+    DOCX_ERROR_STATUS_CODES,
+    ERROR_STATUS_CODES,
+    MAX_DPI,
+    MIN_DPI,
+)
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -1008,6 +1015,8 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
     health_json = resp_health.json()
     assert health_json["status"] == "ok"
     assert health_json["version"] == __version__
+    assert isinstance(health_json["docx_converter_available"], bool)
+    assert health_json["docx_converter_engine"] in (None, "ms_word", "libreoffice")
     assert set(health_json.keys()) == set(HealthResponse.model_fields.keys())
 
     html_text = resp_index.text
@@ -1032,6 +1041,8 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
 
     compare_endpoint_fields = _multipart_fields("/api/compare")
     visual_endpoint_fields = _multipart_fields("/api/visual-page")
+    assert "docx_mode" in compare_endpoint_fields
+    assert "preview_only" in visual_endpoint_fields
 
     # Extract FormData keys from runCompare() and loadVisualPageOnDemand() in app.js
     compare_fn_match = re.search(
@@ -1049,14 +1060,28 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
         re.DOTALL,
     )
     assert visual_fn_match is not None
+    visual_fn_body = visual_fn_match.group(0)
     js_visual_fields = set(
-        re.findall(r'formData\.append\(\s*"([^"]+)"', visual_fn_match.group(0))
+        re.findall(r'formData\.append\(\s*"([^"]+)"', visual_fn_body)
     )
     assert js_visual_fields == visual_endpoint_fields
+    assert 'formData.append("preview_only", "true")' in visual_fn_body
+    assert 'formData.append("preview_only", "false")' in visual_fn_body
 
     # HTML <form id="compare-form"> input/select names must match /api/compare fields exactly
-    html_form_names = set(re.findall(r'name="([^"]+)"', html_text)) - {"viewport"}
+    compare_form_match = re.search(
+        r'<form id="compare-form"[^>]*>(.*?)</form>', html_text, re.DOTALL
+    )
+    assert compare_form_match is not None
+    html_form_names = set(re.findall(r'name="([^"]+)"', compare_form_match.group(1)))
     assert html_form_names == compare_endpoint_fields
+
+    # Slot 1 accepts PDF + .docx; Slot 2 strictly accepts PDF only
+    orig_input_match = re.search(r'<input[^>]*id="input-original"[^>]*>', html_text)
+    mod_input_match = re.search(r'<input[^>]*id="input-modified"[^>]*>', html_text)
+    assert orig_input_match is not None and mod_input_match is not None
+    assert ".pdf" in orig_input_match.group(0) and ".docx" in orig_input_match.group(0)
+    assert ".pdf" in mod_input_match.group(0) and ".docx" not in mod_input_match.group(0)
 
     # 2) Verify every <select> option value in index.html is accepted by backend models/API bounds
     def _select_options(select_id: str) -> list[str]:
@@ -1070,12 +1095,37 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
 
     assert set(_select_options("select-ocr-mode")) == {m.value for m in OcrMode}
     assert set(_select_options("select-visual-scope")) == {s.value for s in VisualScope}
+    assert set(_select_options("select-docx-mode")) == {m.value for m in DocxMode}
+    assert set(_select_options("filter-anomaly-type")) == {
+        "all",
+        *(a.value for a in AnomalyType),
+    }
     for dpi_opt in _select_options("select-visual-dpi"):
         assert MIN_DPI <= int(dpi_opt) <= COMPARE_MAX_DPI
     for ondemand_dpi in _select_options("select-ondemand-dpi"):
         assert MIN_DPI <= int(ondemand_dpi) <= MAX_DPI
 
-    # 3) Verify exact JSON response keys consumed by app.js exist in live API payloads
+    # 3) Verify OpenAPI schema <-> Pydantic models <-> live JSON keys parity
+    openapi_models: tuple[tuple[str, type[Any]], ...] = (
+        ("HealthResponse", HealthResponse),
+        ("ErrorResponse", ErrorResponse),
+        ("ComparisonReport", ComparisonReport),
+        ("ComparisonMetadata", ComparisonMetadata),
+        ("ComparisonChecks", ComparisonChecks),
+        ("SimilarityMetrics", SimilarityMetrics),
+        ("RiskSummary", RiskSummary),
+        ("PageDiffSummary", PageDiffSummary),
+        ("DiffToken", DiffToken),
+        ("DiffChange", DiffChange),
+        ("HiddenTextAnomaly", HiddenTextAnomaly),
+        ("VisualPageResult", VisualPageResult),
+    )
+    for schema_name, model_cls in openapi_models:
+        openapi_props = set(openapi["components"]["schemas"][schema_name]["properties"].keys())
+        assert openapi_props == set(model_cls.model_fields.keys()), (
+            f"OpenAPI vs Pydantic mismatch for {schema_name}"
+        )
+
     orig_bytes = pdf_factory.hidden_text(
         visible_lines=("Bên A thanh toán 10.000.000 VNĐ.",),
     )
@@ -1086,17 +1136,23 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
     compare_json = client.post(
         "/api/compare",
         files=_pdf_files(orig_bytes, mod_bytes),
-        data={"ocr_mode": "off", "visual_scope": "changed_only", "visual_dpi": "96"},
+        data={
+            "ocr_mode": "off",
+            "visual_scope": "changed_only",
+            "visual_dpi": "96",
+            "docx_mode": "auto",
+        },
     ).json()
     visual_json = client.post(
         "/api/visual-page",
         files=_pdf_files(orig_bytes, mod_bytes),
-        data={"page_original": "1", "page_modified": "1", "dpi": "120"},
+        data={"page_original": "1", "page_modified": "1", "dpi": "120", "preview_only": "false"},
     ).json()
 
     # Exact top-level & nested keys on live ComparisonReport & VisualPageResult
     assert set(compare_json.keys()) == set(ComparisonReport.model_fields.keys())
     assert set(compare_json["metadata"].keys()) == set(ComparisonMetadata.model_fields.keys())
+    assert set(compare_json["metadata"]["checks"].keys()) == set(ComparisonChecks.model_fields.keys())
     assert set(compare_json["similarity"].keys()) == set(SimilarityMetrics.model_fields.keys())
     assert set(compare_json["risk_summary"].keys()) == set(RiskSummary.model_fields.keys())
     assert set(compare_json["page_diffs"][0].keys()) == set(PageDiffSummary.model_fields.keys())
@@ -1108,12 +1164,82 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
     assert set(compare_json["visual_pages"][0].keys()) == set(VisualPageResult.model_fields.keys())
     assert set(visual_json.keys()) == set(VisualPageResult.model_fields.keys())
 
-    # Every property accessed in app.js on report/meta/sim/risk/page/chg/anom/visual/health/err must exist
+    # Also verify live docx_vs_pdf (/api/compare docx_mode=text_only) & preview_only (/api/visual-page) keys
+    import io as _io
+    import zipfile as _zipfile
+
+    _docx_buf = _io.BytesIO()
+    with _zipfile.ZipFile(_docx_buf, "w") as _zf:
+        _zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>",
+        )
+        _zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+            'Target="word/document.xml"/>'
+            "</Relationships>",
+        )
+        _zf.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>Bên A thanh toán 10.000.000 VNĐ.</w:t></w:r></w:p></w:body>"
+            "</w:document>",
+        )
+    docx_sample_bytes = _docx_buf.getvalue()
+    docx_compare_json = client.post(
+        "/api/compare",
+        files={
+            "original_file": (
+                "goc.docx",
+                docx_sample_bytes,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+            "modified_file": ("trave.pdf", mod_bytes, "application/pdf"),
+        },
+        data={
+            "ocr_mode": "off",
+            "visual_scope": "changed_only",
+            "visual_dpi": "72",
+            "docx_mode": "text_only",
+        },
+    ).json()
+    assert set(docx_compare_json.keys()) == set(ComparisonReport.model_fields.keys())
+    assert set(docx_compare_json["metadata"].keys()) == set(ComparisonMetadata.model_fields.keys())
+    assert set(docx_compare_json["metadata"]["checks"].keys()) == set(
+        ComparisonChecks.model_fields.keys()
+    )
+    assert docx_compare_json["metadata"]["comparison_mode"] == "docx_vs_pdf"
+    assert docx_compare_json["metadata"]["checks"]["visual_diff_applicable"] is False
+    assert docx_compare_json["metadata"]["checks"]["visual_status"] == "skipped_docx_source"
+    assert set(docx_compare_json["visual_pages"][0].keys()) == set(VisualPageResult.model_fields.keys())
+
+    preview_visual_json = client.post(
+        "/api/visual-page",
+        files={"modified_file": ("trave.pdf", mod_bytes, "application/pdf")},
+        data={"page_modified": "1", "dpi": "96", "preview_only": "true"},
+    ).json()
+    assert set(preview_visual_json.keys()) == set(VisualPageResult.model_fields.keys())
+
+    # Every property accessed in app.js on health/err/report/meta/checks/sim/risk/page/chg/anom/visual must exist
     js_consumed_keys = {
-        # HealthResponse
+        # HealthResponse (100% of fields referenced/handled in app.js)
+        "status",
         "version",
         "tesseract_available",
         "tesseract_languages",
+        "docx_converter_available",
+        "docx_converter_engine",
         # ErrorResponse
         "error_code",
         "detail",
@@ -1128,16 +1254,32 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
         "changes",
         "anomalies",
         "visual_pages",
-        # ComparisonMetadata
+        # ComparisonMetadata (100% of fields referenced/handled in app.js)
+        "compared_at",
         "original_filename",
         "modified_filename",
         "original_page_count",
         "modified_page_count",
         "page_count_diff",
         "ocr_mode",
-        "compared_at",
-        "warnings",
+        "ocr_lang",
         "ocr_used_pages",
+        "warnings",
+        "checks",
+        "incomplete",
+        "comparison_mode",
+        "original_format",
+        "modified_format",
+        "docx_mode",
+        # ComparisonChecks (fields rendered directly in app.js; remaining checks fold into metadata.incomplete/warnings)
+        "visual_status",
+        "visual_diff_applicable",
+        "visual_exact_match",
+        "page_sizes_match",
+        "ocr_required",
+        "ocr_complete",
+        "extraction_incomplete",
+        "diff_incomplete",
         # SimilarityMetrics
         "strict_similarity",
         "normalized_similarity",
@@ -1157,7 +1299,6 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
         # PageDiffSummary & DiffToken
         "page_original",
         "page_modified",
-        "status",
         "exact_match",
         "change_count",
         "deleted_chars",
@@ -1196,12 +1337,14 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
         "original_png_b64",
         "modified_png_b64",
         "diff_png_b64",
+        "pixel_exact_match",
     }
     all_backend_keys = (
         set(HealthResponse.model_fields.keys())
         | set(ErrorResponse.model_fields.keys())
         | set(ComparisonReport.model_fields.keys())
         | set(ComparisonMetadata.model_fields.keys())
+        | set(ComparisonChecks.model_fields.keys())
         | set(SimilarityMetrics.model_fields.keys())
         | set(RiskSummary.model_fields.keys())
         | set(PageDiffSummary.model_fields.keys())
@@ -1211,10 +1354,35 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
         | set(VisualPageResult.model_fields.keys())
     )
     assert js_consumed_keys.issubset(all_backend_keys)
+    # All HealthResponse and ComparisonMetadata keys must be accounted for in JS
+    assert set(HealthResponse.model_fields.keys()).issubset(js_consumed_keys)
+    assert set(ComparisonMetadata.model_fields.keys()).issubset(js_consumed_keys)
     for key in sorted(js_consumed_keys):
         assert key in js_text, f"Expected key '{key}' to be referenced in app.js"
 
-    # Also verify every ERROR_CODE_MESSAGES key in app.js is valid and static files match STATIC_DIR
+    # Server-folded ComparisonChecks keys not read individually in app.js must stay strictly intentional
+    checks_folded_server_side = set(ComparisonChecks.model_fields.keys()) - js_consumed_keys
+    assert checks_folded_server_side == {
+        "hidden_text_incomplete",
+        "png_budget_exhausted",
+        "link_inspection_complete",
+        "link_changes",
+        "unverified_interactive_content",
+    }
+
+    # Verify ComparisonMode, DocxMode, DocxConverterEngine, AnomalyType, and error codes are aligned in app.js
+    for mode_key in ("pdf_vs_pdf", "docx_via_pdf", "docx_vs_pdf", "skipped_docx_source"):
+        assert mode_key in js_text
+    for docx_mode_val in (m.value for m in DocxMode):
+        assert docx_mode_val in js_text
+    for engine_val in ("ms_word", "libreoffice"):
+        assert engine_val in js_text
+    for anom_val in (a.value for a in AnomalyType):
+        assert anom_val in js_text
+    for err_code in (*ERROR_STATUS_CODES.keys(), *DOCX_ERROR_STATUS_CODES.keys()):
+        assert err_code in js_text, f"Error code '{err_code}' missing from app.js"
+
+    # Also verify static files match STATIC_DIR
     assert (STATIC_DIR / "index.html").read_text(encoding="utf-8") == html_text
     assert (STATIC_DIR / "styles.css").read_text(encoding="utf-8") == css_text
     assert (STATIC_DIR / "app.js").read_text(encoding="utf-8") == js_text

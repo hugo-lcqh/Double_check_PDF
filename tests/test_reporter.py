@@ -17,11 +17,14 @@ import pdf_checker.reporter as reporter_module
 from pdf_checker.models import (
     AnomalyType,
     ChangeType,
+    ComparisonChecks,
     ComparisonMetadata,
     ComparisonReport,
     DiffChange,
     DiffToken,
     DiffTokenOp,
+    DocxConverterEngine,
+    DocxMode,
     ExtractionMethod,
     HiddenTextAnomaly,
     OcrMode,
@@ -653,3 +656,564 @@ def test_html_report_blocks_amplified_output_incrementally_at_byte_cap(
     assert small_exc.value.error_code == "REPORT_TOO_LARGE"
     assert small_exc.value.status_code == 413
     assert build_calls == 0
+
+
+class TestDocxHtmlAndJsonReports:
+    """Tests for Tier-1 (docx_via_pdf) and Tier-2 (docx_vs_pdf) HTML/JSON reporting."""
+
+    def test_all_anomaly_types_have_vietnamese_labels(self) -> None:
+        for anomaly_type in AnomalyType:
+            label = reporter_module._ANOMALY_TYPE_LABELS.get(anomaly_type)
+            assert label and label.strip(), f"Missing Vietnamese label for {anomaly_type}"
+
+    @pytest.mark.parametrize(
+        ("engine", "expected_engine_label"),
+        [
+            ("ms_word", "Microsoft Word"),
+            ("libreoffice", "LibreOffice"),
+        ],
+    )
+    def test_tier1_docx_via_pdf_renders_three_panes_engine_and_word_anomalies(
+        self,
+        engine: DocxConverterEngine,
+        expected_engine_label: str,
+    ) -> None:
+        valid_png = _make_valid_png_b64((16, 185, 129))
+        report = ComparisonReport(
+            verdict=Verdict.HIGH_RISK_ALERT,
+            verdict_label=Verdict.HIGH_RISK_ALERT.label,
+            verdict_summary="Phát hiện chữ ẩn và Track Changes trong tài liệu Word gốc.",
+            metadata=ComparisonMetadata(
+                compared_at="2026-12-16T10:00:00+07:00",
+                original_filename="Hop_dong_goc.docx",
+                modified_filename="Hop_dong_tra_ve.pdf",
+                original_page_count=2,
+                modified_page_count=2,
+                page_count_diff=0,
+                ocr_mode=OcrMode.AUTO,
+                ocr_lang="vie+eng",
+                comparison_mode="docx_via_pdf",
+                original_format="docx",
+                modified_format="pdf",
+                docx_mode=DocxMode.AUTO,
+                docx_converter_engine=engine,
+                checks=ComparisonChecks(
+                    visual_status="completed",
+                    visual_diff_applicable=True,
+                    visual_exact_match=False,
+                    page_sizes_match=True,
+                    ocr_complete=True,
+                    link_inspection_complete=True,
+                ),
+            ),
+            similarity=SimilarityMetrics(
+                strict_similarity=99.10,
+                normalized_similarity=99.50,
+                strict_exact_match=False,
+                normalized_exact_match=False,
+                original_char_count=800,
+                modified_char_count=810,
+                total_deleted_chars=5,
+                total_inserted_chars=15,
+            ),
+            risk_summary=RiskSummary(critical=1, high=1, medium=1, anomaly_count=3, total_changes=0),
+            page_diffs=[
+                PageDiffSummary(
+                    slot_index=0,
+                    page_original=1,
+                    page_modified=1,
+                    status="modified",
+                    strict_similarity=99.10,
+                    normalized_similarity=99.50,
+                    exact_match=False,
+                    change_count=0,
+                    deleted_chars=0,
+                    inserted_chars=0,
+                    extraction_method_original=ExtractionMethod.DIGITAL,
+                    extraction_method_modified=ExtractionMethod.DIGITAL,
+                )
+            ],
+            changes=[],
+            anomalies=[
+                HiddenTextAnomaly(
+                    id="anom-0001",
+                    document_side="original",
+                    page_num=1,
+                    anomaly_type=AnomalyType.DOCX_VANISHED_TEXT,
+                    risk_level=RiskLevel.CRITICAL,
+                    description="Phát hiện thuộc tính w:vanish trong Word.",
+                    snippet="Điều khoản ẩn tự động gia hạn",
+                ),
+                HiddenTextAnomaly(
+                    id="anom-0002",
+                    document_side="original",
+                    page_num=1,
+                    anomaly_type=AnomalyType.DOCX_TRACK_CHANGES,
+                    risk_level=RiskLevel.HIGH,
+                    description="Tài liệu Word còn chứa Track Changes chưa duyệt.",
+                    snippet="phí phạt 15%",
+                ),
+                HiddenTextAnomaly(
+                    id="anom-0003",
+                    document_side="original",
+                    page_num=1,
+                    anomaly_type=AnomalyType.DOCX_HIDDEN_COMMENT,
+                    risk_level=RiskLevel.MEDIUM,
+                    description="Phát hiện comment nội bộ trong word/comments.xml.",
+                    snippet="Ghi chú nội bộ: kiểm tra lại mức phạt",
+                ),
+            ],
+            visual_pages=[
+                VisualPageResult(
+                    page_original=1,
+                    page_modified=1,
+                    diff_pixel_ratio=0.425,
+                    has_visual_diff=True,
+                    size_mismatch=False,
+                    width=800,
+                    height=1130,
+                    diff_boxes=[VisualDiffBox(x0=0.1, y0=0.1, x1=0.4, y1=0.2)],
+                    original_png_b64=valid_png,
+                    modified_png_b64=valid_png,
+                    diff_png_b64=valid_png,
+                    pixel_exact_match=False,
+                )
+            ],
+        )
+
+        # JSON lossless round-trip
+        restored = ComparisonReport.model_validate_json(render_json_report(report))
+        assert restored == report
+
+        doc = render_html_report(report)
+        assert "Content-Security-Policy" in doc
+        assert "http://" not in doc.lower()
+        assert "https://" not in doc.lower()
+        assert "@import" not in doc.lower()
+        assert "url(" not in doc.lower()
+
+        assert "docx_via_pdf" in doc
+        assert expected_engine_label in doc
+        assert engine in doc
+        assert "2 (từ Word) / 2" in doc
+        assert "Word Gốc (.docx)" in doc
+        assert "Chữ ẩn trong Word (w:vanish / webHidden)" in doc
+        assert "docx_vanished_text" in doc
+        assert "Theo dõi chỉnh sửa Word (Track Changes)" in doc
+        assert "docx_track_changes" in doc
+        assert "Ghi chú ẩn trong Word (Comment)" in doc
+        assert "docx_hidden_comment" in doc
+        assert "Ảnh phủ khác biệt (Diff Overlay)" in doc
+        assert "Word dựng PDF (Original)" in doc
+        assert "PDF trả về (Modified)" in doc
+
+        parser = _DomAuditParser()
+        parser.feed(doc)
+        assert {"script", "link", "iframe", "object", "embed", "svg"}.isdisjoint(parser.tags)
+        img_srcs = [
+            val
+            for tag, attrs in parser.attrs_by_tag
+            if tag == "img"
+            for name, val in attrs
+            if name == "src"
+        ]
+        assert len(img_srcs) == 3
+        for src in img_srcs:
+            assert src is not None and src.startswith("data:image/png;base64,")
+
+    def test_tier2_docx_vs_pdf_renders_clean_single_preview_without_overlay(self) -> None:
+        valid_png = _make_valid_png_b64((59, 130, 246))
+        report = ComparisonReport(
+            verdict=Verdict.REVIEW_REQUIRED,
+            verdict_label=Verdict.REVIEW_REQUIRED.label,
+            verdict_summary="Văn bản khớp 100%, vui lòng xem ảnh PDF trả về để kiểm tra chữ ký/con dấu.",
+            metadata=ComparisonMetadata(
+                compared_at="2026-12-16T11:00:00+07:00",
+                original_filename="Hop_dong_ban_goc.docx",
+                modified_filename="Hop_dong_doi_tac_ky.pdf",
+                original_page_count=0,
+                modified_page_count=2,
+                page_count_diff=0,
+                ocr_mode=OcrMode.AUTO,
+                ocr_lang="vie+eng",
+                comparison_mode="docx_vs_pdf",
+                original_format="docx",
+                modified_format="pdf",
+                docx_mode=DocxMode.TEXT_ONLY,
+                docx_converter_engine=None,
+                checks=ComparisonChecks(
+                    visual_status="skipped_docx_source",
+                    visual_diff_applicable=False,
+                    visual_exact_match=None,
+                    page_sizes_match=None,
+                    ocr_complete=True,
+                    link_inspection_complete=True,
+                ),
+            ),
+            similarity=SimilarityMetrics(
+                strict_similarity=99.20,
+                normalized_similarity=100.0,
+                strict_exact_match=False,
+                normalized_exact_match=True,
+                original_char_count=900,
+                modified_char_count=900,
+                total_deleted_chars=0,
+                total_inserted_chars=0,
+            ),
+            risk_summary=RiskSummary(low=1, anomaly_count=0, total_changes=1),
+            page_diffs=[
+                PageDiffSummary(
+                    slot_index=0,
+                    page_original=None,
+                    page_modified=1,
+                    status="modified",
+                    strict_similarity=99.20,
+                    normalized_similarity=100.0,
+                    exact_match=False,
+                    change_count=1,
+                    deleted_chars=2,
+                    inserted_chars=2,
+                    extraction_method_original=ExtractionMethod.DIGITAL,
+                    extraction_method_modified=ExtractionMethod.DIGITAL,
+                    inline_tokens=[
+                        DiffToken(op=DiffTokenOp.EQUAL, text="Điều 1. "),
+                        DiffToken(op=DiffTokenOp.DELETE, text="Bên A"),
+                        DiffToken(op=DiffTokenOp.INSERT, text="Bên A "),
+                    ],
+                )
+            ],
+            changes=[
+                DiffChange(
+                    id="chg-0001",
+                    page_original=None,
+                    page_modified=1,
+                    change_type=ChangeType.REPLACE,
+                    original_text="Bên A",
+                    modified_text="Bên A ",
+                    context_before="Điều 1. ",
+                    context_after="cam kết thực hiện.",
+                    char_offset_original=8,
+                    char_offset_modified=8,
+                    deleted_chars=5,
+                    inserted_chars=6,
+                    risk_level=RiskLevel.LOW,
+                )
+            ],
+            anomalies=[],
+            visual_pages=[
+                VisualPageResult(
+                    page_original=None,
+                    page_modified=1,
+                    diff_pixel_ratio=0.0,
+                    has_visual_diff=False,
+                    size_mismatch=False,
+                    width=826,
+                    height=1169,
+                    diff_boxes=[],
+                    original_png_b64=None,
+                    modified_png_b64=valid_png,
+                    diff_png_b64=None,
+                    pixel_exact_match=None,
+                )
+            ],
+        )
+
+        doc = render_html_report(report)
+        assert "docx_vs_pdf" in doc
+        assert "Không sử dụng (văn bản thuần)" in doc
+        assert "Word (.docx) / 2 trang PDF" in doc
+        assert "Trang PDF trả về 1" in doc
+        assert "(mới thêm)" not in doc
+        assert "Xem trước trang PDF trả về (1)" in doc
+        assert "Ảnh xem trước (Preview Only)" in doc
+        assert "Ảnh xem trước PDF trả về (Modified)" in doc
+        assert "visual-grid-single" in doc
+        # Must NOT show diff overlay panes or pixel-diff legend in Tier 2.
+        assert "Ảnh phủ khác biệt (Diff Overlay)" not in doc
+        assert "Trang gốc (Original)" not in doc
+        assert "Word dựng PDF (Original)" not in doc
+        assert "Đỏ: Nội dung bị xoá" not in doc
+        assert "Pixel khác biệt:" not in doc
+
+        assert "http://" not in doc.lower()
+        assert "https://" not in doc.lower()
+        parser = _DomAuditParser()
+        parser.feed(doc)
+        assert {"script", "link", "iframe", "object", "embed", "svg"}.isdisjoint(parser.tags)
+        img_srcs = [
+            val
+            for tag, attrs in parser.attrs_by_tag
+            if tag == "img"
+            for name, val in attrs
+            if name == "src"
+        ]
+        assert len(img_srcs) == 1
+        assert img_srcs[0] == f"data:image/png;base64,{valid_png}"
+
+    def test_tier2_docx_vs_pdf_empty_visual_and_budget_and_invalid_png(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        png = _make_valid_png_b64()
+        base_meta = ComparisonMetadata(
+            compared_at="2026-12-16T11:30:00Z",
+            original_filename="a.docx",
+            modified_filename="b.pdf",
+            original_page_count=0,
+            modified_page_count=2,
+            page_count_diff=0,
+            ocr_mode=OcrMode.OFF,
+            ocr_lang="vie+eng",
+            comparison_mode="docx_vs_pdf",
+            original_format="docx",
+            modified_format="pdf",
+            docx_mode=DocxMode.TEXT_ONLY,
+        )
+        base_sim = SimilarityMetrics(
+            strict_similarity=100.0,
+            normalized_similarity=100.0,
+            strict_exact_match=True,
+            normalized_exact_match=True,
+            original_char_count=100,
+            modified_char_count=100,
+            total_deleted_chars=0,
+            total_inserted_chars=0,
+        )
+
+        empty_report = ComparisonReport(
+            verdict=Verdict.REVIEW_REQUIRED,
+            verdict_label=Verdict.REVIEW_REQUIRED.label,
+            verdict_summary="Không kèm ảnh xem trước.",
+            metadata=base_meta,
+            similarity=base_sim,
+            risk_summary=RiskSummary(),
+            page_diffs=[],
+            changes=[],
+            anomalies=[],
+            visual_pages=[],
+        )
+        empty_doc = render_html_report(empty_report)
+        assert "không kèm dữ liệu ảnh xem trước trang PDF trả về" in empty_doc
+
+        # Invalid PNG payload in modified_png_b64 is blocked in Tier 2
+        bad_report = empty_report.model_copy(
+            update={
+                "visual_pages": [
+                    VisualPageResult(
+                        page_original=None,
+                        page_modified=1,
+                        diff_pixel_ratio=0.0,
+                        has_visual_diff=False,
+                        size_mismatch=False,
+                        width=4,
+                        height=4,
+                        modified_png_b64='bad" onerror="alert(1)',
+                    )
+                ]
+            }
+        )
+        bad_doc = render_html_report(bad_report)
+        assert "Dữ liệu ảnh base64 PNG không hợp lệ" in bad_doc
+        assert 'onerror="alert(1)' not in bad_doc
+
+        # Budget enforcement in Tier 2
+        budget_report = empty_report.model_copy(
+            update={
+                "visual_pages": [
+                    VisualPageResult(
+                        page_original=None,
+                        page_modified=1,
+                        diff_pixel_ratio=0.0,
+                        has_visual_diff=False,
+                        size_mismatch=False,
+                        width=4,
+                        height=4,
+                        modified_png_b64=png,
+                    ),
+                    VisualPageResult(
+                        page_original=None,
+                        page_modified=2,
+                        diff_pixel_ratio=0.0,
+                        has_visual_diff=False,
+                        size_mismatch=False,
+                        width=4,
+                        height=4,
+                        modified_png_b64=png,
+                    ),
+                ]
+            }
+        )
+        monkeypatch.setattr(reporter_module, "REPORT_IMAGE_MAX_BASE64_BYTES", len(png))
+        budget_doc = render_html_report(budget_report)
+        assert budget_doc.count("data:image/png;base64,") == 1
+        assert "Tải các ảnh còn thiếu theo từng trang qua /api/visual-page" in budget_doc
+
+    def test_docx_fields_and_anomalies_escape_xss_strictly(self) -> None:
+        xss_tag = '<script>alert("docx")</script>'
+        xss_attr = '"><img src=x onerror=alert(9)>'
+        xss_quote = "' onclick='alert(7)'"
+
+        # Use model_construct to simulate untrusted/tampered Literal fields reaching the renderer.
+        tampered_meta = ComparisonMetadata.model_construct(
+            compared_at=f"2026-12-16 {xss_quote}",
+            original_filename=f"evil_{xss_tag}.docx",
+            modified_filename=f"signed_{xss_attr}.pdf",
+            original_page_count=1,
+            modified_page_count=1,
+            page_count_diff=0,
+            ocr_mode=OcrMode.AUTO,
+            ocr_lang="vie+eng",
+            ocr_used_pages=[],
+            warnings=[],
+            checks=ComparisonChecks(),
+            incomplete=False,
+            comparison_mode=f"docx_via_pdf{xss_tag}",  # type: ignore[arg-type]
+            original_format="docx",
+            modified_format="pdf",
+            docx_mode=DocxMode.AUTO,
+            docx_converter_engine=f"libreoffice{xss_attr}",  # type: ignore[arg-type]
+        )
+        report = ComparisonReport.model_construct(
+            verdict=Verdict.HIGH_RISK_ALERT,
+            verdict_label=Verdict.HIGH_RISK_ALERT.label,
+            verdict_summary="Summary",
+            metadata=tampered_meta,
+            similarity=SimilarityMetrics(
+                strict_similarity=95.0,
+                normalized_similarity=95.0,
+                strict_exact_match=False,
+                normalized_exact_match=False,
+                original_char_count=100,
+                modified_char_count=100,
+                total_deleted_chars=5,
+                total_inserted_chars=5,
+            ),
+            risk_summary=RiskSummary(critical=1, high=1, medium=1, anomaly_count=3, total_changes=0),
+            page_diffs=[],
+            changes=[],
+            anomalies=[
+                HiddenTextAnomaly(
+                    id=f"anom-1{xss_quote}",
+                    document_side="original",
+                    page_num=1,
+                    anomaly_type=AnomalyType.DOCX_VANISHED_TEXT,
+                    risk_level=RiskLevel.CRITICAL,
+                    description=f"Vanish {xss_tag}",
+                    snippet=f"Hidden {xss_attr}",
+                ),
+                HiddenTextAnomaly(
+                    id="anom-2",
+                    document_side="original",
+                    page_num=1,
+                    anomaly_type=AnomalyType.DOCX_TRACK_CHANGES,
+                    risk_level=RiskLevel.HIGH,
+                    description=f"Track {xss_attr}",
+                    snippet=f"Ins {xss_quote}",
+                ),
+                HiddenTextAnomaly(
+                    id="anom-3",
+                    document_side="original",
+                    page_num=1,
+                    anomaly_type=AnomalyType.DOCX_HIDDEN_COMMENT,
+                    risk_level=RiskLevel.MEDIUM,
+                    description=f"Comment {xss_quote}",
+                    snippet=f"Note {xss_tag}",
+                ),
+            ],
+            visual_pages=[],
+        )
+
+        doc = render_html_report(report)
+        assert "<script>" not in doc.lower()
+        assert "</script>" not in doc.lower()
+        assert not re.search(r"<[a-zA-Z][^>]*\son[a-z]+\s*=", doc, flags=re.IGNORECASE)
+        assert "&lt;script&gt;alert(&quot;docx&quot;)&lt;/script&gt;" in doc
+        assert "&quot;&gt;&lt;img src=x onerror=alert(9)&gt;" in doc
+        assert "&#x27; onclick=&#x27;alert(7)&#x27;" in doc
+
+        parser = _DomAuditParser()
+        parser.feed(doc)
+        assert {"script", "svg", "iframe", "object", "embed", "link"}.isdisjoint(parser.tags)
+        for tag, attrs in parser.attrs_by_tag:
+            for attr_name, _ in attrs:
+                assert not attr_name.startswith("on"), f"Event handler {attr_name} found on <{tag}>"
+
+    @pytest.mark.parametrize("comparison_mode", ["docx_vs_pdf", "docx_via_pdf"])
+    def test_docx_original_anomalies_use_xml_word_location_label_and_pdf_keeps_trang(
+        self,
+        comparison_mode: str,
+    ) -> None:
+        report = ComparisonReport(
+            verdict=Verdict.HIGH_RISK_ALERT,
+            verdict_label=Verdict.HIGH_RISK_ALERT.label,
+            verdict_summary="Phát hiện bất thường trên cả bản Word gốc và bản PDF trả về.",
+            metadata=ComparisonMetadata(
+                compared_at="2026-12-16T12:00:00+07:00",
+                original_filename="Hop_dong_goc.docx",
+                modified_filename="Hop_dong_tra_ve.pdf",
+                original_page_count=0 if comparison_mode == "docx_vs_pdf" else 2,
+                modified_page_count=2,
+                page_count_diff=0,
+                ocr_mode=OcrMode.OFF,
+                ocr_lang="vie+eng",
+                comparison_mode=comparison_mode,  # type: ignore[arg-type]
+                original_format="docx",
+                modified_format="pdf",
+                docx_mode=DocxMode.TEXT_ONLY if comparison_mode == "docx_vs_pdf" else DocxMode.AUTO,
+            ),
+            similarity=SimilarityMetrics(
+                strict_similarity=99.0,
+                normalized_similarity=99.5,
+                strict_exact_match=False,
+                normalized_exact_match=False,
+                original_char_count=500,
+                modified_char_count=500,
+                total_deleted_chars=0,
+                total_inserted_chars=0,
+            ),
+            risk_summary=RiskSummary(critical=1, high=1, anomaly_count=2, total_changes=0),
+            page_diffs=[],
+            changes=[],
+            anomalies=[
+                HiddenTextAnomaly(
+                    id="anom-docx-1",
+                    document_side="original",
+                    page_num=1,
+                    anomaly_type=AnomalyType.DOCX_TRACK_CHANGES,
+                    risk_level=RiskLevel.HIGH,
+                    description="Tài liệu Word còn chứa Track Changes chưa duyệt.",
+                    snippet="phí phạt 15%",
+                ),
+                HiddenTextAnomaly(
+                    id="anom-pdf-2",
+                    document_side="modified",
+                    page_num=2,
+                    anomaly_type=AnomalyType.WHITE_OR_CAMOUFLAGED_TEXT,
+                    risk_level=RiskLevel.CRITICAL,
+                    description="Phát hiện chữ màu trắng trên nền trắng.",
+                    snippet="điều khoản ẩn trên PDF",
+                ),
+            ],
+            visual_pages=[],
+        )
+
+        doc = render_html_report(report)
+        assert "<td>Word Gốc (.docx)</td><td>XML Word (mục 1)</td>" in doc
+        assert "<td>Word Gốc (.docx)</td><td>Trang 1</td>" not in doc
+        assert "<td>PDF Đối chiếu</td><td>Trang 2</td>" in doc
+
+        # Pure PDF vs PDF comparison must keep "Trang X" on original side as well.
+        pdf_report = _build_sample_report(include_visual=False)
+        pdf_report.anomalies = [
+            HiddenTextAnomaly(
+                id="anom-orig-pdf",
+                document_side="original",
+                page_num=1,
+                anomaly_type=AnomalyType.TINY_FONT_TEXT,
+                risk_level=RiskLevel.HIGH,
+                description="Chữ siêu nhỏ 1.5pt trên bản PDF gốc.",
+                snippet="chữ siêu nhỏ",
+            )
+        ]
+        pdf_doc = render_html_report(pdf_report)
+        assert "<td>PDF Gốc</td><td>Trang 1</td>" in pdf_doc
+        assert "XML Word (mục 1)" not in pdf_doc

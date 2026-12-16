@@ -408,6 +408,40 @@ def render_visual_page_diff(
             img_b.close()
 
 
+def render_single_pdf_page_preview(
+    doc: pymupdf.Document | None,
+    page_num: int,
+    dpi: int = DEFAULT_DPI,
+    include_images: bool = True,
+    *,
+    max_axis_px: int = MAX_RENDER_AXIS_PX,
+) -> VisualPageResult:
+    """Render a clean single-page preview of a modified PDF page without diff overlays."""
+    if doc is None:
+        raise PdfSecurityError(
+            "Modified PDF document is required for single-page preview.",
+            error_code="INVALID_PAGE_NUMBER",
+            status_code=400,
+        )
+
+    with closing(render_page_to_image(doc, page_num, dpi=dpi, max_axis_px=max_axis_px)) as img:
+        modified_png_b64 = encode_image_png_b64(img) if include_images else None
+        return VisualPageResult(
+            page_original=None,
+            page_modified=int(page_num),
+            diff_pixel_ratio=0.0,
+            has_visual_diff=False,
+            size_mismatch=False,
+            width=img.width,
+            height=img.height,
+            diff_boxes=[],
+            original_png_b64=None,
+            modified_png_b64=modified_png_b64,
+            diff_png_b64=None,
+            pixel_exact_match=None,
+        )
+
+
 __all__ = [
     "COLOR_ADDED",
     "COLOR_MODIFIED",
@@ -424,6 +458,7 @@ __all__ = [
     "encode_image_png_b64",
     "pad_image_to_canvas",
     "render_page_to_image",
+    "render_single_pdf_page_preview",
     "render_visual_page_diff",
     "rgb_pixels_match",
 ]

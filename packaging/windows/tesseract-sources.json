@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "description": "Pinned upstream Windows x64 Tesseract OCR and tessdata_fast (vie+eng) artifacts for offline-verifiable bundling.",
+  "checksum_policy": "fail-closed",
+  "checksum_instructions": "Populate exact 64-character lowercase hex SHA-256 digests on a networked Windows host via: powershell -ExecutionPolicy Bypass -File packaging/windows/fetch_tesseract.ps1 -ResolveChecksums",
+  "required_languages": [
+    "vie",
+    "eng"
+  ],
+  "artifacts": {
+    "installer": {
+      "id": "tesseract-w64-installer",
+      "name": "UB-Mannheim Tesseract OCR x64",
+      "source_repo": "tesseract-ocr/tesseract",
+      "version": "5.5.0.20241111",
+      "release_tag": "5.5.0",
+      "filename": "tesseract-ocr-w64-setup-5.5.0.20241111.exe",
+      "url": "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.0/tesseract-ocr-w64-setup-5.5.0.20241111.exe",
+      "sha256": "f3fc4236425b690c8be756f35793f77394ee004be0a6460a440c754d892f68bc",
+      "license": "Apache-2.0",
+      "required": true
+    },
+    "tessdata": [
+      {
+        "id": "tessdata-vie",
+        "language": "vie",
+        "source_repo": "tesseract-ocr/tessdata_fast",
+        "version": "4.1.0",
+        "release_tag": "4.1.0",
+        "filename": "vie.traineddata",
+        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/vie.traineddata",
+        "sha256": "79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1",
+        "license": "Apache-2.0",
+        "required": true
+      },
+      {
+        "id": "tessdata-eng",
+        "language": "eng",
+        "source_repo": "tesseract-ocr/tessdata_fast",
+        "version": "4.1.0",
+        "release_tag": "4.1.0",
+        "filename": "eng.traineddata",
+        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata",
+        "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+        "license": "Apache-2.0",
+        "required": true
+      }
+    ]
+  }
+}

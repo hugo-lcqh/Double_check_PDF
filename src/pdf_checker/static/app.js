@@ -2,8 +2,11 @@
 
 (function () {
   const MAX_CLIENT_FILE_BYTES = 50 * 1024 * 1024;
+  const CHANGES_BATCH_SIZE = 50;
   const OCR_LANG_RE = /^[a-z]{3}(?:\+[a-z]{3})*$/;
   const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+  const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const PRIORITY_OCR_LANGS = ["vie", "eng"];
 
   const VERDICT_CLASS_MAP = {
     SAFE_EXACT_MATCH: "verdict-safe",
@@ -58,6 +61,27 @@
     off: "Tắt (off)",
   };
 
+  const DOCX_MODE_LABELS = {
+    auto: "Tự động chuyển PDF (auto)",
+    text_only: "Chỉ văn bản thuần (text_only)",
+  };
+
+  const DOCX_CONVERTER_ENGINE_LABELS = {
+    ms_word: "Microsoft Word",
+    libreoffice: "LibreOffice",
+  };
+
+  const COMPARISON_MODE_LABELS = {
+    pdf_vs_pdf: "PDF ↔ PDF",
+    docx_via_pdf: "Word → PDF (1:1)",
+    docx_vs_pdf: "Word ↔ PDF (Văn bản)",
+  };
+
+  const DOCUMENT_FORMAT_LABELS = {
+    pdf: "PDF",
+    docx: "Word (.docx)",
+  };
+
   const ANOMALY_TYPE_LABELS = {
     white_or_camouflaged_text: "Chữ trắng / Ngụy trang nền",
     tiny_font_text: "Cỡ chữ siêu nhỏ",
@@ -66,6 +90,9 @@
     invisible_unicode: "Ký tự Unicode vô hình",
     bidi_override: "Ký tự đảo hướng Bidi",
     homoglyph_char: "Ký tự đồng hình giả mạo",
+    docx_vanished_text: "Chữ ẩn trong Word (w:vanish / webHidden)",
+    docx_track_changes: "Theo dõi chỉnh sửa Word (Track Changes)",
+    docx_hidden_comment: "Ghi chú ẩn trong Word (Comment)",
   };
 
   const SIDE_LABELS = {
@@ -74,18 +101,36 @@
   };
 
   const ERROR_CODE_MESSAGES = {
-    EMPTY_FILE: "File PDF tải lên bị rỗng (0 byte). Vui lòng chọn lại file hợp lệ.",
-    FILE_TOO_LARGE: "Dung lượng file vượt quá giới hạn cho phép của hệ thống.",
-    INVALID_PDF_MAGIC: "File không phải định dạng PDF hợp lệ (thiếu chữ ký đầu file %PDF-).",
-    CORRUPT_PDF: "File PDF bị lỗi cấu trúc hoặc không thể đọc được.",
-    ENCRYPTED_PDF: "File PDF đang được mã hóa / khóa mật khẩu. Vui lòng mở khóa trước khi đối chiếu.",
+    EMPTY_FILE: "Tệp tải lên bị rỗng (0 byte). Vui lòng chọn lại tệp hợp lệ.",
+    FILE_TOO_LARGE: "Dung lượng tệp vượt quá giới hạn cho phép của hệ thống.",
+    INVALID_PDF_MAGIC: "Tệp không phải định dạng PDF hợp lệ (thiếu chữ ký đầu tệp %PDF-).",
+    CORRUPT_PDF: "Tệp PDF bị lỗi cấu trúc hoặc không thể đọc được.",
+    ENCRYPTED_PDF: "Tệp PDF đang được mã hóa / khóa mật khẩu. Vui lòng mở khóa trước khi đối chiếu.",
     TOO_MANY_PAGES: "Số trang của tài liệu vượt quá giới hạn xử lý an toàn.",
     TEXT_LIMIT_EXCEEDED: "Dung lượng văn bản trích xuất vượt quá giới hạn bảo vệ bộ nhớ.",
+    PDF_RESOURCE_LIMIT: "Tài liệu PDF vượt quá giới hạn tài nguyên xử lý an toàn.",
     INVALID_OCR_LANG: "Mã ngôn ngữ OCR không hợp lệ. Chỉ dùng mã 3 chữ cái thường cách nhau bởi dấu '+' (ví dụ: vie+eng).",
     INVALID_PAGE_NUMBER: "Số trang yêu cầu đối chiếu trực quan không hợp lệ.",
+    INVALID_DOCX_MAGIC: "Tệp Word (.docx) không hợp lệ hoặc không đúng cấu trúc OOXML.",
+    CORRUPT_DOCX: "Tệp Word (.docx) bị lỗi cấu trúc ZIP/XML và không thể đọc được.",
+    UNSUPPORTED_DOC_FORMAT: "Định dạng Word cũ (.doc) chưa được hỗ trợ. Vui lòng mở trong Microsoft Word hoặc LibreOffice, chọn Save As / Lưu thành .docx rồi tải lại.",
+    MODIFIED_MUST_BE_PDF: "Ô 2 · Bản trả về bắt buộc phải là tệp PDF (.pdf). Nếu đây là bản Word gốc, vui lòng đặt vào Ô 1 · BẢN GỐC.",
+    VISUAL_DIFF_UNSUPPORTED_FOR_DOCX: "Không thể dựng ảnh đối chiếu pixel 2 bên cho tệp Word (.docx) khi chưa có MS Word hoặc LibreOffice.",
+    ENCRYPTED_DOCX: "Tệp Word (.docx) đang được mã hóa / đặt mật khẩu bảo vệ. Vui lòng gỡ mật khẩu trước khi đối chiếu.",
+    MACRO_ENABLED_DOCX: "Tệp Word chứa Macro (.docm / VBA) bị từ chối vì lý do bảo mật. Vui lòng lưu lại dưới dạng .docx không chứa macro.",
+    DOCX_RESOURCE_LIMIT: "Tệp Word (.docx) vượt quá giới hạn bảo vệ bộ nhớ / chống ZIP bomb hoặc độ sâu XML cho phép.",
+    DOCX_CONVERSION_FAILED: "Không thể chuyển đổi tệp Word (.docx) sang PDF cục bộ. Bạn có thể chọn chế độ 'Chỉ đối chiếu văn bản thuần'.",
+    SERVER_BUSY: "Máy chủ cục bộ đang bận xử lý yêu cầu khác. Vui lòng đợi giây lát rồi thử lại.",
+    PDF_TIMEOUT: "Quá trình xử lý tài liệu vượt quá thời gian cho phép. Hãy thử giảm DPI hoặc đổi chế độ xử lý.",
   };
 
   const state = {
+    health: {
+      tesseractAvailable: false,
+      tesseractLanguages: [],
+      docxConverterAvailable: false,
+      docxConverterEngine: null,
+    },
     files: {
       original: null,
       modified: null,
@@ -103,6 +148,10 @@
       risk: "all",
       page: "all",
       search: "",
+    },
+    changesPagination: {
+      limit: CHANGES_BATCH_SIZE,
+      filterKey: "",
     },
     charDiff: {
       slotIndex: 0,
@@ -183,7 +232,148 @@
     }
   }
 
+  function getFileExtension(filename) {
+    if (typeof filename !== "string") {
+      return "";
+    }
+    const trimmed = filename.trim().toLowerCase();
+    const dotIdx = trimmed.lastIndexOf(".");
+    if (dotIdx <= 0) {
+      return "";
+    }
+    return trimmed.slice(dotIdx);
+  }
+
+  function getSelectedFileFormat(file) {
+    if (!file) {
+      return null;
+    }
+    const ext = getFileExtension(file.name);
+    if (ext === ".docx" || file.type === DOCX_MIME) {
+      return "docx";
+    }
+    if (ext === ".pdf" || file.type === "application/pdf") {
+      return "pdf";
+    }
+    return "other";
+  }
+
+  function isWordFile(file) {
+    return getSelectedFileFormat(file) === "docx";
+  }
+
+  function isDocxTextOnlyReport() {
+    const meta = state.report && state.report.metadata;
+    if (!meta) {
+      return false;
+    }
+    const checks = meta.checks || {};
+    return meta.comparison_mode === "docx_vs_pdf" || checks.visual_diff_applicable === false;
+  }
+
+  function isDocxHybridReport() {
+    const meta = state.report && state.report.metadata;
+    return Boolean(meta && meta.comparison_mode === "docx_via_pdf");
+  }
+
+  function getConverterEngineLabel(engine) {
+    if (!engine) {
+      return "Bộ chuyển đổi cục bộ";
+    }
+    return DOCX_CONVERTER_ENGINE_LABELS[engine] || String(engine);
+  }
+
+  function getSideDisplayLabel(side, meta) {
+    if (side === "original" && meta && meta.original_format === "docx") {
+      return "Word Gốc (.docx)";
+    }
+    return SIDE_LABELS[side] || side;
+  }
+
+  function formatOcrLanguagesSummary(langs) {
+    const cleanLangs = Array.isArray(langs)
+      ? langs
+          .map(function (item) {
+            return typeof item === "string" ? item.trim() : "";
+          })
+          .filter(Boolean)
+      : [];
+    if (cleanLangs.length === 0) {
+      return { shortText: "sẵn sàng", fullText: "sẵn sàng" };
+    }
+    const unique = [];
+    const seen = new Set();
+    PRIORITY_OCR_LANGS.forEach(function (priorityLang) {
+      if (cleanLangs.includes(priorityLang) && !seen.has(priorityLang)) {
+        seen.add(priorityLang);
+        unique.push(priorityLang);
+      }
+    });
+    cleanLangs.forEach(function (lang) {
+      if (!seen.has(lang)) {
+        seen.add(lang);
+        unique.push(lang);
+      }
+    });
+    const fullText = unique.join(", ");
+    if (unique.length <= 4) {
+      return { shortText: fullText, fullText: fullText };
+    }
+    const headCount = unique.includes("vie") && unique.includes("eng") ? 2 : 3;
+    const shortText = unique.slice(0, headCount).join(", ") + " (+" + (unique.length - headCount) + ")";
+    return { shortText: shortText, fullText: fullText };
+  }
+
+  function getVisualSlots() {
+    if (!state.report) {
+      return [];
+    }
+    const pageDiffs = Array.isArray(state.report.page_diffs) ? state.report.page_diffs : [];
+    const visuals = Array.isArray(state.report.visual_pages) ? state.report.visual_pages : [];
+    const meta = state.report.metadata || {};
+
+    if (isDocxHybridReport() && pageDiffs.length > 0 && pageDiffs.every(function (pd) { return pd.page_original === null || pd.page_original === undefined; })) {
+      if (visuals.length > 0) {
+        return visuals.map(function (vp) {
+          const status =
+            vp.page_original === null || vp.page_original === undefined
+              ? "added"
+              : vp.page_modified === null || vp.page_modified === undefined
+                ? "removed"
+                : hasVisualDifference(vp)
+                  ? "modified"
+                  : "matched";
+          return {
+            page_original: vp.page_original,
+            page_modified: vp.page_modified,
+            status: status,
+          };
+        });
+      }
+      const origCount = Number(meta.original_page_count || 0);
+      const modCount = Number(meta.modified_page_count || 0);
+      const maxCount = Math.max(origCount, modCount);
+      if (maxCount > 0) {
+        const slots = [];
+        for (let idx = 1; idx <= maxCount; idx += 1) {
+          const pOrig = idx <= origCount ? idx : null;
+          const pMod = idx <= modCount ? idx : null;
+          slots.push({
+            page_original: pOrig,
+            page_modified: pMod,
+            status: pOrig === null ? "added" : pMod === null ? "removed" : "modified",
+          });
+        }
+        return slots;
+      }
+    }
+    return pageDiffs;
+  }
+
   function formatPagePair(pageOrig, pageMod) {
+    if (isDocxTextOnlyReport() && (pageOrig === null || pageOrig === undefined) && pageMod !== null && pageMod !== undefined) {
+      return "Trang PDF trả về " + pageMod;
+    }
     const origLabel = pageOrig !== null && pageOrig !== undefined ? "Trang gốc " + pageOrig : "Không có ở bản gốc";
     const modLabel = pageMod !== null && pageMod !== undefined ? "Trang trả về " + pageMod : "Không có ở bản trả về";
     if (pageOrig !== null && pageOrig !== undefined && pageMod !== null && pageMod !== undefined) {
@@ -248,14 +438,69 @@
     byId("state-error").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
-  function startLoadingTicker() {
+  function startLoadingTicker(isWordOriginal, docxMode) {
     stopLoadingTicker();
-    const stages = [
-      { id: "step-1", text: "Đang kiểm tra định dạng an toàn và trích xuất nội dung PDF..." },
-      { id: "step-2", text: "Đang quét văn bản ẩn, chữ trắng, cỡ chữ siêu nhỏ và ký tự Unicode..." },
-      { id: "step-3", text: "Đang căn chỉnh trang, đối chiếu từng ký tự và phân tích rủi ro pháp lý..." },
-      { id: "step-4", text: "Đang dựng ảnh đối chiếu trực quan pixel theo cấu hình..." },
-    ];
+    const loadingTitle = byId("loading-title");
+    const stages = isWordOriginal
+      ? [
+          {
+            id: "step-1",
+            label: "1. Xác thực OOXML (.docx) & quét pháp y XML",
+            text: "Đang kiểm tra bảo mật OOXML và quét chữ ẩn, Track Changes, Comment trong tệp Word...",
+          },
+          {
+            id: "step-2",
+            label:
+              docxMode === "text_only"
+                ? "2. Trích xuất văn bản PDF trả về (chế độ văn bản thuần)"
+                : "2. Chuyển đổi Word → PDF cục bộ (nếu có MS Word / LibreOffice)",
+            text:
+              docxMode === "text_only"
+                ? "Đang trích xuất văn bản sạch và khử lặp đầu/chân trang từ tệp PDF trả về..."
+                : "Đang chạy bộ chuyển đổi cục bộ để dựng trang PDF từ tệp Word gốc...",
+          },
+          {
+            id: "step-3",
+            label: "3. Đối chiếu từng ký tự & chấm điểm rủi ro pháp lý",
+            text: "Đang đối chiếu nội dung, kiểm tra liên kết ngoài và chấm điểm rủi ro pháp lý...",
+          },
+          {
+            id: "step-4",
+            label: "4. Dựng ảnh đối chiếu trực quan / xem trước PDF",
+            text: "Đang tạo ảnh đối chiếu trực quan hoặc ảnh xem trước trang PDF trả về...",
+          },
+        ]
+      : [
+          {
+            id: "step-1",
+            label: "1. Kiểm tra định dạng & đọc trang PDF",
+            text: "Đang kiểm tra định dạng an toàn và trích xuất nội dung PDF...",
+          },
+          {
+            id: "step-2",
+            label: "2. Quét chữ ẩn, font siêu nhỏ & Unicode",
+            text: "Đang quét văn bản ẩn, chữ trắng, cỡ chữ siêu nhỏ và ký tự Unicode...",
+          },
+          {
+            id: "step-3",
+            label: "3. Đối chiếu từng ký tự & chấm điểm rủi ro",
+            text: "Đang căn chỉnh trang, đối chiếu từng ký tự và phân tích rủi ro pháp lý...",
+          },
+          {
+            id: "step-4",
+            label: "4. Dựng ảnh đối chiếu trực quan",
+            text: "Đang dựng ảnh đối chiếu trực quan pixel theo cấu hình...",
+          },
+        ];
+
+    loadingTitle.textContent = isWordOriginal
+      ? "Đang đối chiếu hợp đồng Word (.docx) ↔ PDF..."
+      : "Đang đối chiếu hợp đồng PDF...";
+
+    stages.forEach(function (step) {
+      byId(step.id).textContent = step.label;
+    });
+
     let idx = 0;
 
     function applyStage(currentIdx) {
@@ -288,6 +533,9 @@
     const pill = byId("health-pill");
     const dot = byId("health-dot");
     const text = byId("health-text");
+    const converterPill = byId("docx-converter-pill");
+    const converterDot = byId("docx-converter-dot");
+    const converterText = byId("docx-converter-text");
     const footerVersion = byId("footer-version");
 
     try {
@@ -302,26 +550,62 @@
       const version = data && data.version ? "v" + String(data.version) : "v0.1.0";
       footerVersion.textContent = "Phiên bản " + version;
 
+      const langs = Array.isArray(data && data.tesseract_languages) ? data.tesseract_languages : [];
+      state.health = {
+        tesseractAvailable: Boolean(data && data.tesseract_available),
+        tesseractLanguages: langs,
+        docxConverterAvailable: Boolean(data && data.docx_converter_available),
+        docxConverterEngine: data && data.docx_converter_engine ? String(data.docx_converter_engine) : null,
+      };
+
       pill.classList.remove("status-pill-muted", "status-pill-error", "status-pill-warn", "status-pill-ok");
       dot.classList.remove("status-dot-pending", "status-dot-error", "status-dot-warn", "status-dot-safe");
 
-      if (data && data.tesseract_available) {
-        const langs = Array.isArray(data.tesseract_languages) ? data.tesseract_languages : [];
-        const langSummary = langs.length > 0 ? langs.slice(0, 4).join(", ") : "sẵn sàng";
+      if (state.health.tesseractAvailable) {
+        const langSummary = formatOcrLanguagesSummary(langs);
         pill.classList.add("status-pill-ok");
         dot.classList.add("status-dot-safe");
-        text.textContent = "Máy chủ sẵn sàng · OCR (" + langSummary + ")";
+        text.textContent = "Máy chủ sẵn sàng · OCR (" + langSummary.shortText + ")";
+        pill.title = "Ngôn ngữ Tesseract OCR khả dụng: " + langSummary.fullText;
       } else {
         pill.classList.add("status-pill-warn");
         dot.classList.add("status-dot-warn");
         text.textContent = "Máy chủ sẵn sàng · Không có Tesseract OCR";
+        pill.title = "Tesseract OCR chưa được cài đặt trên máy cục bộ.";
       }
+
+      converterPill.classList.remove("status-pill-muted", "status-pill-error", "status-pill-warn", "status-pill-ok");
+      converterDot.classList.remove("status-dot-pending", "status-dot-error", "status-dot-warn", "status-dot-safe");
+
+      if (state.health.docxConverterAvailable) {
+        const engineLabel = getConverterEngineLabel(state.health.docxConverterEngine);
+        converterPill.classList.add("status-pill-ok");
+        converterDot.classList.add("status-dot-safe");
+        converterText.textContent = "Word → PDF: " + engineLabel + " (1:1)";
+        converterPill.title =
+          "Hỗ trợ tự động chuyển đổi Word (.docx) sang PDF bằng " + engineLabel + " để đối chiếu ảnh pixel 1:1.";
+      } else {
+        converterPill.classList.add("status-pill-warn");
+        converterDot.classList.add("status-dot-warn");
+        converterText.textContent = "Word (.docx): Thuần văn bản";
+        converterPill.title =
+          "Không phát hiện Microsoft Word hoặc LibreOffice trên máy. Hệ thống vẫn đối chiếu tệp .docx theo chế độ văn bản thuần và xem trước PDF trả về.";
+      }
+
+      updateDocxModeUI();
+      updateSubmitState();
     } catch (_err) {
       pill.classList.remove("status-pill-muted", "status-pill-ok", "status-pill-warn");
       pill.classList.add("status-pill-error");
       dot.classList.remove("status-dot-pending", "status-dot-safe", "status-dot-warn");
       dot.classList.add("status-dot-error");
       text.textContent = "Không kết nối được API cục bộ (/api/health)";
+
+      converterPill.classList.remove("status-pill-muted", "status-pill-ok", "status-pill-warn");
+      converterPill.classList.add("status-pill-error");
+      converterDot.classList.remove("status-dot-pending", "status-dot-safe", "status-dot-warn");
+      converterDot.classList.add("status-dot-error");
+      converterText.textContent = "Word → PDF: chưa kết nối";
     }
   }
 
@@ -332,21 +616,94 @@
     const infoBox = byId("file-info-" + side);
     const nameEl = byId("file-name-" + side);
     const sizeEl = byId("file-size-" + side);
+    const formatBadge = byId("file-format-" + side);
+    const chipBadge = byId("file-chip-badge-" + side);
+    const fileIsWord = side === "original" && isWordFile(file);
 
     if (file) {
       dropzone.classList.add("has-file");
+      dropzone.classList.toggle("has-word-file", fileIsWord);
       infoBox.classList.remove("hidden");
       nameEl.textContent = file.name;
       nameEl.title = file.name;
       sizeEl.textContent = formatBytes(file.size);
+
+      if (side === "original") {
+        formatBadge.textContent = fileIsWord ? "WORD (.DOCX)" : "PDF";
+        formatBadge.className = "format-badge " + (fileIsWord ? "format-badge-word" : "format-badge-pdf");
+        chipBadge.textContent = fileIsWord ? "WORD" : "PDF";
+        chipBadge.className = "format-chip-badge " + (fileIsWord ? "format-chip-word" : "format-chip-pdf");
+      } else {
+        formatBadge.textContent = "PDF";
+        formatBadge.className = "format-badge format-badge-pdf";
+        chipBadge.textContent = "PDF";
+        chipBadge.className = "format-chip-badge format-chip-pdf";
+      }
     } else {
-      dropzone.classList.remove("has-file");
+      dropzone.classList.remove("has-file", "has-word-file");
       infoBox.classList.add("hidden");
       nameEl.textContent = "";
       sizeEl.textContent = "";
       byId("input-" + side).value = "";
+      if (side === "original") {
+        formatBadge.textContent = "PDF / WORD";
+        formatBadge.className = "format-badge format-badge-neutral";
+        chipBadge.textContent = "PDF";
+        chipBadge.className = "format-chip-badge";
+      } else {
+        formatBadge.textContent = "CHỈ PDF";
+        formatBadge.className = "format-badge format-badge-pdf";
+      }
     }
+    updateDocxModeUI();
+    updateSwapButtonState();
     updateSubmitState();
+  }
+
+  function updateSwapButtonState() {
+    const btnSwap = byId("btn-swap");
+    const isBusy = state.compareAbortController !== null;
+    const origIsWord = isWordFile(state.files.original);
+
+    if (origIsWord) {
+      btnSwap.disabled = true;
+      btnSwap.title = "Không thể đổi chỗ khi Ô 1 là tệp Word (.docx) vì Ô 2 · Bản trả về bắt buộc phải là tệp PDF.";
+      btnSwap.setAttribute(
+        "aria-label",
+        "Đổi chỗ bị vô hiệu hóa vì Ô 1 đang là tệp Word (.docx) và Ô 2 chỉ chấp nhận tệp PDF"
+      );
+    } else {
+      btnSwap.disabled = isBusy;
+      btnSwap.title = "Đổi chỗ 2 file";
+      btnSwap.setAttribute("aria-label", "Đổi vị trí giữa bản Gốc và bản PDF Đối chiếu");
+    }
+  }
+
+  function updateDocxModeUI() {
+    const field = byId("field-docx-mode");
+    const help = byId("docx-mode-help");
+    const modeSelect = byId("select-docx-mode");
+    const origIsWord = isWordFile(state.files.original);
+    field.classList.toggle("is-highlighted", origIsWord);
+
+    if (!origIsWord) {
+      help.textContent = "Áp dụng khi Ô 1 là tệp Word (.docx). Bỏ qua khi đối chiếu PDF ↔ PDF.";
+      return;
+    }
+
+    if (modeSelect.value === "text_only") {
+      help.textContent =
+        "Chế độ văn bản thuần: chạy nhanh hoàn toàn bằng Python, quét pháp y XML Word và hiển thị xem trước trang PDF trả về (không dựng ảnh Overlay pixel).";
+    } else if (state.health.docxConverterAvailable) {
+      const engineLabel = getConverterEngineLabel(state.health.docxConverterEngine);
+      help.textContent =
+        "Đang chọn bản gốc Word (.docx): hệ thống sẽ dùng " +
+        engineLabel +
+        " cục bộ để chuyển sang PDF và đối chiếu ảnh 1:1 (tự động lùi về văn bản thuần nếu gặp lỗi).";
+    } else {
+      help.textContent =
+        "Đang chọn bản gốc Word (.docx): máy chưa có Microsoft Word hoặc LibreOffice nên chế độ Tự động sẽ đối chiếu văn bản thuần + xem trước PDF trả về.";
+    }
   }
 
   function updateSubmitState() {
@@ -354,18 +711,37 @@
     const isBusy = state.compareAbortController !== null;
     const btnCompare = byId("btn-compare");
     const hint = byId("form-hint");
+    const origIsWord = isWordFile(state.files.original);
+    const docxMode = byId("select-docx-mode").value;
 
     btnCompare.disabled = !bothSelected || isBusy;
+    updateSwapButtonState();
+
     if (isBusy) {
       hint.textContent = "Hệ thống đang xử lý đối chiếu...";
     } else if (bothSelected) {
-      hint.textContent = "Đã sẵn sàng đối chiếu 2 bản PDF. Nhấn nút để bắt đầu kiểm tra.";
+      if (origIsWord) {
+        if (docxMode === "text_only") {
+          hint.textContent =
+            "Đã sẵn sàng đối chiếu Word (.docx) ↔ PDF ở chế độ văn bản thuần siêu nhanh. Nhấn nút để bắt đầu.";
+        } else if (state.health.docxConverterAvailable) {
+          hint.textContent =
+            "Đã sẵn sàng đối chiếu Word (.docx) → PDF (1:1 qua " +
+            getConverterEngineLabel(state.health.docxConverterEngine) +
+            ") với bản PDF trả về.";
+        } else {
+          hint.textContent =
+            "Đã sẵn sàng đối chiếu Word (.docx) ↔ PDF (chưa có Word/LibreOffice nên hệ thống sẽ đối chiếu văn bản thuần + xem trước PDF).";
+        }
+      } else {
+        hint.textContent = "Đã sẵn sàng đối chiếu 2 bản PDF. Nhấn nút để bắt đầu kiểm tra.";
+      }
     } else if (state.files.original) {
       hint.textContent = "Còn thiếu: Bản PDF Nhà cung cấp gửi lại.";
     } else if (state.files.modified) {
-      hint.textContent = "Còn thiếu: Bản PDF Gốc trước khi gửi ký.";
+      hint.textContent = "Còn thiếu: Bản Gốc (Word .docx hoặc PDF) trước khi gửi ký.";
     } else {
-      hint.textContent = "Vui lòng chọn đủ cả 2 bản PDF (tối đa 50 MB / file) để bắt đầu.";
+      hint.textContent = "Vui lòng chọn Bản Gốc (.docx hoặc .pdf) và Bản PDF trả về (tối đa 50 MB / file) để bắt đầu.";
     }
   }
 
@@ -373,11 +749,51 @@
     if (!file) {
       return;
     }
+    const ext = getFileExtension(file.name);
+    if (side === "original") {
+      if (ext === ".doc") {
+        showError(
+          "Định dạng Word cũ (.doc) chưa được hỗ trợ",
+          "Tệp '" +
+            file.name +
+            "' đang ở định dạng Word 97-2003 (.doc). Vui lòng mở tệp trong Microsoft Word hoặc LibreOffice, chọn Save As / Lưu thành định dạng .docx rồi tải lại.",
+          "UNSUPPORTED_DOC_FORMAT",
+          null
+        );
+        return;
+      }
+      if (ext === ".docm") {
+        showError(
+          "Tệp Word chứa Macro (.docm) bị từ chối",
+          "Tệp '" +
+            file.name +
+            "' là tài liệu Word có Macro (.docm). Vì lý do bảo mật, hệ thống không xử lý tệp chứa macro. Vui lòng lưu lại dưới dạng .docx không macro trước khi đối chiếu.",
+          "MACRO_ENABLED_DOCX",
+          null
+        );
+        return;
+      }
+    } else if (side === "modified") {
+      if (ext === ".docx" || ext === ".doc" || ext === ".docm" || file.type === DOCX_MIME) {
+        showError(
+          "Ô 2 · Bản trả về chỉ chấp nhận tệp PDF",
+          "Tệp '" +
+            file.name +
+            "' là tài liệu Word (" +
+            (ext || ".docx") +
+            "). Bản trả về đã ký bắt buộc phải là tệp .pdf — nếu đây là bản hợp đồng gốc, vui lòng đặt vào Ô 1 · BẢN GỐC.",
+          "MODIFIED_MUST_BE_PDF",
+          null
+        );
+        return;
+      }
+    }
+
     invalidateSelectedPair();
     if (file.size === 0) {
       showError(
-        "File PDF rỗng",
-        "File '" + file.name + "' có dung lượng 0 byte. Vui lòng chọn một file PDF hợp lệ.",
+        "Tệp tài liệu rỗng",
+        "Tệp '" + file.name + "' có dung lượng 0 byte. Vui lòng chọn một tệp hợp lệ.",
         "EMPTY_FILE",
         null
       );
@@ -385,8 +801,8 @@
     }
     if (file.size > MAX_CLIENT_FILE_BYTES) {
       showError(
-        "File PDF vượt quá dung lượng cho phép",
-        "File '" + file.name + "' (" + formatBytes(file.size) + ") vượt quá giới hạn mặc định 50 MB.",
+        "Tệp vượt quá dung lượng cho phép",
+        "Tệp '" + file.name + "' (" + formatBytes(file.size) + ") vượt quá giới hạn mặc định 50 MB.",
         "FILE_TOO_LARGE",
         null
       );
@@ -460,6 +876,10 @@
   }
 
   function swapFiles() {
+    if (isWordFile(state.files.original)) {
+      updateSwapButtonState();
+      return;
+    }
     invalidateSelectedPair();
     const prevOrig = state.files.original;
     state.files.original = state.files.modified;
@@ -502,6 +922,7 @@
     state.files.original = null;
     state.files.modified = null;
     state.changeFilters = { risk: "all", page: "all", search: "" };
+    state.changesPagination = { limit: CHANGES_BATCH_SIZE, filterKey: "" };
     state.anomalyFilters = { side: "all", type: "all" };
     state.charDiff = { slotIndex: 0, mode: "side", activeHunk: -1, hunkCount: 0 };
     state.visual = { slotIndex: 0, layout: "tri", errorMessage: null };
@@ -510,6 +931,7 @@
     byId("input-ocr-lang").value = "vie+eng";
     byId("select-visual-scope").value = "changed_only";
     byId("select-visual-dpi").value = "120";
+    byId("select-docx-mode").value = "auto";
     byId("filter-change-search").value = "";
     byId("filter-anomaly-side").value = "all";
     byId("filter-anomaly-type").value = "all";
@@ -552,8 +974,8 @@
     }
     if (!state.files.original || !state.files.modified) {
       showError(
-        "Thiếu file PDF",
-        "Vui lòng chọn đầy đủ cả Bản PDF Gốc và Bản PDF Nhà cung cấp gửi lại.",
+        "Thiếu tệp đối chiếu",
+        "Vui lòng chọn đầy đủ cả Bản Gốc (.docx hoặc .pdf) và Bản PDF Nhà cung cấp gửi lại.",
         "MISSING_FILE",
         null
       );
@@ -564,6 +986,7 @@
     const ocrLang = byId("input-ocr-lang").value.trim();
     const visualScope = byId("select-visual-scope").value;
     const visualDpi = byId("select-visual-dpi").value;
+    const docxMode = byId("select-docx-mode").value;
 
     if (!OCR_LANG_RE.test(ocrLang)) {
       showError(
@@ -575,6 +998,9 @@
       return;
     }
 
+    const origFile = state.files.original;
+    const modFile = state.files.modified;
+
     const wasLoadingVisuals = state.visualRequests.size > 0;
     const runId = beginComparisonRun();
     const controller = new AbortController();
@@ -584,10 +1010,7 @@
     if (wasLoadingVisuals) {
       renderVisualTab();
     }
-    startLoadingTicker();
-
-    const origFile = state.files.original;
-    const modFile = state.files.modified;
+    startLoadingTicker(isWordFile(origFile), docxMode);
 
     const formData = new FormData();
     formData.append("original_file", origFile, origFile.name);
@@ -596,6 +1019,7 @@
     formData.append("ocr_lang", ocrLang);
     formData.append("visual_scope", visualScope);
     formData.append("visual_dpi", visualDpi);
+    formData.append("docx_mode", docxMode);
 
     try {
       const response = await fetch("/api/compare", {
@@ -607,7 +1031,7 @@
       if (!response.ok) {
         const parsedErr = await parseApiError(response);
         if (runId === state.comparisonRunId) {
-          showError("Đối chiếu PDF thất bại", parsedErr.friendly, parsedErr.errorCode, parsedErr.detail);
+          showError("Đối chiếu hợp đồng thất bại", parsedErr.friendly, parsedErr.errorCode, parsedErr.detail);
         }
         return;
       }
@@ -654,8 +1078,14 @@
     if (!pageDiff || !state.report || state.compareAbortController) {
       return;
     }
-    if (!state.comparedFiles.original || !state.comparedFiles.modified) {
-      state.visual.errorMessage = "Không còn giữ file PDF trong phiên trình duyệt. Vui lòng đối chiếu lại.";
+    const previewOnly = isDocxTextOnlyReport();
+    if (!state.comparedFiles.modified || (!previewOnly && !state.comparedFiles.original)) {
+      state.visual.errorMessage = "Không còn giữ tệp đối chiếu trong phiên trình duyệt. Vui lòng đối chiếu lại.";
+      renderVisualTab();
+      return;
+    }
+    if (previewOnly && (pageDiff.page_modified === null || pageDiff.page_modified === undefined)) {
+      state.visual.errorMessage = "Không có số trang PDF trả về để xem trước.";
       renderVisualTab();
       return;
     }
@@ -669,15 +1099,23 @@
     const requestedDpi = Number(byId("select-ondemand-dpi").value || 150);
 
     const formData = new FormData();
-    formData.append("original_file", state.comparedFiles.original, state.comparedFiles.original.name);
-    formData.append("modified_file", state.comparedFiles.modified, state.comparedFiles.modified.name);
-    if (pageDiff.page_original !== null && pageDiff.page_original !== undefined) {
-      formData.append("page_original", String(pageDiff.page_original));
-    }
-    if (pageDiff.page_modified !== null && pageDiff.page_modified !== undefined) {
+    if (previewOnly) {
+      formData.append("modified_file", state.comparedFiles.modified, state.comparedFiles.modified.name);
       formData.append("page_modified", String(pageDiff.page_modified));
+      formData.append("dpi", String(requestedDpi));
+      formData.append("preview_only", "true");
+    } else {
+      formData.append("original_file", state.comparedFiles.original, state.comparedFiles.original.name);
+      formData.append("modified_file", state.comparedFiles.modified, state.comparedFiles.modified.name);
+      if (pageDiff.page_original !== null && pageDiff.page_original !== undefined) {
+        formData.append("page_original", String(pageDiff.page_original));
+      }
+      if (pageDiff.page_modified !== null && pageDiff.page_modified !== undefined) {
+        formData.append("page_modified", String(pageDiff.page_modified));
+      }
+      formData.append("dpi", String(requestedDpi));
+      formData.append("preview_only", "false");
     }
-    formData.append("dpi", String(requestedDpi));
 
     state.visualRequests.set(key, controller);
     state.visual.errorMessage = null;
@@ -815,6 +1253,7 @@
     });
 
     state.changeFilters = { risk: "all", page: "all", search: "" };
+    state.changesPagination = { limit: CHANGES_BATCH_SIZE, filterKey: "" };
     state.anomalyFilters = { side: "all", type: "all" };
     byId("filter-change-search").value = "";
     byId("filter-anomaly-side").value = "all";
@@ -833,12 +1272,25 @@
       hunkCount: 0,
     };
 
-    const firstVisualDiffSlot = pageDiffs.findIndex(function (p) {
+    const visualSlots = getVisualSlots();
+    const firstVisualDiffSlot = visualSlots.findIndex(function (p) {
       const vp = state.visualMap.get(visualKey(p.page_original, p.page_modified));
       return hasVisualDifference(vp) || Boolean(vp && (vp.size_mismatch || vp.diff_png_b64));
     });
+    const firstPreviewSlot = isDocxTextOnlyReport()
+      ? visualSlots.findIndex(function (p) {
+          const vp = state.visualMap.get(visualKey(p.page_original, p.page_modified));
+          return Boolean(vp && vp.modified_png_b64);
+        })
+      : -1;
+    const initialVisualSlot =
+      firstVisualDiffSlot >= 0
+        ? firstVisualDiffSlot
+        : firstPreviewSlot >= 0
+          ? firstPreviewSlot
+          : Math.min(initialSlot, Math.max(0, visualSlots.length - 1));
     state.visual = {
-      slotIndex: firstVisualDiffSlot >= 0 ? firstVisualDiffSlot : initialSlot,
+      slotIndex: initialVisualSlot,
       layout: "tri",
       errorMessage: null,
     };
@@ -881,6 +1333,10 @@
       state.report.visual_pages[existingIdx] = visualResult;
     } else {
       state.report.visual_pages.push(visualResult);
+    }
+
+    if (isDocxTextOnlyReport()) {
+      return;
     }
 
     const needsDowngrade = hasVisualDiff && state.report.verdict === "SAFE_EXACT_MATCH";
@@ -933,38 +1389,87 @@
     const banner = byId("verdict-banner");
     banner.className = "verdict-banner " + (VERDICT_CLASS_MAP[report.verdict] || "verdict-review");
 
+    const mode = meta.comparison_mode || "pdf_vs_pdf";
+    const modeBadge = byId("verdict-mode-badge");
+    let modeText = COMPARISON_MODE_LABELS[mode] || mode;
+    let modeClass = "mode-badge mode-badge-pdf";
+    if (mode === "docx_via_pdf") {
+      modeClass = "mode-badge mode-badge-hybrid";
+      if (meta.docx_converter_engine) {
+        modeText = "Word → PDF (1:1 · " + getConverterEngineLabel(meta.docx_converter_engine) + ")";
+      }
+    } else if (mode === "docx_vs_pdf") {
+      modeClass = "mode-badge mode-badge-text";
+    }
+    modeBadge.textContent = modeText;
+    modeBadge.className = modeClass;
+
     byId("verdict-label").textContent =
       report.verdict_label || VERDICT_FALLBACK_LABELS[report.verdict] || "CẦN RÀ SOÁT";
     byId("verdict-summary").textContent = report.verdict_summary || "";
 
+    const origFmt = meta.original_format || "pdf";
+    const modFmt = meta.modified_format || "pdf";
+    byId("meta-orig-label").textContent = origFmt === "docx" ? "Bản Gốc (Word .docx)" : "Bản PDF Gốc";
+    byId("meta-mod-label").textContent = "Bản " + (DOCUMENT_FORMAT_LABELS[modFmt] || "PDF") + " Trả về";
     byId("meta-orig-file").textContent = meta.original_filename || "—";
     byId("meta-mod-file").textContent = meta.modified_filename || "—";
 
     const origPages = Number(meta.original_page_count || 0);
     const modPages = Number(meta.modified_page_count || 0);
     const diffPages = Number(meta.page_count_diff || 0);
-    let pageSummary = origPages + " trang gốc ↔ " + modPages + " trang trả về";
-    if (diffPages > 0) {
-      pageSummary += " (+" + diffPages + " trang)";
-    } else if (diffPages < 0) {
-      pageSummary += " (" + diffPages + " trang)";
+    let pageSummary = "";
+    if (mode === "docx_vs_pdf") {
+      pageSummary = "Luồng văn bản Word ↔ " + modPages + " trang PDF trả về";
+    } else {
+      const origPrefix = mode === "docx_via_pdf" ? origPages + " trang Word→PDF" : origPages + " trang gốc";
+      pageSummary = origPrefix + " ↔ " + modPages + " trang trả về";
+      if (diffPages > 0) {
+        pageSummary += " (+" + diffPages + " trang)";
+      } else if (diffPages < 0) {
+        pageSummary += " (" + diffPages + " trang)";
+      }
     }
     byId("meta-pages").textContent = pageSummary;
 
     const ocrLabel = OCR_MODE_LABELS[meta.ocr_mode] || String(meta.ocr_mode || "auto");
-    byId("meta-ocr-time").textContent = ocrLabel + " · " + formatDateTime(meta.compared_at);
+    let configSummary = ocrLabel;
+    if (origFmt === "docx") {
+      const docxModeLabel = DOCX_MODE_LABELS[meta.docx_mode] || String(meta.docx_mode || "auto");
+      configSummary = "Word: " + docxModeLabel + " · OCR: " + ocrLabel;
+    }
+    byId("meta-ocr-time").textContent = configSummary + " · " + formatDateTime(meta.compared_at);
+
+    const modeInfoBanner = byId("mode-info-banner");
+    const modeInfoTitle = byId("mode-info-title");
+    const modeInfoBody = byId("mode-info-body");
+    if (mode === "docx_vs_pdf") {
+      modeInfoTitle.textContent = "Chế độ đối chiếu Word (.docx) ↔ PDF văn bản thuần (Tầng 2)";
+      modeInfoBody.textContent =
+        "Hệ thống đã quét pháp y XML Word (chữ ẩn, Track Changes, Comment, liên kết) và đối chiếu toàn luồng văn bản với PDF trả về. Vì chưa có ảnh gốc dựng từ Word nên không đối chiếu pixel 1:1 — hãy xem nhanh ảnh PDF trả về ở tab Đối chiếu trực quan để xác nhận chữ ký/con dấu.";
+      modeInfoBanner.classList.remove("hidden");
+    } else {
+      modeInfoTitle.textContent = "";
+      modeInfoBody.textContent = "";
+      modeInfoBanner.classList.add("hidden");
+    }
   }
 
   function renderComparisonChecks(meta) {
     const checks = meta.checks || {};
+    const visualApplicable =
+      checks.visual_diff_applicable !== false && checks.visual_status !== "skipped_docx_source";
     const visualComplete =
-      checks.visual_status === "completed" && typeof checks.visual_exact_match === "boolean";
+      !visualApplicable ||
+      (checks.visual_status === "completed" && typeof checks.visual_exact_match === "boolean");
     const ocrComplete = checks.ocr_complete === true;
     const textComplete = checks.extraction_incomplete === false && checks.diff_incomplete === false;
-    const pageSizesChecked = typeof checks.page_sizes_match === "boolean";
+    const pageSizesChecked = !visualApplicable || typeof checks.page_sizes_match === "boolean";
 
     let visualLabel = "Chưa xác minh";
-    if (checks.visual_exact_match === false) {
+    if (!visualApplicable) {
+      visualLabel = "Không áp dụng (bản gốc Word)";
+    } else if (checks.visual_exact_match === false) {
       visualLabel = "Có khác biệt hình ảnh";
     } else if (checks.visual_status === "disabled") {
       visualLabel = "Đã tắt";
@@ -986,9 +1491,11 @@
     const ocrLabel = ocrComplete
       ? (checks.ocr_required ? "Đã hoàn tất" : "Không cần OCR")
       : "Chưa xác nhận hoàn tất";
-    const pageSizeLabel = pageSizesChecked
-      ? (checks.page_sizes_match ? "Khớp" : "Có khác biệt")
-      : "Chưa xác minh đầy đủ";
+    const pageSizeLabel = !visualApplicable
+      ? "Không áp dụng (bản gốc Word)"
+      : pageSizesChecked
+        ? (checks.page_sizes_match ? "Khớp" : "Có khác biệt")
+        : "Chưa xác minh đầy đủ";
     const rows = [
       ["So sánh hình ảnh", visualLabel],
       ["Nhận dạng OCR", ocrLabel],
@@ -1078,8 +1585,8 @@
     anomalyBadge.className = "pill-mini " + (anomalyCount === 0 ? "pill-safe" : "pill-danger");
     byId("kpi-anomaly-sub").textContent =
       anomalyCount === 0
-        ? "Không phát hiện chữ trắng, font siêu nhỏ hay ký tự đánh lừa."
-        : "Phát hiện " + anomalyCount + " dấu hiệu chữ ẩn hoặc Unicode bất thường.";
+        ? "Không phát hiện chữ ẩn, Track Changes, font siêu nhỏ hay ký tự đánh lừa."
+        : "Phát hiện " + anomalyCount + " dấu hiệu chữ ẩn, Track Changes/Comment hoặc Unicode bất thường.";
   }
 
   function updateTabBadges() {
@@ -1089,17 +1596,68 @@
     const changes = Array.isArray(state.report.changes) ? state.report.changes : [];
     const pages = Array.isArray(state.report.page_diffs) ? state.report.page_diffs : [];
     const anomalies = Array.isArray(state.report.anomalies) ? state.report.anomalies : [];
+    const checks = (state.report.metadata && state.report.metadata.checks) || {};
+    const visualSlots = getVisualSlots();
+    const textOnlyMode = isDocxTextOnlyReport();
 
-    let visualDiffCount = 0;
-    state.visualMap.forEach(function (vp) {
-      if (hasVisualDifference(vp) || (vp && vp.size_mismatch)) {
-        visualDiffCount += 1;
+    let visualBadgeCount = 0;
+    if (state.visualMap.size === 0) {
+      if (textOnlyMode) {
+        const previewableSlots = visualSlots.filter(function (pd) {
+          return pd && hasPageNumber(pd.page_modified);
+        });
+        const changedPreviewable = previewableSlots.filter(function (pd) {
+          return pd.status !== "matched";
+        });
+        visualBadgeCount = changedPreviewable.length > 0 ? changedPreviewable.length : previewableSlots.length;
+      } else {
+        const visualVerifiedClean =
+          checks.visual_status === "completed" && checks.visual_exact_match === true;
+        if (!visualVerifiedClean) {
+          const changedSlots = visualSlots.filter(function (pd) {
+            return pd && pd.status !== "matched";
+          });
+          visualBadgeCount = changedSlots.length > 0 ? changedSlots.length : visualSlots.length;
+        }
       }
-    });
+    } else if (textOnlyMode) {
+      state.visualMap.forEach(function (vp) {
+        if (vp && vp.modified_png_b64) {
+          visualBadgeCount += 1;
+        }
+      });
+    } else if (checks.visual_status === "disabled" || checks.visual_status === "not_checked") {
+      let unloadedCount = 0;
+      visualSlots.forEach(function (pd) {
+        if (!pd) {
+          return;
+        }
+        const vp = state.visualMap.get(visualKey(pd.page_original, pd.page_modified));
+        if (vp) {
+          if (hasVisualDifference(vp) || vp.size_mismatch) {
+            visualBadgeCount += 1;
+          }
+        } else {
+          unloadedCount += 1;
+          if (pd.status !== "matched") {
+            visualBadgeCount += 1;
+          }
+        }
+      });
+      if (visualBadgeCount === 0 && unloadedCount > 0) {
+        visualBadgeCount = unloadedCount;
+      }
+    } else {
+      state.visualMap.forEach(function (vp) {
+        if (hasVisualDifference(vp) || (vp && vp.size_mismatch)) {
+          visualBadgeCount += 1;
+        }
+      });
+    }
 
     byId("tab-badge-changes").textContent = String(changes.length);
     byId("tab-badge-pages").textContent = String(pages.length);
-    byId("tab-badge-visual").textContent = String(visualDiffCount);
+    byId("tab-badge-visual").textContent = String(visualBadgeCount);
     byId("tab-badge-anomalies").textContent = String(anomalies.length);
   }
 
@@ -1124,6 +1682,12 @@
 
       changePageSelect.appendChild(createOption(String(index), pairLabel + " (" + pd.change_count + " thay đổi)"));
       charDiffSelect.appendChild(createOption(String(index), optionText));
+    });
+
+    const visualSlots = getVisualSlots();
+    visualSlots.forEach(function (slot, index) {
+      const pairLabel = formatPagePair(slot.page_original, slot.page_modified);
+      const statusLabel = PAGE_STATUS_LABELS[slot.status] || slot.status;
       visualSelect.appendChild(createOption(String(index), pairLabel + " — " + statusLabel));
     });
 
@@ -1202,12 +1766,404 @@
     });
   }
 
-  function findSlotIndexForChange(change) {
-    const pageDiffs = Array.isArray(state.report.page_diffs) ? state.report.page_diffs : [];
-    const idx = pageDiffs.findIndex(function (pd) {
-      return pd.page_original === change.page_original && pd.page_modified === change.page_modified;
+  function hasPageNumber(value) {
+    return value !== null && value !== undefined;
+  }
+
+  function parseChangeIdNumber(id) {
+    if (typeof id !== "string") {
+      return null;
+    }
+    const match = /(\d+)\s*$/.exec(id.trim());
+    if (!match) {
+      return null;
+    }
+    const num = Number.parseInt(match[1], 10);
+    return Number.isSafeInteger(num) ? num : null;
+  }
+
+  function compareChangeIds(idA, idB) {
+    const strA = String(idA ?? "");
+    const strB = String(idB ?? "");
+    const numA = parseChangeIdNumber(strA);
+    const numB = parseChangeIdNumber(strB);
+    if (numA !== null && numB !== null) {
+      const idxA = strA.search(/\d+\s*$/);
+      const idxB = strB.search(/\d+\s*$/);
+      const prefixA = idxA >= 0 ? strA.slice(0, idxA) : "";
+      const prefixB = idxB >= 0 ? strB.slice(0, idxB) : "";
+      if (prefixA === prefixB && numA !== numB) {
+        return numA - numB;
+      }
+    }
+    if (strA < strB) {
+      return -1;
+    }
+    if (strA > strB) {
+      return 1;
+    }
+    return 0;
+  }
+
+  function resolveSlotIndexForChange(change, pageDiffs) {
+    if (!change || !Array.isArray(pageDiffs) || pageDiffs.length === 0) {
+      return -1;
+    }
+    const chgOrig = hasPageNumber(change.page_original) ? change.page_original : null;
+    const chgMod = hasPageNumber(change.page_modified) ? change.page_modified : null;
+
+    const exactIdx = pageDiffs.findIndex(function (pd) {
+      if (!pd) {
+        return false;
+      }
+      const pdOrig = hasPageNumber(pd.page_original) ? pd.page_original : null;
+      const pdMod = hasPageNumber(pd.page_modified) ? pd.page_modified : null;
+      return pdOrig === chgOrig && pdMod === chgMod;
     });
+    if (exactIdx >= 0) {
+      return exactIdx;
+    }
+
+    const isDocxMode = isDocxTextOnlyReport() || isDocxHybridReport();
+    const hasNullSide = chgOrig === null || chgMod === null;
+
+    if (chgMod !== null) {
+      const modIdx = pageDiffs.findIndex(function (pd) {
+        if (!pd) {
+          return false;
+        }
+        const pdOrig = hasPageNumber(pd.page_original) ? pd.page_original : null;
+        const pdMod = hasPageNumber(pd.page_modified) ? pd.page_modified : null;
+        if (pdMod !== chgMod) {
+          return false;
+        }
+        return isDocxMode || hasNullSide || pdOrig === null;
+      });
+      if (modIdx >= 0) {
+        return modIdx;
+      }
+      const anyModIdx = pageDiffs.findIndex(function (pd) {
+        return pd && hasPageNumber(pd.page_modified) && pd.page_modified === chgMod;
+      });
+      if (anyModIdx >= 0) {
+        return anyModIdx;
+      }
+    }
+
+    if (chgOrig !== null) {
+      const origIdx = pageDiffs.findIndex(function (pd) {
+        if (!pd) {
+          return false;
+        }
+        const pdOrig = hasPageNumber(pd.page_original) ? pd.page_original : null;
+        const pdMod = hasPageNumber(pd.page_modified) ? pd.page_modified : null;
+        if (pdOrig !== chgOrig) {
+          return false;
+        }
+        return isDocxMode || hasNullSide || pdMod === null;
+      });
+      if (origIdx >= 0) {
+        return origIdx;
+      }
+      const anyOrigIdx = pageDiffs.findIndex(function (pd) {
+        return pd && hasPageNumber(pd.page_original) && pd.page_original === chgOrig;
+      });
+      if (anyOrigIdx >= 0) {
+        return anyOrigIdx;
+      }
+    }
+
+    return -1;
+  }
+
+  function findSlotIndexForChange(change) {
+    const pageDiffs = Array.isArray(state.report && state.report.page_diffs) ? state.report.page_diffs : [];
+    const idx = resolveSlotIndexForChange(change, pageDiffs);
     return idx >= 0 ? idx : 0;
+  }
+
+  function extractFirstDiffRun(tokens) {
+    if (!Array.isArray(tokens) || tokens.length === 0) {
+      return null;
+    }
+    let started = false;
+    let deletedText = "";
+    let insertedText = "";
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (!tok || typeof tok.text !== "string") {
+        continue;
+      }
+      if (tok.op === "delete" || tok.op === "insert") {
+        started = true;
+        if (tok.op === "delete") {
+          deletedText += tok.text;
+        } else {
+          insertedText += tok.text;
+        }
+      } else if (started) {
+        break;
+      }
+    }
+    return started ? { deletedText: deletedText, insertedText: insertedText } : null;
+  }
+
+  function extractHunkSummaries(tokens) {
+    const hunks = [];
+    if (!Array.isArray(tokens) || tokens.length === 0) {
+      return hunks;
+    }
+    let origPos = 0;
+    let modPos = 0;
+    let origPrefix = "";
+    let modPrefix = "";
+    let current = null;
+
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (!tok || typeof tok.text !== "string") {
+        continue;
+      }
+      const len = tok.text.length;
+      if (tok.op === "delete" || tok.op === "insert") {
+        if (!current) {
+          current = {
+            index: hunks.length,
+            tokenEndIndex: i,
+            origStart: origPos,
+            origEnd: origPos,
+            modStart: modPos,
+            modEnd: modPos,
+            deletedText: "",
+            insertedText: "",
+            origContextBefore: origPrefix.slice(-80),
+            modContextBefore: modPrefix.slice(-80),
+            origContextAfter: "",
+            modContextAfter: "",
+          };
+          hunks.push(current);
+        }
+        current.tokenEndIndex = i;
+        if (tok.op === "delete") {
+          current.deletedText += tok.text;
+          origPos += len;
+          current.origEnd = origPos;
+          origPrefix = (origPrefix + tok.text).slice(-120);
+        } else {
+          current.insertedText += tok.text;
+          modPos += len;
+          current.modEnd = modPos;
+          modPrefix = (modPrefix + tok.text).slice(-120);
+        }
+      } else {
+        current = null;
+        origPos += len;
+        modPos += len;
+        origPrefix = (origPrefix + tok.text).slice(-120);
+        modPrefix = (modPrefix + tok.text).slice(-120);
+      }
+    }
+
+    for (let hIdx = 0; hIdx < hunks.length; hIdx += 1) {
+      const h = hunks[hIdx];
+      let origAfter = "";
+      let modAfter = "";
+      for (let tIdx = h.tokenEndIndex + 1; tIdx < tokens.length; tIdx += 1) {
+        const nextTok = tokens[tIdx];
+        if (!nextTok || typeof nextTok.text !== "string") {
+          continue;
+        }
+        if (nextTok.op !== "insert" && origAfter.length < 80) {
+          origAfter += nextTok.text;
+        }
+        if (nextTok.op !== "delete" && modAfter.length < 80) {
+          modAfter += nextTok.text;
+        }
+        if (origAfter.length >= 80 && modAfter.length >= 80) {
+          break;
+        }
+      }
+      h.origContextAfter = origAfter.slice(0, 80);
+      h.modContextAfter = modAfter.slice(0, 80);
+    }
+
+    return hunks;
+  }
+
+  function contextBeforeMatches(hunkCtx, changeCtx, posAtStart) {
+    if (!hunkCtx || !changeCtx) {
+      return false;
+    }
+    if (hunkCtx.endsWith(changeCtx)) {
+      return true;
+    }
+    if (posAtStart <= hunkCtx.length && hunkCtx.length >= 3 && changeCtx.endsWith(hunkCtx)) {
+      return true;
+    }
+    return false;
+  }
+
+  function contextAfterMatches(hunkCtx, changeCtx) {
+    if (!hunkCtx || !changeCtx) {
+      return false;
+    }
+    if (hunkCtx.startsWith(changeCtx)) {
+      return true;
+    }
+    if (hunkCtx.length >= 3 && changeCtx.startsWith(hunkCtx)) {
+      return true;
+    }
+    return false;
+  }
+
+  function findHunkIndexForChange(page, change, slotIdx) {
+    const tokens = page && Array.isArray(page.inline_tokens) ? page.inline_tokens : [];
+    const hunks = extractHunkSummaries(tokens);
+    if (hunks.length === 0) {
+      return -1;
+    }
+    if (!change || hunks.length === 1) {
+      return 0;
+    }
+
+    const pageDiffs = Array.isArray(state.report && state.report.page_diffs) ? state.report.page_diffs : [];
+    const allChanges = Array.isArray(state.report && state.report.changes) ? state.report.changes : [];
+    let ordinalIdx = 0;
+    let foundOrdinal = false;
+    for (let i = 0; i < allChanges.length; i += 1) {
+      const item = allChanges[i];
+      if (resolveSlotIndexForChange(item, pageDiffs) !== slotIdx) {
+        continue;
+      }
+      if (item === change || (change.id && item && item.id === change.id)) {
+        foundOrdinal = true;
+        break;
+      }
+      ordinalIdx += 1;
+    }
+    if (!foundOrdinal) {
+      ordinalIdx = 0;
+    }
+
+    const firstRun = extractFirstDiffRun(change.tokens);
+    const chgOrig =
+      typeof change.original_text === "string"
+        ? change.original_text
+        : typeof change.old_text === "string"
+          ? change.old_text
+          : "";
+    const chgMod =
+      typeof change.modified_text === "string"
+        ? change.modified_text
+        : typeof change.new_text === "string"
+          ? change.new_text
+          : "";
+    const ctxBefore = typeof change.context_before === "string" ? change.context_before : "";
+    const ctxAfter = typeof change.context_after === "string" ? change.context_after : "";
+    const hasModOff =
+      typeof change.char_offset_modified === "number" &&
+      Number.isFinite(change.char_offset_modified) &&
+      change.char_offset_modified >= 0 &&
+      hasPageNumber(page.page_modified);
+    const hasOrigOff =
+      typeof change.char_offset_original === "number" &&
+      Number.isFinite(change.char_offset_original) &&
+      change.char_offset_original >= 0 &&
+      hasPageNumber(page.page_original) &&
+      !isDocxTextOnlyReport();
+
+    let bestIdx = -1;
+    let bestScore = -1;
+    let bestOffsetDist = Infinity;
+    let bestOrdinalDist = Infinity;
+
+    for (let i = 0; i < hunks.length; i += 1) {
+      const h = hunks[i];
+      let score = 0;
+
+      const exactFirstRun =
+        firstRun !== null &&
+        h.deletedText === firstRun.deletedText &&
+        h.insertedText === firstRun.insertedText;
+      const exactFullText =
+        (chgOrig.length > 0 || chgMod.length > 0) &&
+        h.deletedText === chgOrig &&
+        h.insertedText === chgMod;
+
+      if (exactFirstRun || exactFullText) {
+        score += 2000;
+      } else {
+        const delPrefixOk =
+          (h.deletedText.length > 0 && chgOrig.startsWith(h.deletedText)) ||
+          (h.deletedText.length === 0 && chgOrig.length === 0);
+        const insPrefixOk =
+          (h.insertedText.length > 0 && chgMod.startsWith(h.insertedText)) ||
+          (h.insertedText.length === 0 && chgMod.length === 0);
+        if (delPrefixOk && insPrefixOk && (h.deletedText.length > 0 || h.insertedText.length > 0)) {
+          score += 1200;
+        } else if (
+          (h.deletedText.length > 0 && chgOrig.includes(h.deletedText)) ||
+          (h.insertedText.length > 0 && chgMod.includes(h.insertedText))
+        ) {
+          score += 600;
+        }
+      }
+
+      if (hasModOff) {
+        if (h.modStart === change.char_offset_modified) {
+          score += 500;
+        } else if (h.modStart <= change.char_offset_modified && change.char_offset_modified <= h.modEnd) {
+          score += 250;
+        }
+      }
+
+      if (hasOrigOff) {
+        if (h.origStart === change.char_offset_original) {
+          score += 400;
+        } else if (h.origStart <= change.char_offset_original && change.char_offset_original <= h.origEnd) {
+          score += 200;
+        }
+      }
+
+      if (
+        ctxBefore &&
+        (contextBeforeMatches(h.modContextBefore, ctxBefore, h.modStart) ||
+          contextBeforeMatches(h.origContextBefore, ctxBefore, h.origStart))
+      ) {
+        score += 350;
+      }
+
+      if (
+        ctxAfter &&
+        (contextAfterMatches(h.modContextAfter, ctxAfter) ||
+          contextAfterMatches(h.origContextAfter, ctxAfter))
+      ) {
+        score += 150;
+      }
+
+      const offsetDist = hasModOff
+        ? Math.abs(h.modStart - change.char_offset_modified)
+        : hasOrigOff
+          ? Math.abs(h.origStart - change.char_offset_original)
+          : Infinity;
+      const ordinalDist = Math.abs(i - ordinalIdx);
+
+      if (
+        score > bestScore ||
+        (score === bestScore && offsetDist < bestOffsetDist) ||
+        (score === bestScore && offsetDist === bestOffsetDist && ordinalDist < bestOrdinalDist)
+      ) {
+        bestScore = score;
+        bestIdx = i;
+        bestOffsetDist = offsetDist;
+        bestOrdinalDist = ordinalDist;
+      }
+    }
+
+    if (bestScore <= 0) {
+      return Math.max(0, Math.min(ordinalIdx, hunks.length - 1));
+    }
+    return bestIdx >= 0 ? bestIdx : 0;
   }
 
   function renderChangesTab() {
@@ -1241,15 +2197,23 @@
     const selectedPageSlot = state.changeFilters.page;
     const searchQuery = state.changeFilters.search.trim().toLowerCase();
 
+    const filterKey = [selectedRisk, selectedPageSlot, searchQuery].join("\u0000");
+    if (state.changesPagination.filterKey !== filterKey) {
+      state.changesPagination.filterKey = filterKey;
+      state.changesPagination.limit = CHANGES_BATCH_SIZE;
+    }
+
     const filtered = allChanges
       .filter(function (chg) {
         if (selectedRisk !== "all" && chg.risk_level !== selectedRisk) {
           return false;
         }
         if (selectedPageSlot !== "all") {
-          const pd = pageDiffs[Number(selectedPageSlot)];
-          if (pd && (chg.page_original !== pd.page_original || chg.page_modified !== pd.page_modified)) {
-            return false;
+          const targetSlotIdx = Number(selectedPageSlot);
+          if (Number.isInteger(targetSlotIdx) && pageDiffs[targetSlotIdx]) {
+            if (resolveSlotIndexForChange(chg, pageDiffs) !== targetSlotIdx) {
+              return false;
+            }
           }
         }
         if (searchQuery) {
@@ -1276,12 +2240,11 @@
         if (ra !== rb) {
           return ra - rb;
         }
-        return String(a.id).localeCompare(String(b.id));
+        return compareChangeIds(a.id, b.id);
       });
 
-    summaryEl.textContent = "Đang hiển thị " + filtered.length + " / " + allChanges.length + " điểm thay đổi.";
-
     if (filtered.length === 0) {
+      summaryEl.textContent = "Đang hiển thị 0 / " + allChanges.length + " điểm thay đổi.";
       const box = el("div", "empty-box");
       box.appendChild(el("h3", null, "Không có thay đổi khớp bộ lọc hiện tại"));
       box.appendChild(el("p", null, "Hãy thử đổi mức độ rủi ro, trang hoặc xoá từ khóa tìm kiếm."));
@@ -1289,10 +2252,73 @@
       return;
     }
 
+    const visibleLimit = Math.max(CHANGES_BATCH_SIZE, Number(state.changesPagination.limit) || CHANGES_BATCH_SIZE);
+    const visibleChanges = filtered.slice(0, visibleLimit);
+    const remaining = filtered.length - visibleChanges.length;
+
+    if (remaining > 0) {
+      summaryEl.textContent =
+        filtered.length === allChanges.length
+          ? "Đang hiển thị " + visibleChanges.length + " / " + allChanges.length + " điểm thay đổi."
+          : "Đang hiển thị " +
+            visibleChanges.length +
+            " / " +
+            filtered.length +
+            " điểm thay đổi khớp bộ lọc (tổng " +
+            allChanges.length +
+            ").";
+    } else {
+      summaryEl.textContent = "Đang hiển thị " + filtered.length + " / " + allChanges.length + " điểm thay đổi.";
+    }
+
     const fragment = document.createDocumentFragment();
-    filtered.forEach(function (chg) {
+    visibleChanges.forEach(function (chg) {
       fragment.appendChild(buildChangeCard(chg));
     });
+
+    if (remaining > 0) {
+      const nextBatch = Math.min(CHANGES_BATCH_SIZE, remaining);
+      const pager = el("div", "submit-bar changes-pagination");
+      pager.setAttribute("role", "region");
+      pager.setAttribute("aria-label", "Phân trang danh sách thay đổi");
+
+      pager.appendChild(
+        el(
+          "p",
+          "submit-hint tabular-nums",
+          "Đang hiển thị " + visibleChanges.length + " / " + filtered.length + " điểm thay đổi."
+        )
+      );
+
+      const actions = el("div", "toolbar-group");
+
+      const showMoreBtn = el("button", "btn btn-secondary", "Hiển thị thêm (còn " + remaining + " mục)");
+      showMoreBtn.type = "button";
+      showMoreBtn.setAttribute("data-action", "changes-show-more");
+      showMoreBtn.setAttribute(
+        "aria-label",
+        "Hiển thị thêm " + nextBatch + " mục trong tổng số còn " + remaining + " mục"
+      );
+      showMoreBtn.addEventListener("click", function () {
+        state.changesPagination.limit = visibleLimit + CHANGES_BATCH_SIZE;
+        renderChangesTab();
+      });
+
+      const showAllBtn = el("button", "btn btn-ghost", "Hiện tất cả");
+      showAllBtn.type = "button";
+      showAllBtn.setAttribute("data-action", "changes-show-all");
+      showAllBtn.setAttribute("aria-label", "Hiển thị tất cả " + filtered.length + " điểm thay đổi");
+      showAllBtn.addEventListener("click", function () {
+        state.changesPagination.limit = filtered.length;
+        renderChangesTab();
+      });
+
+      actions.appendChild(showMoreBtn);
+      actions.appendChild(showAllBtn);
+      pager.appendChild(actions);
+      fragment.appendChild(pager);
+    }
+
     container.appendChild(fragment);
   }
 
@@ -1314,11 +2340,14 @@
     jumpBtn.type = "button";
     jumpBtn.addEventListener("click", function () {
       const slotIdx = findSlotIndexForChange(chg);
+      const pageDiffs = Array.isArray(state.report && state.report.page_diffs) ? state.report.page_diffs : [];
+      const targetPage = pageDiffs[slotIdx] || null;
+      const targetHunk = findHunkIndexForChange(targetPage, chg, slotIdx);
       state.charDiff.slotIndex = slotIdx;
-      state.charDiff.activeHunk = 0;
+      state.charDiff.activeHunk = targetHunk;
       byId("select-diff-page").value = String(slotIdx);
       activateTab("tab-char-diff");
-      renderCharDiffTab();
+      renderCharDiffTab(true);
     });
 
     header.appendChild(tags);
@@ -1424,7 +2453,7 @@
     return { mapped: mapped, totalHunks: hunkIdx + 1 };
   }
 
-  function renderCharDiffTab() {
+  function renderCharDiffTab(shouldScrollActiveHunk) {
     const pageDiffs = Array.isArray(state.report.page_diffs) ? state.report.page_diffs : [];
     const metaStrip = byId("char-diff-meta");
     const viewer = byId("char-diff-viewer");
@@ -1509,15 +2538,20 @@
 
       const leftCol = el("div", "diff-column");
       const leftHead = el("div", "diff-column-header");
-      leftHead.appendChild(
-        el(
-          "span",
-          null,
+      let leftTitle = "Bản PDF Gốc (Không có trang này)";
+      if (isDocxTextOnlyReport()) {
+        leftTitle =
+          "Bản Word Gốc (.docx) · Khớp đoạn trang " +
+          (page.page_modified !== null && page.page_modified !== undefined ? page.page_modified : "—");
+      } else if (isDocxHybridReport()) {
+        leftTitle =
           page.page_original !== null && page.page_original !== undefined
-            ? "Bản PDF Gốc · Trang " + page.page_original
-            : "Bản PDF Gốc (Không có trang này)"
-        )
-      );
+            ? "Word gốc (dựng PDF) · Trang " + page.page_original
+            : "Word gốc (Không có trang này)";
+      } else if (page.page_original !== null && page.page_original !== undefined) {
+        leftTitle = "Bản PDF Gốc · Trang " + page.page_original;
+      }
+      leftHead.appendChild(el("span", null, leftTitle));
       leftHead.appendChild(el("span", "badge risk-critical", "Xoá: -" + Number(page.deleted_chars || 0)));
       const leftBody = el("div", "diff-column-body");
 
@@ -1557,7 +2591,7 @@
     }
 
     if (state.charDiff.activeHunk >= 0) {
-      highlightActiveHunk(false);
+      highlightActiveHunk(Boolean(shouldScrollActiveHunk));
     }
   }
 
@@ -1604,22 +2638,31 @@
     targets.forEach(function (node) {
       node.classList.add("diff-hunk-active");
     });
-    if (shouldScroll && targets.length > 0) {
+    if (shouldScroll && targets.length > 0 && typeof targets[0].scrollIntoView === "function") {
       targets[0].scrollIntoView({ behavior: "smooth", block: "center" });
     }
   }
 
   /* ---------------- Tab 3: Visual Page Diff ---------------- */
   function renderVisualTab() {
-    const pageDiffs = Array.isArray(state.report.page_diffs) ? state.report.page_diffs : [];
+    const pageDiffs = getVisualSlots();
     const chipsContainer = byId("visual-page-chips");
     const statusStrip = byId("visual-page-status");
     const stage = byId("visual-stage");
     const loadBtn = byId("btn-load-visual-page");
+    const legend = byId("visual-legend");
+    const docxNote = byId("visual-docx-note");
+    const layoutGroup = byId("visual-layout-group");
+    const previewOnlyMode = isDocxTextOnlyReport();
+    const hybridMode = isDocxHybridReport();
 
     chipsContainer.replaceChildren();
     statusStrip.replaceChildren();
     stage.replaceChildren();
+
+    legend.classList.toggle("hidden", previewOnlyMode);
+    docxNote.classList.toggle("hidden", !previewOnlyMode);
+    layoutGroup.classList.toggle("hidden", previewOnlyMode);
 
     byId("btn-visual-layout-tri").classList.toggle("is-active", state.visual.layout === "tri");
     byId("btn-visual-layout-tri").setAttribute("aria-pressed", state.visual.layout === "tri" ? "true" : "false");
@@ -1638,9 +2681,12 @@
 
     pageDiffs.forEach(function (pd, idx) {
       const vp = state.visualMap.get(visualKey(pd.page_original, pd.page_modified));
-      const hasDiff = hasVisualDifference(vp) || (vp && vp.size_mismatch) || pd.status !== "matched";
-      const chipLabel =
-        pd.page_original !== null && pd.page_modified !== null && pd.page_original === pd.page_modified
+      const hasDiff = previewOnlyMode
+        ? pd.status !== "matched"
+        : hasVisualDifference(vp) || (vp && vp.size_mismatch) || pd.status !== "matched";
+      const chipLabel = previewOnlyMode
+        ? "Tr. " + (pd.page_modified ?? idx + 1)
+        : pd.page_original !== null && pd.page_modified !== null && pd.page_original === pd.page_modified
           ? "Tr. " + pd.page_original
           : "G" + (pd.page_original ?? "—") + "/T" + (pd.page_modified ?? "—");
       const chip = el("button", "page-chip" + (hasDiff ? " has-diff" : "") + (idx === safeSlot ? " is-active" : ""), chipLabel);
@@ -1663,14 +2709,34 @@
     const isLoadingThis = state.visualRequests.has(key);
 
     loadBtn.disabled = isLoadingThis;
-    loadBtn.textContent = isLoadingThis
-      ? "Đang dựng ảnh..."
-      : visual && visual.diff_png_b64
-        ? "Tải lại ảnh ở DPI đã chọn"
-        : "Tải ảnh trang này";
+    if (previewOnlyMode) {
+      loadBtn.textContent = isLoadingThis
+        ? "Đang tải ảnh xem trước..."
+        : visual && visual.modified_png_b64
+          ? "Tải lại ảnh xem trước ở DPI đã chọn"
+          : "Tải ảnh xem trước trang này";
+    } else {
+      loadBtn.textContent = isLoadingThis
+        ? "Đang dựng ảnh..."
+        : visual && visual.diff_png_b64
+          ? "Tải lại ảnh ở DPI đã chọn"
+          : "Tải ảnh trang này";
+    }
 
     statusStrip.appendChild(el("span", "badge status-" + (page.status || "matched"), formatPagePair(page.page_original, page.page_modified)));
-    if (visual) {
+    if (previewOnlyMode) {
+      statusStrip.appendChild(el("span", "badge risk-low", "Xem trước PDF trả về (không có Overlay pixel)"));
+      if (visual) {
+        if (visual.requested_dpi) {
+          statusStrip.appendChild(el("span", "page-summary-metric tabular-nums", "DPI yêu cầu: " + visual.requested_dpi));
+        }
+        if (visual.width && visual.height) {
+          statusStrip.appendChild(el("span", "page-summary-metric tabular-nums", "Kích thước: " + visual.width + " × " + visual.height + " px"));
+        }
+      } else {
+        statusStrip.appendChild(el("span", "page-summary-metric", "Chưa tải ảnh xem trước cho trang này."));
+      }
+    } else if (visual) {
       const hasVisualDiff = hasVisualDifference(visual);
       let visualLabel = "Chưa ghi nhận khác biệt hình ảnh";
       if (visual.pixel_exact_match === false) {
@@ -1710,8 +2776,18 @@
     if (isLoadingThis) {
       const loadingBox = el("div", "visual-placeholder");
       loadingBox.appendChild(el("div", "spinner"));
-      loadingBox.appendChild(el("h3", null, "Đang dựng ảnh đối chiếu trực quan..."));
-      loadingBox.appendChild(el("p", null, "Hệ thống đang render pixel và tạo lớp phủ highlight cho trang đã chọn."));
+      loadingBox.appendChild(
+        el("h3", null, previewOnlyMode ? "Đang dựng ảnh xem trước PDF trả về..." : "Đang dựng ảnh đối chiếu trực quan...")
+      );
+      loadingBox.appendChild(
+        el(
+          "p",
+          null,
+          previewOnlyMode
+            ? "Hệ thống đang render ảnh sạch cho trang PDF trả về đã chọn."
+            : "Hệ thống đang render pixel và tạo lớp phủ highlight cho trang đã chọn."
+        )
+      );
       stage.appendChild(loadingBox);
       return;
     }
@@ -1719,6 +2795,36 @@
     const origSrc = visual ? buildPngDataUrl(visual.original_png_b64) : null;
     const modSrc = visual ? buildPngDataUrl(visual.modified_png_b64) : null;
     const diffSrc = visual ? buildPngDataUrl(visual.diff_png_b64) : null;
+
+    if (previewOnlyMode) {
+      if (!modSrc) {
+        const placeholder = el("div", "visual-placeholder");
+        placeholder.appendChild(el("h3", null, "Xem trước trang PDF trả về theo yêu cầu"));
+        placeholder.appendChild(
+          el(
+            "p",
+            null,
+            "Chọn nút bên dưới để tải ảnh xem trước sắc nét của trang PDF trả về nhằm kiểm tra chữ ký và con dấu."
+          )
+        );
+        const triggerBtn = el("button", "btn btn-primary", "Tải ảnh xem trước trang PDF này");
+        triggerBtn.type = "button";
+        triggerBtn.addEventListener("click", function () {
+          loadVisualPageOnDemand(page);
+        });
+        placeholder.appendChild(triggerBtn);
+        stage.appendChild(placeholder);
+        return;
+      }
+
+      const singleGrid = el("div", "visual-grid visual-grid-single");
+      const previewTitle = "Xem trước Bản PDF Trả về — Trang " + (page.page_modified ?? "—");
+      singleGrid.appendChild(
+        buildVisualCard(previewTitle, modSrc, "Ảnh xem trước " + formatPagePair(page.page_original, page.page_modified))
+      );
+      stage.appendChild(singleGrid);
+      return;
+    }
 
     if (!origSrc && !modSrc && !diffSrc) {
       const placeholder = el("div", "visual-placeholder");
@@ -1744,6 +2850,7 @@
 
     const isOverlayOnly = state.visual.layout === "overlay";
     const grid = el("div", isOverlayOnly ? "visual-grid visual-grid-single" : "visual-grid");
+    const origPaneTitle = hybridMode ? "Word gốc (dựng PDF)" : "Bản PDF Gốc";
 
     if (isOverlayOnly) {
       if (diffSrc) {
@@ -1751,7 +2858,7 @@
       }
     } else {
       if (origSrc) {
-        grid.appendChild(buildVisualCard("Bản PDF Gốc", origSrc, "Ảnh trang Bản PDF Gốc " + formatPagePair(page.page_original, page.page_modified)));
+        grid.appendChild(buildVisualCard(origPaneTitle, origSrc, "Ảnh trang " + origPaneTitle + " " + formatPagePair(page.page_original, page.page_modified)));
       }
       if (modSrc) {
         grid.appendChild(buildVisualCard("Bản PDF Trả về", modSrc, "Ảnh trang Bản PDF Trả về " + formatPagePair(page.page_original, page.page_modified)));
@@ -1820,6 +2927,7 @@
     container.replaceChildren();
 
     const allAnomalies = Array.isArray(state.report.anomalies) ? state.report.anomalies : [];
+    const meta = (state.report && state.report.metadata) || {};
     if (allAnomalies.length === 0) {
       summaryEl.textContent = "0 bất thường được phát hiện.";
       const box = el("div", "empty-box empty-box-safe");
@@ -1828,7 +2936,7 @@
         el(
           "p",
           null,
-          "Cả 2 bản hợp đồng đều không có chữ trắng ngụy trang, cỡ chữ siêu nhỏ, văn bản ngoài lề, ký tự vô hình Zero-Width, Bidi hay ký tự đồng hình giả mạo."
+          "Cả 2 bản hợp đồng đều không có chữ trắng ngụy trang, cỡ chữ siêu nhỏ, văn bản ngoài lề, chữ ẩn Word, Track Changes, Comment ẩn, ký tự vô hình Zero-Width, Bidi hay ký tự đồng hình giả mạo."
         )
       );
       container.appendChild(box);
@@ -1877,8 +2985,12 @@
       row.appendChild(tdRisk);
 
       const tdLoc = document.createElement("td");
-      tdLoc.appendChild(el("div", null, SIDE_LABELS[anom.document_side] || anom.document_side));
-      tdLoc.appendChild(el("div", "change-id", "Trang " + anom.page_num + " · " + anom.id));
+      tdLoc.appendChild(el("div", null, getSideDisplayLabel(anom.document_side, meta)));
+      const locText =
+        anom.document_side === "original" && meta.comparison_mode === "docx_vs_pdf"
+          ? "XML Word (mục " + anom.page_num + ") · " + anom.id
+          : "Trang " + anom.page_num + " · " + anom.id;
+      tdLoc.appendChild(el("div", "change-id", locText));
       row.appendChild(tdLoc);
 
       const tdType = document.createElement("td");
@@ -1930,6 +3042,10 @@
     byId("btn-swap").addEventListener("click", swapFiles);
     byId("btn-reset").addEventListener("click", resetAll);
     byId("compare-form").addEventListener("submit", runCompare);
+    byId("select-docx-mode").addEventListener("change", function () {
+      updateDocxModeUI();
+      updateSubmitState();
+    });
 
     byId("btn-cancel-compare").addEventListener("click", function () {
       if (state.compareAbortController) {
@@ -2031,8 +3147,8 @@
     });
 
     byId("btn-load-visual-page").addEventListener("click", function () {
-      const pageDiffs = (state.report && state.report.page_diffs) || [];
-      const page = pageDiffs[state.visual.slotIndex];
+      const visualSlots = getVisualSlots();
+      const page = visualSlots[state.visual.slotIndex];
       if (page) {
         loadVisualPageOnDemand(page);
       }
@@ -2059,6 +3175,7 @@
 
   function init() {
     bindEvents();
+    updateDocxModeUI();
     updateSubmitState();
     setViewState("empty");
     checkServerHealth();

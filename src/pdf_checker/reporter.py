@@ -13,10 +13,14 @@ from struct import Struct
 from pdf_checker.models import (
     AnomalyType,
     ChangeType,
+    ComparisonMode,
     ComparisonReport,
     DiffChange,
     DiffToken,
     DiffTokenOp,
+    DocumentFormat,
+    DocxConverterEngine,
+    DocxMode,
     ExtractionMethod,
     HiddenTextAnomaly,
     OcrMode,
@@ -126,6 +130,25 @@ _ANOMALY_TYPE_LABELS: dict[AnomalyType, str] = {
     AnomalyType.INVISIBLE_UNICODE: "Ký tự Unicode vô hình",
     AnomalyType.BIDI_OVERRIDE: "Ký tự đảo hướng Bidi",
     AnomalyType.HOMOGLYPH_CHAR: "Ký tự đồng hình giả mạo",
+    AnomalyType.DOCX_VANISHED_TEXT: "Chữ ẩn trong Word (w:vanish / webHidden)",
+    AnomalyType.DOCX_TRACK_CHANGES: "Theo dõi chỉnh sửa Word (Track Changes)",
+    AnomalyType.DOCX_HIDDEN_COMMENT: "Ghi chú ẩn trong Word (Comment)",
+}
+
+_COMPARISON_MODE_LABELS: dict[str, str] = {
+    "pdf_vs_pdf": "PDF vs PDF",
+    "docx_via_pdf": "Word (.docx) → PDF (Tầng 1 — Hybrid trực quan)",
+    "docx_vs_pdf": "Word (.docx) vs PDF (Tầng 2 — Văn bản thuần)",
+}
+
+_DOCX_CONVERTER_ENGINE_LABELS: dict[str, str] = {
+    "ms_word": "Microsoft Word",
+    "libreoffice": "LibreOffice",
+}
+
+_DOCX_MODE_LABELS: dict[DocxMode, str] = {
+    DocxMode.AUTO: "Tự động (auto)",
+    DocxMode.TEXT_ONLY: "Chỉ văn bản (text_only)",
 }
 
 _SIDE_LABELS: dict[str, str] = {
@@ -427,6 +450,19 @@ details.page-tokens .diff-inline {
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 12px;
 }
+.visual-grid-single {
+  grid-template-columns: minmax(0, 760px);
+  justify-content: center;
+}
+.mode-note {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
 .visual-pane {
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -657,7 +693,14 @@ def is_valid_base64_png(value: str | None) -> bool:
     return validate_base64_png(value) is not None
 
 
-def _format_page_pair(page_original: int | None, page_modified: int | None) -> str:
+def _format_page_pair(
+    page_original: int | None,
+    page_modified: int | None,
+    *,
+    comparison_mode: ComparisonMode = "pdf_vs_pdf",
+) -> str:
+    if comparison_mode == "docx_vs_pdf" and page_original is None and page_modified is not None:
+        return f"Trang PDF trả về {page_modified}"
     if page_original is not None and page_modified is not None:
         if page_original == page_modified:
             return f"Trang {page_original}"
@@ -698,7 +741,12 @@ def _write_warnings(out: _BoundedHtmlBuilder, warnings: Sequence[str], *, leadin
     out.append("</ul></div>")
 
 
-def _write_page_diffs_table(out: _BoundedHtmlBuilder, page_diffs: Sequence[PageDiffSummary]) -> None:
+def _write_page_diffs_table(
+    out: _BoundedHtmlBuilder,
+    page_diffs: Sequence[PageDiffSummary],
+    *,
+    comparison_mode: ComparisonMode = "pdf_vs_pdf",
+) -> None:
     if not page_diffs:
         out.append('<div class="empty-state">Không có dữ liệu tổng hợp theo trang.</div>')
         return
@@ -720,7 +768,12 @@ def _write_page_diffs_table(out: _BoundedHtmlBuilder, page_diffs: Sequence[PageD
     for page in page_diffs:
         status_label = _PAGE_STATUS_LABELS.get(page.status, page.status)
         status_css = _PAGE_STATUS_CSS.get(page.status, "status-modified")
-        orig_p = str(page.page_original) if page.page_original is not None else "—"
+        if page.page_original is not None:
+            orig_p = str(page.page_original)
+        elif comparison_mode == "docx_vs_pdf":
+            orig_p = "Word (.docx)"
+        else:
+            orig_p = "—"
         mod_p = str(page.page_modified) if page.page_modified is not None else "—"
         m_orig = (
             _EXTRACTION_LABELS.get(page.extraction_method_original, page.extraction_method_original.value)
@@ -743,11 +796,18 @@ def _write_page_diffs_table(out: _BoundedHtmlBuilder, page_diffs: Sequence[PageD
     out.append("</tbody></table></div>")
 
 
-def _write_anomalies_section(out: _BoundedHtmlBuilder, anomalies: Sequence[HiddenTextAnomaly]) -> None:
+def _write_anomalies_section(
+    out: _BoundedHtmlBuilder,
+    anomalies: Sequence[HiddenTextAnomaly],
+    *,
+    comparison_mode: ComparisonMode = "pdf_vs_pdf",
+    original_format: DocumentFormat = "pdf",
+) -> None:
     if not anomalies:
         out.append('<div class="empty-state">Không phát hiện văn bản ẩn, chữ siêu nhỏ hoặc ký tự đánh lừa.</div>')
         return
 
+    is_docx_original = original_format == "docx" or comparison_mode in ("docx_via_pdf", "docx_vs_pdf")
     out.append(
         '<div class="table-wrap"><table>'
         "<thead><tr>"
@@ -763,13 +823,18 @@ def _write_anomalies_section(out: _BoundedHtmlBuilder, anomalies: Sequence[Hidde
         "</tr></thead><tbody>"
     )
     for anom in anomalies:
-        side_label = _SIDE_LABELS.get(anom.document_side, anom.document_side)
+        if anom.document_side == "original" and is_docx_original:
+            side_label = "Word Gốc (.docx)"
+            location_label = f"XML Word (mục {anom.page_num})"
+        else:
+            side_label = _SIDE_LABELS.get(anom.document_side, anom.document_side)
+            location_label = f"Trang {anom.page_num}"
         anom_label = _ANOMALY_TYPE_LABELS.get(anom.anomaly_type, anom.anomaly_type.value)
         risk_css = _RISK_CSS_CLASS.get(anom.risk_level, "risk-low")
         risk_label = _RISK_LABELS.get(anom.risk_level, anom.risk_level.value)
         out.append('<tr><td class="mono"><bdi>')
         out.append_escaped(anom.id)
-        out.append(f"</bdi></td><td>{_esc(side_label)}</td><td>Trang {anom.page_num}</td>")
+        out.append(f"</bdi></td><td>{_esc(side_label)}</td><td>{_esc(location_label)}</td>")
         out.append(f'<td><strong>{_esc(anom_label)}</strong><br><span class="mono">{_esc(anom.anomaly_type.value)}</span></td>')
         out.append(f'<td><span class="badge {risk_css}">{_esc(risk_label)}</span></td><td><bdi>')
         out.append_escaped(anom.description)
@@ -792,11 +857,20 @@ def _write_anomalies_section(out: _BoundedHtmlBuilder, anomalies: Sequence[Hidde
     out.append("</tbody></table></div>")
 
 
-def _write_change_card(out: _BoundedHtmlBuilder, change: DiffChange) -> None:
+def _write_change_card(
+    out: _BoundedHtmlBuilder,
+    change: DiffChange,
+    *,
+    comparison_mode: ComparisonMode = "pdf_vs_pdf",
+) -> None:
     risk_css = _RISK_CSS_CLASS.get(change.risk_level, "risk-low")
     risk_label = _RISK_LABELS.get(change.risk_level, change.risk_level.value)
     change_type_label = _CHANGE_TYPE_LABELS.get(change.change_type, change.change_type.value)
-    page_label = _format_page_pair(change.page_original, change.page_modified)
+    page_label = _format_page_pair(
+        change.page_original, change.page_modified, comparison_mode=comparison_mode
+    )
+    orig_box_title = "Bản gốc (Word .docx)" if comparison_mode in ("docx_via_pdf", "docx_vs_pdf") else "Bản gốc"
+    mod_box_title = "Bản đối chiếu (PDF)" if comparison_mode in ("docx_via_pdf", "docx_vs_pdf") else "Bản đối chiếu"
 
     out.append(
         f'<article class="change-card {risk_css}">'
@@ -830,12 +904,16 @@ def _write_change_card(out: _BoundedHtmlBuilder, change: DiffChange) -> None:
         out.append('<span class="ctx"><bdi>')
         out.append_escaped(change.context_after)
         out.append("</bdi></span>")
-    out.append('</div><div class="side-grid"><div class="side-box"><div class="side-box-title">Bản gốc</div><div class="mono"><bdi>')
+    out.append(
+        f'</div><div class="side-grid"><div class="side-box"><div class="side-box-title">{_esc(orig_box_title)}</div><div class="mono"><bdi>'
+    )
     if change.original_text:
         out.append_escaped(change.original_text)
     else:
         out.append("<em>(Trống)</em>")
-    out.append('</bdi></div></div><div class="side-box"><div class="side-box-title">Bản đối chiếu</div><div class="mono"><bdi>')
+    out.append(
+        f'</bdi></div></div><div class="side-box"><div class="side-box-title">{_esc(mod_box_title)}</div><div class="mono"><bdi>'
+    )
     if change.modified_text:
         out.append_escaped(change.modified_text)
     else:
@@ -858,22 +936,34 @@ def _write_change_card(out: _BoundedHtmlBuilder, change: DiffChange) -> None:
     out.append("</article>")
 
 
-def _write_changes_section(out: _BoundedHtmlBuilder, changes: Sequence[DiffChange]) -> None:
+def _write_changes_section(
+    out: _BoundedHtmlBuilder,
+    changes: Sequence[DiffChange],
+    *,
+    comparison_mode: ComparisonMode = "pdf_vs_pdf",
+) -> None:
     if not changes:
         out.append('<div class="empty-state">Không phát hiện sai khác văn bản nào giữa hai tài liệu.</div>')
         return
     for change in changes:
-        _write_change_card(out, change)
+        _write_change_card(out, change, comparison_mode=comparison_mode)
 
 
-def _write_inline_page_tokens_section(out: _BoundedHtmlBuilder, page_diffs: Sequence[PageDiffSummary]) -> None:
+def _write_inline_page_tokens_section(
+    out: _BoundedHtmlBuilder,
+    page_diffs: Sequence[PageDiffSummary],
+    *,
+    comparison_mode: ComparisonMode = "pdf_vs_pdf",
+) -> None:
     pages_with_tokens = [p for p in page_diffs if p.inline_tokens]
     if not pages_with_tokens:
         return
 
     out.append('\n<section class="section"><h2>Đối chiếu ký tự toàn trang</h2>')
     for page in pages_with_tokens:
-        page_label = _format_page_pair(page.page_original, page.page_modified)
+        page_label = _format_page_pair(
+            page.page_original, page.page_modified, comparison_mode=comparison_mode
+        )
         status_label = _PAGE_STATUS_LABELS.get(page.status, page.status)
         out.append(
             '<details class="page-tokens">'
@@ -915,15 +1005,84 @@ def _write_visual_image_pane(
     out.append("</div>")
 
 
-def _write_visual_section(out: _BoundedHtmlBuilder, visual_pages: Sequence[VisualPageResult]) -> None:
+def _write_visual_section(
+    out: _BoundedHtmlBuilder,
+    visual_pages: Sequence[VisualPageResult],
+    *,
+    comparison_mode: ComparisonMode = "pdf_vs_pdf",
+    docx_converter_engine: DocxConverterEngine | str | None = None,
+) -> None:
+    if comparison_mode == "docx_vs_pdf":
+        out.append(
+            '<div class="mode-note">'
+            "Chế độ Tầng 2 (Word .docx vs PDF — văn bản thuần): không dựng ảnh gốc từ Word "
+            "và không tạo ảnh phủ overlay pixel; hiển thị ảnh xem trước sạch của từng trang PDF trả về "
+            "để kiểm tra chữ ký, con dấu và bố cục."
+            "</div>"
+        )
+        if not visual_pages:
+            out.append('<div class="empty-state">Báo cáo này không kèm dữ liệu ảnh xem trước trang PDF trả về.</div>')
+            return
+
+        warning_slot = out.reserve_slot()
+        budget = ReportImageBudget()
+        for vp in visual_pages:
+            page_label = _format_page_pair(
+                vp.page_original, vp.page_modified, comparison_mode="docx_vs_pdf"
+            )
+            out.append(
+                '<article class="visual-card"><div class="change-header">'
+                f'<div><strong>{_esc(page_label)}</strong> '
+                '<span class="badge status-added">Ảnh xem trước (Preview Only)</span></div>'
+                f'<div class="mono">Kích thước: {vp.width} × {vp.height} px</div></div>'
+                '<div class="visual-grid visual-grid-single">'
+            )
+            _write_visual_image_pane(
+                out,
+                "Ảnh xem trước PDF trả về (Modified)",
+                vp.modified_png_b64,
+                f"Preview - {page_label}",
+                budget,
+            )
+            out.append("</div></article>")
+
+        if budget.exhausted:
+            out.fill_slot(
+                warning_slot,
+                '<div class="warning-box">'
+                "<strong>Cảnh báo trong quá trình xử lý:</strong>"
+                f"<ul><li><bdi>{_esc(IMAGE_BUDGET_WARNING)}</bdi></li></ul>"
+                "</div>",
+            )
+        return
+
+    if comparison_mode == "docx_via_pdf":
+        out.append('<div class="mode-note">Đối chiếu trực quan Tầng 1 (Hybrid): bản gốc Word (.docx) được chuyển sang PDF')
+        if docx_converter_engine is not None:
+            engine_label = _DOCX_CONVERTER_ENGINE_LABELS.get(
+                str(docx_converter_engine), str(docx_converter_engine)
+            )
+            out.append(" bằng <strong><bdi>")
+            out.append_escaped(engine_label)
+            out.append("</bdi></strong>")
+        out.append(" để so sánh pixel 1:1 với PDF trả về.</div>")
+
     if not visual_pages:
         out.append('<div class="empty-state">Báo cáo này không kèm dữ liệu ảnh so sánh trực quan.</div>')
         return
 
     warning_slot = out.reserve_slot()
     budget = ReportImageBudget()
+    orig_pane_title = (
+        "Word dựng PDF (Original)" if comparison_mode == "docx_via_pdf" else "Trang gốc (Original)"
+    )
+    mod_pane_title = (
+        "PDF trả về (Modified)" if comparison_mode == "docx_via_pdf" else "Trang đối chiếu (Modified)"
+    )
     for vp in visual_pages:
-        page_label = _format_page_pair(vp.page_original, vp.page_modified)
+        page_label = _format_page_pair(
+            vp.page_original, vp.page_modified, comparison_mode=comparison_mode
+        )
         diff_badge = (
             '<span class="badge risk-high">Phát hiện khác biệt hình ảnh</span>'
             if vp.has_visual_diff
@@ -947,8 +1106,8 @@ def _write_visual_section(out: _BoundedHtmlBuilder, visual_pages: Sequence[Visua
             '</div><div class="visual-grid">'
         )
         _write_visual_image_pane(out, "Ảnh phủ khác biệt (Diff Overlay)", vp.diff_png_b64, f"Diff overlay - {page_label}", budget)
-        _write_visual_image_pane(out, "Trang gốc (Original)", vp.original_png_b64, f"Original - {page_label}", budget)
-        _write_visual_image_pane(out, "Trang đối chiếu (Modified)", vp.modified_png_b64, f"Modified - {page_label}", budget)
+        _write_visual_image_pane(out, orig_pane_title, vp.original_png_b64, f"Original - {page_label}", budget)
+        _write_visual_image_pane(out, mod_pane_title, vp.modified_png_b64, f"Modified - {page_label}", budget)
         out.append("</div></article>")
 
     if budget.exhausted:
@@ -983,6 +1142,19 @@ def render_html_report(report: ComparisonReport, *, max_bytes: int | None = None
     verdict_css = _VERDICT_CSS_CLASS.get(report.verdict, "verdict-review")
     ocr_mode_label = _OCR_MODE_LABELS.get(meta.ocr_mode, meta.ocr_mode.value)
     page_diff_str = f"{meta.page_count_diff:+d}" if meta.page_count_diff != 0 else "0"
+    comparison_mode = meta.comparison_mode
+    mode_label = _COMPARISON_MODE_LABELS.get(str(comparison_mode), str(comparison_mode))
+    docx_mode_label = _DOCX_MODE_LABELS.get(meta.docx_mode, str(meta.docx_mode))
+    show_docx_meta = (
+        comparison_mode != "pdf_vs_pdf"
+        or meta.original_format == "docx"
+        or meta.docx_converter_engine is not None
+    )
+    report_title_prefix = (
+        "Báo cáo đối chiếu Word (.docx) &amp; PDF: "
+        if show_docx_meta
+        else "Báo cáo đối chiếu PDF: "
+    )
 
     strict_status = "Khớp tuyệt đối 100%" if sim.strict_exact_match else "Phát hiện sai khác ký tự"
     norm_status = "Khớp nội dung chuẩn hoá" if sim.normalized_exact_match else "Có khác biệt nội dung"
@@ -995,7 +1167,7 @@ def render_html_report(report: ComparisonReport, *, max_bytes: int | None = None
         '<meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
         '<meta http-equiv="Content-Security-Policy" '
         "content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:;\">\n"
-        "<title>Báo cáo đối chiếu PDF: "
+        f"<title>{report_title_prefix}"
     )
     out.append_escaped(meta.original_filename)
     out.append(" vs ")
@@ -1027,6 +1199,39 @@ def render_html_report(report: ComparisonReport, *, max_bytes: int | None = None
     out.append_escaped(meta.modified_filename)
     out.append(
         '</bdi></span></div>\n'
+        '<div class="meta-item"><span class="meta-label">Chế độ đối chiếu</span>'
+        '<span class="meta-value"><bdi>'
+    )
+    out.append_escaped(mode_label)
+    out.append('</bdi> <span class="code-pill mono">')
+    out.append_escaped(comparison_mode)
+    out.append("</span></span></div>\n")
+    if show_docx_meta:
+        out.append(
+            '<div class="meta-item"><span class="meta-label">Bộ chuyển đổi Word → PDF</span>'
+            '<span class="meta-value"><bdi>'
+        )
+        if meta.docx_converter_engine is not None:
+            engine_label = _DOCX_CONVERTER_ENGINE_LABELS.get(
+                str(meta.docx_converter_engine), str(meta.docx_converter_engine)
+            )
+            out.append_escaped(engine_label)
+            out.append('</bdi> <span class="code-pill mono">')
+            out.append_escaped(meta.docx_converter_engine)
+            out.append("</span> • <bdi>")
+            out.append_escaped(docx_mode_label)
+            out.append("</bdi></span></div>\n")
+        else:
+            no_engine_text = (
+                "Không sử dụng (văn bản thuần)"
+                if comparison_mode == "docx_vs_pdf"
+                else "Không xác định"
+            )
+            out.append_escaped(no_engine_text)
+            out.append(" • ")
+            out.append_escaped(docx_mode_label)
+            out.append("</bdi></span></div>\n")
+    out.append(
         '<div class="meta-item"><span class="meta-label">Thời điểm kiểm tra</span>'
         '<span class="meta-value mono"><bdi>'
     )
@@ -1034,8 +1239,22 @@ def render_html_report(report: ComparisonReport, *, max_bytes: int | None = None
     out.append(
         '</bdi></span></div>\n'
         '<div class="meta-item"><span class="meta-label">Số trang (Gốc / Đối chiếu)</span>'
-        f'<span class="meta-value">{meta.original_page_count} / {meta.modified_page_count} '
-        f"(chênh lệch: {_esc(page_diff_str)})</span></div>\n"
+    )
+    if comparison_mode == "docx_vs_pdf":
+        out.append(
+            f'<span class="meta-value">Word (.docx) / {meta.modified_page_count} trang PDF</span></div>\n'
+        )
+    elif comparison_mode == "docx_via_pdf":
+        out.append(
+            f'<span class="meta-value">{meta.original_page_count} (từ Word) / {meta.modified_page_count} '
+            f"(chênh lệch: {_esc(page_diff_str)})</span></div>\n"
+        )
+    else:
+        out.append(
+            f'<span class="meta-value">{meta.original_page_count} / {meta.modified_page_count} '
+            f"(chênh lệch: {_esc(page_diff_str)})</span></div>\n"
+        )
+    out.append(
         '<div class="meta-item"><span class="meta-label">Chế độ OCR &amp; Ngôn ngữ</span>'
         f'<span class="meta-value">{_esc(ocr_mode_label)} • <bdi>'
     )
@@ -1091,26 +1310,41 @@ def render_html_report(report: ComparisonReport, *, max_bytes: int | None = None
         '<section class="section">\n'
         "<h2>Tổng hợp đối chiếu theo trang</h2>\n"
     )
-    _write_page_diffs_table(out, report.page_diffs)
+    _write_page_diffs_table(out, report.page_diffs, comparison_mode=comparison_mode)
     out.append(
         "\n</section>\n"
         '<section class="section">\n'
         f"<h2>Văn bản ẩn &amp; Ký tự đánh lừa ({len(report.anomalies)})</h2>\n"
     )
-    _write_anomalies_section(out, report.anomalies)
+    _write_anomalies_section(
+        out,
+        report.anomalies,
+        comparison_mode=comparison_mode,
+        original_format=meta.original_format,
+    )
     out.append(
         "\n</section>\n"
         '<section class="section">\n'
         f"<h2>Chi tiết thay đổi &amp; Phân tích rủi ro ({len(report.changes)})</h2>\n"
     )
-    _write_changes_section(out, report.changes)
+    _write_changes_section(out, report.changes, comparison_mode=comparison_mode)
     out.append("\n</section>")
-    _write_inline_page_tokens_section(out, report.page_diffs)
+    _write_inline_page_tokens_section(out, report.page_diffs, comparison_mode=comparison_mode)
+    visual_section_heading = (
+        f"Xem trước trang PDF trả về ({len(report.visual_pages)})"
+        if comparison_mode == "docx_vs_pdf"
+        else f"So sánh trực quan từng trang ({len(report.visual_pages)})"
+    )
     out.append(
         '\n<section class="section">\n'
-        f"<h2>So sánh trực quan từng trang ({len(report.visual_pages)})</h2>\n"
+        f"<h2>{visual_section_heading}</h2>\n"
     )
-    _write_visual_section(out, report.visual_pages)
+    _write_visual_section(
+        out,
+        report.visual_pages,
+        comparison_mode=comparison_mode,
+        docx_converter_engine=meta.docx_converter_engine,
+    )
     out.append(
         "\n</section>\n"
         '<footer class="footer">'

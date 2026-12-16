@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -11,12 +12,23 @@ import pymupdf
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
+_WINDOWS_UNICODE_FONT_NAMES: tuple[str, ...] = (
+    "arial.ttf",
+    "segoeui.ttf",
+    "tahoma.ttf",
+    "times.ttf",
+)
+_WINDOWS_FONTS_DIR = (
+    Path(os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows") / "Fonts"
+)
+
 _UNICODE_FONT_CANDIDATES: tuple[str, ...] = (
     "/System/Library/Fonts/Helvetica.ttc",
     "/System/Library/Fonts/Geneva.ttf",
     "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    *(str(_WINDOWS_FONTS_DIR / font_name) for font_name in _WINDOWS_UNICODE_FONT_NAMES),
 )
 
 SAMPLE_CONTRACT_ORIGINAL_PAGES: tuple[str, ...] = (
@@ -60,7 +72,15 @@ SAMPLE_SCANNED_CONTRACT_PAGES: tuple[str, ...] = (
 
 def resolve_unicode_font_path() -> str | None:
     """Return the first available system TrueType/TTC font supporting Vietnamese and Unicode."""
-    for candidate in _UNICODE_FONT_CANDIDATES:
+    candidates: list[str] = list(_UNICODE_FONT_CANDIDATES)
+    windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot")
+    if windir:
+        runtime_fonts_dir = Path(windir) / "Fonts"
+        for font_name in _WINDOWS_UNICODE_FONT_NAMES:
+            font_path = str(runtime_fonts_dir / font_name)
+            if font_path not in candidates:
+                candidates.append(font_path)
+    for candidate in candidates:
         if Path(candidate).is_file():
             return candidate
     return None

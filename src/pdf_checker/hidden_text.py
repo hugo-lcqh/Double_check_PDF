@@ -678,6 +678,67 @@ def _scan_homoglyphs(
     return findings
 
 
+def sanitize_snippet(text: str, max_len: int = MAX_SNIPPET_LENGTH) -> str:
+    """Make invisible/Bidi chars explicit as [U+XXXX] and bound snippet length safely."""
+    return _sanitize_snippet(text, max_len=max_len)
+
+
+def scan_text_unicode_anomalies(
+    text: str,
+    *,
+    document_side: DocumentSide,
+    page_num: int = 1,
+    spans: list[TextSpan] | None = None,
+    budget: WorkBudget | None = None,
+) -> list[dict[str, object]]:
+    """Run Bidi override, invisible Unicode, and homoglyph scans on extracted text."""
+    if document_side not in ("original", "modified"):
+        raise ValueError(f"Invalid document_side: {document_side!r}")
+    if page_num < 1:
+        raise ValueError(f"Invalid page_num: {page_num!r}")
+    if not text:
+        return []
+
+    effective_spans = spans if spans is not None else []
+    effective_budget = budget if budget is not None else WorkBudget(HIDDEN_PAGE_WORK_LIMIT)
+
+    findings: list[dict[str, object]] = []
+    findings.extend(
+        _scan_special_unicode(
+            text,
+            BIDI_OVERRIDE_CHARS,
+            anomaly_type=AnomalyType.BIDI_OVERRIDE,
+            risk_level=RiskLevel.CRITICAL,
+            spans=effective_spans,
+            page_num=page_num,
+            document_side=document_side,
+            budget=effective_budget,
+        )
+    )
+    findings.extend(
+        _scan_special_unicode(
+            text,
+            INVISIBLE_UNICODE_CHARS,
+            anomaly_type=AnomalyType.INVISIBLE_UNICODE,
+            risk_level=RiskLevel.HIGH,
+            spans=effective_spans,
+            page_num=page_num,
+            document_side=document_side,
+            budget=effective_budget,
+        )
+    )
+    findings.extend(
+        _scan_homoglyphs(
+            text,
+            spans=effective_spans,
+            page_num=page_num,
+            document_side=document_side,
+            budget=effective_budget,
+        )
+    )
+    return findings
+
+
 def detect_anomalies(
     data: bytes,
     extracted: ExtractedDocument,
@@ -900,35 +961,11 @@ def detect_anomalies(
                 scan_text = "\n".join(s.text for s in spans)
 
             raw_findings.extend(
-                _scan_special_unicode(
+                scan_text_unicode_anomalies(
                     scan_text,
-                    BIDI_OVERRIDE_CHARS,
-                    anomaly_type=AnomalyType.BIDI_OVERRIDE,
-                    risk_level=RiskLevel.CRITICAL,
-                    spans=spans,
-                    page_num=page_num,
                     document_side=document_side,
-                    budget=page_budget,
-                )
-            )
-            raw_findings.extend(
-                _scan_special_unicode(
-                    scan_text,
-                    INVISIBLE_UNICODE_CHARS,
-                    anomaly_type=AnomalyType.INVISIBLE_UNICODE,
-                    risk_level=RiskLevel.HIGH,
-                    spans=spans,
                     page_num=page_num,
-                    document_side=document_side,
-                    budget=page_budget,
-                )
-            )
-            raw_findings.extend(
-                _scan_homoglyphs(
-                    scan_text,
                     spans=spans,
-                    page_num=page_num,
-                    document_side=document_side,
                     budget=page_budget,
                 )
             )
@@ -960,4 +997,6 @@ __all__ = [
     "is_bbox_off_page",
     "is_near_white_color",
     "lookup_homoglyph",
+    "sanitize_snippet",
+    "scan_text_unicode_anomalies",
 ]

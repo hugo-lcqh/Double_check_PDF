@@ -19,6 +19,7 @@ from pdf_checker.visual_diff import (
     compute_diff_boxes,
     compute_image_visual_diff,
     render_page_to_image,
+    render_single_pdf_page_preview,
     render_visual_page_diff,
 )
 
@@ -515,5 +516,93 @@ class TestTrustBoundaryValidation:
         try:
             with pytest.raises(ValueError, match="dpi must be an integer"):
                 render_page_to_image(doc, 1, dpi=True)  # type: ignore[arg-type]
+        finally:
+            doc.close()
+
+
+class TestSinglePdfPagePreview:
+    """Tests for clean single-page PDF previews used in Tier-2 (docx_vs_pdf) mode."""
+
+    def test_preview_renders_clean_modified_png_without_overlays(
+        self,
+        sample_contract_original_bytes: bytes,
+    ) -> None:
+        doc = open_pdf_safely(sample_contract_original_bytes)
+        try:
+            result = render_single_pdf_page_preview(doc, 2, dpi=96, include_images=True)
+        finally:
+            doc.close()
+
+        assert result.page_original is None
+        assert result.page_modified == 2
+        assert result.diff_pixel_ratio == 0.0
+        assert result.has_visual_diff is False
+        assert result.size_mismatch is False
+        assert result.pixel_exact_match is None
+        assert result.diff_boxes == []
+        assert result.original_png_b64 is None
+        assert result.diff_png_b64 is None
+        assert result.width > 0
+        assert result.height > 0
+
+        img = _decode_b64_png(result.modified_png_b64)
+        try:
+            assert img.size == (result.width, result.height)
+            # Pure black-on-white digital contract must contain zero fake diff overlay highlights.
+            assert _count_exact_rgb(img, COLOR_ADDED) == 0
+            assert _count_exact_rgb(img, COLOR_REMOVED) == 0
+            assert _count_exact_rgb(img, COLOR_MODIFIED) == 0
+        finally:
+            img.close()
+
+    def test_preview_include_images_false_omits_png_but_keeps_dimensions(
+        self,
+        sample_contract_original_bytes: bytes,
+    ) -> None:
+        doc = open_pdf_safely(sample_contract_original_bytes)
+        try:
+            result = render_single_pdf_page_preview(doc, 1, dpi=96, include_images=False)
+        finally:
+            doc.close()
+
+        assert result.page_original is None
+        assert result.page_modified == 1
+        assert result.width > 0
+        assert result.height > 0
+        assert result.modified_png_b64 is None
+        assert result.original_png_b64 is None
+        assert result.diff_png_b64 is None
+        assert result.has_visual_diff is False
+
+    def test_preview_clamps_oversized_page_and_validates_inputs(
+        self,
+        sample_contract_original_bytes: bytes,
+        make_oversized_page_pdf,
+    ) -> None:
+        bomb_pdf = make_oversized_page_pdf(page_width=12_000.0, page_height=12_000.0)
+        bomb_doc = open_pdf_safely(bomb_pdf)
+        try:
+            clamped = render_single_pdf_page_preview(
+                bomb_doc, 1, dpi=500, include_images=False, max_axis_px=800
+            )
+            assert clamped.width <= 800
+            assert clamped.height <= 800
+        finally:
+            bomb_doc.close()
+
+        with pytest.raises(PdfSecurityError) as exc_none_doc:
+            render_single_pdf_page_preview(None, 1)
+        assert exc_none_doc.value.error_code == "INVALID_PAGE_NUMBER"
+        assert exc_none_doc.value.status_code == 400
+
+        doc = open_pdf_safely(sample_contract_original_bytes)
+        try:
+            for bad_page in (0, -1, 3, True):
+                with pytest.raises(PdfSecurityError) as exc_bad:
+                    render_single_pdf_page_preview(doc, bad_page)  # type: ignore[arg-type]
+                assert exc_bad.value.error_code == "INVALID_PAGE_NUMBER"
+
+            with pytest.raises(ValueError, match="dpi must be an integer"):
+                render_single_pdf_page_preview(doc, 1, dpi=True)  # type: ignore[arg-type]
         finally:
             doc.close()

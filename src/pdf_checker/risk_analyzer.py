@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from pdf_checker.models import (
     ChangeType,
     ComparisonChecks,
+    ComparisonMode,
     DiffChange,
     HiddenTextAnomaly,
     RiskLevel,
@@ -171,6 +172,9 @@ _FINANCIAL_UNIT_WORD_RE = _compile_phrase_alternation(_FINANCIAL_UNIT_WORDS)
 
 _FINANCIAL_CONTEXT_WORDS: tuple[str, ...] = (
     *_FINANCIAL_UNIT_WORDS,
+    "thành tiền",
+    "số tiền",
+    "tổng cộng",
     "tiền",
     "giá",
     "đơn giá",
@@ -358,6 +362,65 @@ _DURATION_TERMS: tuple[str, ...] = (
 )
 _DURATION_RE = _compile_phrase_alternation(_DURATION_TERMS)
 
+_FINANCIAL_UNIT_ALT = "|".join(
+    _phrase_to_regex(p) for p in sorted(_FINANCIAL_UNIT_WORDS, key=len, reverse=True)
+)
+_IMMEDIATE_FINANCIAL_UNIT_AFTER_RE = re.compile(
+    rf"^\s*(?:\(\s*)?(?:[%$€£¥₫]|{_FINANCIAL_UNIT_ALT})",
+    re.UNICODE,
+)
+_IMMEDIATE_FINANCIAL_UNIT_BEFORE_RE = re.compile(
+    rf"(?:(?:[%$€£¥₫]|{_FINANCIAL_UNIT_ALT})|\(\s*(?:[%$€£¥₫]|{_FINANCIAL_UNIT_ALT})\s*\))\s*:?\s*$",
+    re.UNICODE,
+)
+_IMMEDIATE_DURATION_AFTER_RE = re.compile(
+    r"^\s*(?:\([^)]{1,24}\)\s*)?(?:"
+    + "|".join(_phrase_to_regex(p) for p in sorted(_DURATION_TERMS, key=len, reverse=True))
+    + r")",
+    re.UNICODE,
+)
+_IMMEDIATE_CALENDAR_BEFORE_RE = re.compile(
+    r"(?<!\w)(?:ngày|tháng|năm|tuần|quý|day|month|year)\s+$",
+    re.UNICODE,
+)
+_COMPLETED_FINANCIAL_AMOUNT_RE = re.compile(
+    rf"(?:\d+(?:[.,]\d+)*\s*(?:[%$€£¥₫]|{_FINANCIAL_UNIT_ALT})|(?:[$€£¥₫]|{_FINANCIAL_UNIT_ALT})\s*\d+(?:[.,]\d+)*)",
+    re.UNICODE,
+)
+_CLAUSE_BOUNDARY_RE = re.compile(r"(?<!\d)[.!?](?!\d)\s+|[;!?]")
+_PARENTHETICAL_RE = re.compile(r"\([^)]*\)")
+_THOUSANDS_GROUPED_NUMBER_RE = re.compile(
+    r"^(?:[1-9]\d{0,2}(?:\.\d{3})+(?:,\d{1,2})?|[1-9]\d{0,2}(?:,\d{3})+(?:\.\d{1,2})?)$"
+)
+_NON_FINANCIAL_ID_PREFIX_RE = re.compile(
+    r"(?:"
+    + "|".join(
+        _phrase_to_regex(p)
+        for p in sorted(
+            (
+                *_BANK_IDENTITY_TERMS,
+                "điện thoại",
+                "số điện thoại",
+                "sđt",
+                "đt",
+                "tel",
+                "phone",
+                "hotline",
+                "fax",
+                "mã số",
+                "số hiệu",
+                "hợp đồng số",
+                "contract no",
+                "ip",
+            ),
+            key=len,
+            reverse=True,
+        )
+    )
+    + r")[\s:.-]*$",
+    re.UNICODE,
+)
+
 # Bilingual sensitive legal clause categories
 _LEGAL_CATEGORY_TERMS: dict[str, tuple[str, ...]] = {
     "Phạt / Trách nhiệm": (
@@ -499,6 +562,21 @@ def _extract_financial_units(text: str) -> Counter[str]:
     return units
 
 
+def _join_window_padded(ctx_before: str, middle: str, ctx_after: str, other: str) -> str:
+    """Join context and middle text without gluing adjacent words across an empty side."""
+    if (
+        not middle
+        and other
+        and (other[0].isspace() or other[-1].isspace())
+        and bool(ctx_before)
+        and ctx_before[-1].isalnum()
+        and bool(ctx_after)
+        and ctx_after[0].isalnum()
+    ):
+        return f"{ctx_before} {ctx_after}"
+    return f"{ctx_before}{middle}{ctx_after}"
+
+
 def _is_formatting_only(
     orig: str,
     mod: str,
@@ -506,8 +584,21 @@ def _is_formatting_only(
     after_window: str,
     before_numbers: list[str],
     after_numbers: list[str],
+    *,
+    raw_orig: str | None = None,
+    raw_mod: str | None = None,
 ) -> bool:
     """Return True if edit only alters whitespace, line-wrap, or non-semantic punctuation."""
+    if orig.strip() == "" and mod.strip() == "":
+        return True
+    cmp_orig = orig if raw_orig is None else raw_orig
+    cmp_mod = mod if raw_mod is None else raw_mod
+    if cmp_orig.split() == cmp_mod.split():
+        if (
+            before_numbers == after_numbers
+            and _extract_word_tokens(before_window) == _extract_word_tokens(after_window)
+        ):
+            return True
     if any(ch.isalnum() for ch in orig) or any(ch.isalnum() for ch in mod):
         return False
     if _CURRENCY_OR_PERCENT_SYMBOL_RE.search(orig) or _CURRENCY_OR_PERCENT_SYMBOL_RE.search(mod):
@@ -519,8 +610,21 @@ def _is_formatting_only(
     return True
 
 
-def _detect_negation_flip(before_window: str, after_window: str) -> list[str]:
-    """Return sorted negation/exception terms added, removed, or replaced."""
+def _detect_negation_flip(
+    before_window: str,
+    after_window: str,
+    orig: str = "",
+    mod: str = "",
+) -> list[str]:
+    """Return sorted negation/exception terms added, removed, or replaced.
+
+    Newly added long blocks (e.g. an appended annex >= 120 chars with no
+    corresponding original text) are not labeled as negation flips; they remain
+    classified by financial, legal, and substantial-clause rules.
+    """
+    if not orig.strip() and len(mod.strip()) >= 120:
+        return []
+
     before_masked = _mask_matches(before_window, _NEGATION_EXCLUSION_RE)
     after_masked = _mask_matches(after_window, _NEGATION_EXCLUSION_RE)
 
@@ -603,11 +707,138 @@ def _detect_party_role_swap(
     return [], []
 
 
+def _is_calendar_number_after_label(window: str, num_start: int, num_end: int) -> bool:
+    """Return True when a number immediately follows a calendar unit and matches its range."""
+    prefix = window[max(0, num_start - 20) : num_start]
+    match = _IMMEDIATE_CALENDAR_BEFORE_RE.search(prefix)
+    if not match:
+        return False
+    num_text = window[num_start:num_end]
+    if not num_text.isdigit():
+        return False
+    label = match.group(0).strip()
+    val = int(num_text)
+    if label in {"ngày", "day"}:
+        return 1 <= val <= 31
+    if label in {"tháng", "month"}:
+        return 1 <= val <= 12
+    if label == "quý":
+        return 1 <= val <= 4
+    if label == "tuần":
+        return 1 <= val <= 53
+    if label in {"năm", "year"}:
+        return 1900 <= val <= 2199
+    return False
+
+
+def _is_number_span_financial(
+    window: str,
+    masked_window: str,
+    num_start: int,
+    num_end: int,
+    date_spans: Sequence[tuple[int, int]],
+) -> bool:
+    """Return True if the specific numeric token at [num_start, num_end] is financial/percent."""
+    # 1. Direct trailing currency symbol, percent sign, or scale/currency unit
+    #    (takes priority over trailing rate units such as "10.5%/năm" or "500.000 đồng/ngày").
+    if _IMMEDIATE_FINANCIAL_UNIT_AFTER_RE.search(masked_window[num_end : num_end + 24]):
+        return True
+
+    # 2. Exclude numbers that belong to an explicit date or duration expression.
+    if any(ds < num_end and num_start < de for ds, de in date_spans):
+        return False
+    if _IMMEDIATE_DURATION_AFTER_RE.search(window[num_end : num_end + 36]):
+        return False
+    if _is_calendar_number_after_label(window, num_start, num_end):
+        return False
+
+    # 3. Direct leading currency symbol/unit (e.g. "$10,000", "EUR 2,500", "(VNĐ): 90.000.000").
+    if _IMMEDIATE_FINANCIAL_UNIT_BEFORE_RE.search(masked_window[max(0, num_start - 20) : num_start]):
+        return True
+
+    # 4. Thousands-grouped monetary numbers (e.g. "172.113.984", "147.560.000", "12,749,184",
+    #    "1.500.000") inside tables/cells even when the currency label is in another cell/row,
+    #    excluding bank/tax/phone/ID prefixes.
+    num_text = window[num_start:num_end]
+    if _THOUSANDS_GROUPED_NUMBER_RE.match(num_text) and not _NON_FINANCIAL_ID_PREFIX_RE.search(
+        window[max(0, num_start - 30) : num_start]
+    ):
+        return True
+
+    # 5. Surrounding clause/table proximity to financial keywords (do NOT split on table
+    #    newlines; only split on real sentence boundaries or completed non-parenthetical
+    #    monetary/percentage amounts).
+    before_local = masked_window[:num_start]
+    boundary_matches = list(_CLAUSE_BOUNDARY_RE.finditer(before_local))
+    if boundary_matches:
+        before_local = before_local[boundary_matches[-1].end() :]
+    before_parens_masked = _mask_matches(before_local, _PARENTHETICAL_RE)
+    completed_matches = list(_COMPLETED_FINANCIAL_AMOUNT_RE.finditer(before_parens_masked))
+    if completed_matches:
+        before_local = before_parens_masked[completed_matches[-1].end() :]
+    else:
+        before_local = before_parens_masked
+
+    after_local = masked_window[num_end:]
+    after_boundary = _CLAUSE_BOUNDARY_RE.search(after_local)
+    if after_boundary:
+        after_local = after_local[: after_boundary.start()]
+    after_parens_masked = _mask_matches(after_local, _PARENTHETICAL_RE)
+    after_completed = _COMPLETED_FINANCIAL_AMOUNT_RE.search(after_parens_masked)
+    if after_completed:
+        after_local = after_parens_masked[: after_completed.start()]
+    else:
+        after_local = after_parens_masked
+
+    return bool(
+        _FINANCIAL_CONTEXT_RE.search(before_local)
+        or _FINANCIAL_CONTEXT_RE.search(after_local)
+    )
+
+
+def _extract_edited_number_spans(
+    window: str,
+    edit_start: int,
+    edit_end: int,
+    changed_num_values: set[str],
+    *,
+    has_explicit_span: bool,
+) -> list[tuple[int, int]]:
+    """Find numeric token spans touched by the edit (filtered to changed values when possible)."""
+    matches = list(_NUMBER_TOKEN_RE.finditer(window))
+    if not matches:
+        return []
+
+    if has_explicit_span:
+        overlapping = [
+            m
+            for m in matches
+            if _span_overlaps(m.start(), m.end(), edit_start, edit_end)
+            or (edit_start == edit_end and m.start() <= edit_start <= m.end())
+        ]
+    else:
+        overlapping = matches
+
+    if not overlapping:
+        overlapping = [m for m in matches if m.group(0) in changed_num_values]
+
+    if changed_num_values:
+        filtered = [m for m in overlapping if m.group(0) in changed_num_values]
+        if filtered:
+            overlapping = filtered
+
+    return [(m.start(), m.end()) for m in overlapping]
+
+
 def _detect_financial_or_percent_change(
     before_window: str,
     after_window: str,
     before_numbers: list[str],
     after_numbers: list[str],
+    orig_start: int | None = None,
+    orig_end: int | None = None,
+    mod_start: int | None = None,
+    mod_end: int | None = None,
 ) -> bool:
     """Return True if numbers/percentages or currency/scale units changed in financial context."""
     before_units = _extract_financial_units(before_window)
@@ -620,9 +851,42 @@ def _detect_financial_or_percent_change(
 
     before_masked = _mask_matches(before_window, _FINANCIAL_EXCLUSION_RE)
     after_masked = _mask_matches(after_window, _FINANCIAL_EXCLUSION_RE)
-    return bool(
-        _FINANCIAL_CONTEXT_RE.search(before_masked) or _FINANCIAL_CONTEXT_RE.search(after_masked)
+
+    before_counts = Counter(before_numbers)
+    after_counts = Counter(after_numbers)
+    changed_num_values = set((before_counts - after_counts).keys()) | set(
+        (after_counts - before_counts).keys()
     )
+
+    has_explicit_before = orig_start is not None and orig_end is not None
+    has_explicit_after = mod_start is not None and mod_end is not None
+
+    before_spans = _extract_edited_number_spans(
+        before_window,
+        orig_start or 0,
+        orig_end or 0,
+        changed_num_values,
+        has_explicit_span=has_explicit_before,
+    )
+    after_spans = _extract_edited_number_spans(
+        after_window,
+        mod_start or 0,
+        mod_end or 0,
+        changed_num_values,
+        has_explicit_span=has_explicit_after,
+    )
+
+    before_dates = [(m.start(), m.end()) for m in _DATE_RE.finditer(before_window)]
+    for num_start, num_end in before_spans:
+        if _is_number_span_financial(before_window, before_masked, num_start, num_end, before_dates):
+            return True
+
+    after_dates = [(m.start(), m.end()) for m in _DATE_RE.finditer(after_window)]
+    for num_start, num_end in after_spans:
+        if _is_number_span_financial(after_window, after_masked, num_start, num_end, after_dates):
+            return True
+
+    return False
 
 
 def _detect_number_or_date_change(
@@ -686,12 +950,18 @@ def _detect_legal_clause_change(
 
 def _is_substantial_clause_change(change: DiffChange) -> bool:
     """Return True for >=40-char edits or multi-word sentences added/removed."""
-    if max(change.deleted_chars, change.inserted_chars) >= 40:
-        return True
-
     orig_stripped = change.original_text.strip()
     mod_stripped = change.modified_text.strip()
+    if not orig_stripped and not mod_stripped:
+        return False
+
     if max(len(orig_stripped), len(mod_stripped)) >= 40:
+        return True
+
+    if (
+        (change.deleted_chars > len(change.original_text) and change.deleted_chars >= 40)
+        or (change.inserted_chars > len(change.modified_text) and change.inserted_chars >= 40)
+    ):
         return True
 
     is_pure_add_or_remove = change.change_type in {ChangeType.INSERT, ChangeType.DELETE} or (
@@ -746,16 +1016,16 @@ def classify_change(change: DiffChange) -> DiffChange:
     raw_mod = unicodedata.normalize("NFC", change.modified_text)
     raw_ctx_after = unicodedata.normalize("NFC", change.context_after)
 
-    raw_before_window = f"{raw_ctx_before}{raw_orig}{raw_ctx_after}"
-    raw_after_window = f"{raw_ctx_before}{raw_mod}{raw_ctx_after}"
+    raw_before_window = _join_window_padded(raw_ctx_before, raw_orig, raw_ctx_after, raw_mod)
+    raw_after_window = _join_window_padded(raw_ctx_before, raw_mod, raw_ctx_after, raw_orig)
 
     ctx_before = raw_ctx_before.lower()
     orig = raw_orig.lower()
     mod = raw_mod.lower()
     ctx_after = raw_ctx_after.lower()
 
-    before_window = f"{ctx_before}{orig}{ctx_after}"
-    after_window = f"{ctx_before}{mod}{ctx_after}"
+    before_window = _join_window_padded(ctx_before, orig, ctx_after, mod)
+    after_window = _join_window_padded(ctx_before, mod, ctx_after, orig)
 
     orig_start = len(ctx_before)
     orig_end = orig_start + len(orig)
@@ -765,7 +1035,16 @@ def classify_change(change: DiffChange) -> DiffChange:
     before_numbers = _extract_numbers(before_window)
     after_numbers = _extract_numbers(after_window)
 
-    if _is_formatting_only(orig, mod, before_window, after_window, before_numbers, after_numbers):
+    if _is_formatting_only(
+        orig,
+        mod,
+        before_window,
+        after_window,
+        before_numbers,
+        after_numbers,
+        raw_orig=raw_orig,
+        raw_mod=raw_mod,
+    ):
         return change.model_copy(
             update={
                 "risk_level": RiskLevel.LOW,
@@ -796,7 +1075,7 @@ def classify_change(change: DiffChange) -> DiffChange:
             )
         findings.append((RiskLevel.CRITICAL, "PARTY_ROLE_SWAP", role_reason))
 
-    negation_terms = _detect_negation_flip(before_window, after_window)
+    negation_terms = _detect_negation_flip(before_window, after_window, orig=orig, mod=mod)
     if negation_terms:
         terms_preview = ", ".join(f'"{t}"' for t in negation_terms[:4])
         findings.append(
@@ -819,7 +1098,14 @@ def classify_change(change: DiffChange) -> DiffChange:
         )
 
     financial_changed = _detect_financial_or_percent_change(
-        before_window, after_window, before_numbers, after_numbers
+        before_window,
+        after_window,
+        before_numbers,
+        after_numbers,
+        orig_start=orig_start,
+        orig_end=orig_end,
+        mod_start=mod_start,
+        mod_end=mod_end,
     )
     if financial_changed:
         findings.append(
@@ -929,6 +1215,9 @@ def compute_verdict(
     ocr_used_pages: Sequence[str] = (),
     *,
     checks: ComparisonChecks | None = None,
+    comparison_mode: ComparisonMode = "pdf_vs_pdf",
+    font_drift_paginated: bool = False,
+    ocr_lost_links: Sequence[str] | None = None,
 ) -> tuple[Verdict, str, str]:
     """Compute overall ``(verdict, verdict_label, verdict_summary)`` for a comparison."""
     critical_changes = sum(1 for c in changes if c.risk_level is RiskLevel.CRITICAL)
@@ -939,35 +1228,64 @@ def compute_verdict(
     critical_anomalies = sum(1 for a in anomalies if a.risk_level is RiskLevel.CRITICAL)
     high_anomalies = sum(1 for a in anomalies if a.risk_level is RiskLevel.HIGH)
 
-    page_count_mismatch = original_page_count != modified_page_count
-    visual_diff_pages = _extract_visual_diff_pages(visual_pages)
     checks = checks or ComparisonChecks()
-    has_visual_diff = bool(visual_diff_pages) or checks.visual_exact_match is False
-    size_mismatch = checks.page_sizes_match is False or any(vp.size_mismatch for vp in visual_pages)
+    is_docx_text_only = comparison_mode == "docx_vs_pdf"
+    is_font_drift = comparison_mode == "docx_via_pdf" and font_drift_paginated
+    visual_applicable = (not is_docx_text_only) and checks.visual_diff_applicable
+
+    page_count_mismatch = (
+        (not is_docx_text_only)
+        and (not is_font_drift)
+        and (original_page_count != modified_page_count)
+    )
+    visual_diff_pages = _extract_visual_diff_pages(visual_pages) if visual_applicable else []
+    has_visual_diff = visual_applicable and (
+        bool(visual_diff_pages) or checks.visual_exact_match is False
+    )
+    size_mismatch = visual_applicable and (
+        checks.page_sizes_match is False or any(vp.size_mismatch for vp in visual_pages)
+    )
     has_ocr = bool(ocr_used_pages) or checks.ocr_required
+    ocr_lost_link_items = list(ocr_lost_links) if ocr_lost_links else []
+    ocr_lost_link_set = set(ocr_lost_link_items)
+    digital_link_changes = [item for item in checks.link_changes if item not in ocr_lost_link_set]
+
     verification_notes: list[str] = []
-    if checks.visual_status == "disabled":
-        verification_notes.append("so sánh hình ảnh đã tắt")
-    elif checks.visual_status != "completed" or checks.visual_exact_match is None:
-        verification_notes.append("chưa hoàn tất xác minh hình ảnh")
+    if visual_applicable:
+        if checks.visual_status == "disabled":
+            verification_notes.append("so sánh hình ảnh đã tắt")
+        elif not is_font_drift and (
+            checks.visual_status != "completed" or checks.visual_exact_match is None
+        ):
+            verification_notes.append("chưa hoàn tất xác minh hình ảnh")
     if checks.extraction_incomplete:
         verification_notes.append("chưa hoàn tất kiểm tra trích xuất văn bản")
     if checks.diff_incomplete:
         verification_notes.append("đối chiếu văn bản bị giới hạn bởi ngân sách xử lý")
     if checks.hidden_text_incomplete:
         verification_notes.append("chưa hoàn tất kiểm tra văn bản ẩn")
-    if checks.png_budget_exhausted:
+    if visual_applicable and checks.png_budget_exhausted:
         verification_notes.append("ảnh PNG vượt ngân sách của báo cáo")
     if not checks.link_inspection_complete:
         verification_notes.append("chưa hoàn tất kiểm tra liên kết PDF")
+    if ocr_lost_link_items:
+        verification_notes.append(
+            f"mất {len(ocr_lost_link_items)} liên kết PDF trên trang scan OCR "
+            "(có thể do in ra ký rồi scan lại — vui lòng kiểm tra thủ công)"
+        )
     if checks.unverified_interactive_content:
-        verification_notes.append("có nội dung tương tác PDF chưa xác minh")
+        verification_notes.append(
+            "có nội dung tương tác chưa xác minh"
+            if comparison_mode != "pdf_vs_pdf"
+            else "có nội dung tương tác PDF chưa xác minh"
+        )
     if not checks.ocr_complete:
         verification_notes.append("chưa xác nhận hoàn tất OCR trên các trang cần nhận dạng")
-    if size_mismatch:
-        verification_notes.append("khác kích thước trang")
-    elif checks.page_sizes_match is None:
-        verification_notes.append("chưa xác minh kích thước của mọi cặp trang")
+    if visual_applicable:
+        if size_mismatch:
+            verification_notes.append("khác kích thước trang")
+        elif not is_font_drift and checks.page_sizes_match is None:
+            verification_notes.append("chưa xác minh kích thước của mọi cặp trang")
 
     # 1. HIGH_RISK_ALERT
     if (
@@ -976,7 +1294,7 @@ def compute_verdict(
         or critical_anomalies > 0
         or high_anomalies > 0
         or page_count_mismatch
-        or checks.link_changes
+        or digital_link_changes
     ):
         verdict = Verdict.HIGH_RISK_ALERT
         parts: list[str] = []
@@ -988,15 +1306,102 @@ def compute_verdict(
             parts.append(f"{critical_anomalies + high_anomalies} dấu hiệu văn bản ẩn/đánh lừa rủi ro cao")
         if page_count_mismatch:
             parts.append(f"lệch số trang ({original_page_count} → {modified_page_count} trang)")
-        if checks.link_changes:
-            parts.append(f"thay đổi đích, vị trí hoặc hành động liên kết PDF ({len(checks.link_changes)} cặp trang)")
+        if digital_link_changes:
+            parts.append(
+                f"thay đổi đích, vị trí hoặc hành động liên kết PDF ({len(digital_link_changes)} cặp trang)"
+            )
         detail = ", ".join(parts)
         summary = f"Phát hiện {detail} — cần kiểm tra kỹ pháp lý trước khi ký kết hoặc chấp nhận."
+        if is_font_drift:
+            summary += (
+                f" Số trang khác nhau khi dựng Word→PDF ({original_page_count} → {modified_page_count} trang, "
+                "có thể do khác bộ font giữa hai máy), văn bản đã được đối chiếu toàn luồng."
+            )
         if verification_notes:
             summary += f" Lưu ý kiểm tra: {', '.join(verification_notes)}."
         return verdict, verdict.label, summary
 
-    # 2. REVIEW_REQUIRED
+    # 2a. REVIEW_REQUIRED — Tier 2 (docx_vs_pdf): never grant SAFE_EXACT_MATCH
+    if is_docx_text_only:
+        verdict = Verdict.REVIEW_REQUIRED
+        if (
+            similarity.normalized_exact_match
+            and medium_changes == 0
+            and not anomalies
+            and not verification_notes
+        ):
+            if similarity.strict_exact_match and not changes:
+                summary = (
+                    "Nội dung văn bản khớp 100%, nhưng bản gốc là Word (.docx) ở chế độ đối chiếu văn bản "
+                    "nên chưa có đối chiếu pixel hình ảnh/chữ ký — vui lòng xem nhanh ảnh PDF trả về "
+                    "để kiểm tra trực quan chữ ký, con dấu và bố cục."
+                )
+            else:
+                summary = (
+                    "Nội dung văn bản chuẩn hóa khớp 100% (chỉ khác xuống dòng/khoảng trắng khi xuất PDF), "
+                    "nhưng bản gốc là Word (.docx) nên chưa có đối chiếu pixel hình ảnh/chữ ký — "
+                    "vui lòng xem nhanh ảnh PDF trả về để kiểm tra trực quan chữ ký, con dấu và bố cục."
+                )
+            if has_ocr:
+                summary += " Cần đối chiếu thủ công các trang sử dụng OCR."
+            return verdict, verdict.label, summary
+
+        reasons = [
+            "bản gốc là Word (.docx) chưa có đối chiếu pixel hình ảnh/chữ ký",
+            *verification_notes,
+        ]
+        if medium_changes or low_changes:
+            change_parts: list[str] = []
+            if medium_changes:
+                change_parts.append(f"{medium_changes} mức Trung bình")
+            if low_changes:
+                change_parts.append(f"{low_changes} mức Thấp")
+            reasons.append(f"{len(changes)} thay đổi văn bản ({', '.join(change_parts)})")
+        if len(anomalies) > 0:
+            reasons.append(f"{len(anomalies)} dấu hiệu văn bản ẩn/bất thường mức Trung bình/Thấp")
+        if not similarity.normalized_exact_match and len(changes) == 0:
+            reasons.append(
+                f"độ tương đồng chuẩn hóa đạt {similarity.normalized_similarity:.2f}% (chưa khớp 100%)"
+            )
+        if has_ocr and checks.ocr_complete:
+            reasons.append("có trang cần nhận dạng OCR nên cần đối chiếu thủ công")
+
+        summary = f"Không phát hiện rủi ro nghiêm trọng, nhưng cần rà soát: {'; '.join(reasons)}."
+        return verdict, verdict.label, summary
+
+    # 2b. REVIEW_REQUIRED — Tier 1 (docx_via_pdf) Font Drift Guard
+    if is_font_drift:
+        verdict = Verdict.REVIEW_REQUIRED
+        page_note = (
+            f" ({original_page_count} → {modified_page_count} trang)"
+            if original_page_count != modified_page_count
+            else ""
+        )
+        base_summary = (
+            f"Số trang khác nhau khi dựng Word→PDF{page_note} (có thể do khác bộ font giữa hai máy), "
+            "nhưng nội dung văn bản đã được đối chiếu toàn luồng; vui lòng kiểm tra trực quan."
+        )
+        extra_reasons = list(verification_notes)
+        if medium_changes or low_changes:
+            change_parts = []
+            if medium_changes:
+                change_parts.append(f"{medium_changes} mức Trung bình")
+            if low_changes:
+                change_parts.append(f"{low_changes} mức Thấp")
+            extra_reasons.append(f"{len(changes)} thay đổi văn bản ({', '.join(change_parts)})")
+        if len(anomalies) > 0:
+            extra_reasons.append(f"{len(anomalies)} dấu hiệu văn bản ẩn mức Trung bình/Thấp")
+        if not similarity.normalized_exact_match and len(changes) == 0:
+            extra_reasons.append(
+                f"độ tương đồng chuẩn hóa đạt {similarity.normalized_similarity:.2f}%"
+            )
+        if has_ocr and checks.ocr_complete:
+            extra_reasons.append("có trang cần nhận dạng OCR nên cần đối chiếu thủ công")
+        if extra_reasons:
+            base_summary += f" Lưu ý thêm: {'; '.join(extra_reasons)}."
+        return verdict, verdict.label, base_summary
+
+    # 2c. REVIEW_REQUIRED (pdf_vs_pdf and standard docx_via_pdf)
     if (
         len(changes) > 0
         or len(anomalies) > 0
@@ -1008,12 +1413,13 @@ def compute_verdict(
     ):
         verdict = Verdict.REVIEW_REQUIRED
 
-        # Exact text match + zero anomalies + visual diff only (signature/stamp guidance)
+        # Exact text match + visual diff: always prioritize signature/stamp guidance
         if (
-            similarity.strict_exact_match and similarity.normalized_exact_match
-            and not changes and not anomalies and visual_diff_pages and not verification_notes
+            (similarity.strict_exact_match or similarity.strict_similarity == 100.0)
+            and not changes
+            and visual_diff_pages
         ):
-            pages_label = ", ".join(str(p) for p in visual_diff_pages) if visual_diff_pages else "không xác định"
+            pages_label = ", ".join(str(p) for p in visual_diff_pages)
             summary = (
                 f"Nội dung văn bản khớp 100%, nhưng phát hiện thay đổi hình ảnh ở trang {pages_label} "
                 "— vui lòng kiểm tra trực quan để xác nhận đây là chữ ký/con dấu hợp lệ "
@@ -1021,11 +1427,18 @@ def compute_verdict(
             )
             if has_ocr:
                 summary += " Cần đối chiếu thủ công các trang sử dụng OCR."
+            extra_notes = list(verification_notes)
+            if not similarity.normalized_exact_match:
+                extra_notes.append("kết quả đối chiếu văn bản chuẩn hóa chưa khớp")
+            if len(anomalies) > 0:
+                extra_notes.append(f"{len(anomalies)} dấu hiệu văn bản ẩn mức Trung bình/Thấp")
+            if extra_notes:
+                summary += f" Lưu ý kiểm tra thêm: {'; '.join(extra_notes)}."
             return verdict, verdict.label, summary
 
         reasons = verification_notes
         if medium_changes or low_changes:
-            change_parts: list[str] = []
+            change_parts = []
             if medium_changes:
                 change_parts.append(f"{medium_changes} mức Trung bình")
             if low_changes:
@@ -1067,6 +1480,9 @@ def analyze_risks(
     ocr_used_pages: Sequence[str] = (),
     *,
     checks: ComparisonChecks | None = None,
+    comparison_mode: ComparisonMode = "pdf_vs_pdf",
+    font_drift_paginated: bool = False,
+    ocr_lost_links: Sequence[str] | None = None,
 ) -> tuple[list[DiffChange], RiskSummary, Verdict, str, str]:
     """Run full risk classification, risk summary aggregation, and verdict synthesis."""
     classified_changes = analyze_changes(changes)
@@ -1080,6 +1496,9 @@ def analyze_risks(
         visual_pages=visual_pages,
         ocr_used_pages=ocr_used_pages,
         checks=checks,
+        comparison_mode=comparison_mode,
+        font_drift_paginated=font_drift_paginated,
+        ocr_lost_links=ocr_lost_links,
     )
     return classified_changes, risk_summary, verdict, verdict_label, verdict_summary
 

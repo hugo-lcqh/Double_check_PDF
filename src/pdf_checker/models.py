@@ -9,6 +9,16 @@ from pydantic import BaseModel, Field, model_validator
 
 PageStatus = Literal["matched", "modified", "added", "removed"]
 DocumentSide = Literal["original", "modified"]
+DocumentFormat = Literal["pdf", "docx"]
+ComparisonMode = Literal["pdf_vs_pdf", "docx_via_pdf", "docx_vs_pdf"]
+DocxConverterEngine = Literal["ms_word", "libreoffice"]
+
+
+class DocxMode(str, Enum):
+    """Controls how Word (.docx) originals are compared against PDFs."""
+
+    AUTO = "auto"
+    TEXT_ONLY = "text_only"
 
 
 class OcrMode(str, Enum):
@@ -72,6 +82,9 @@ class AnomalyType(str, Enum):
     INVISIBLE_UNICODE = "invisible_unicode"
     BIDI_OVERRIDE = "bidi_override"
     HOMOGLYPH_CHAR = "homoglyph_char"
+    DOCX_VANISHED_TEXT = "docx_vanished_text"
+    DOCX_TRACK_CHANGES = "docx_track_changes"
+    DOCX_HIDDEN_COMMENT = "docx_hidden_comment"
 
 
 class Verdict(str, Enum):
@@ -129,7 +142,7 @@ class ExtractedPage(BaseModel):
 
 
 class ExtractedDocument(BaseModel):
-    """Full extracted representation of a PDF document."""
+    """Full extracted representation of a PDF or Word (.docx) document."""
 
     filename: str
     page_count: int = Field(ge=0)
@@ -139,6 +152,8 @@ class ExtractedDocument(BaseModel):
     hidden_text_incomplete: bool = False
     interactive_content: list[str] = Field(default_factory=list)
     link_inspection_complete: bool = False
+    source_format: DocumentFormat = "pdf"
+    docx_headers_footers: list[str] = Field(default_factory=list)
 
 
 class PageAlignment(BaseModel):
@@ -273,7 +288,8 @@ class RiskSummary(BaseModel):
 class ComparisonChecks(BaseModel):
     """Evidence available to the verdict, with conservative defaults for older reports."""
 
-    visual_status: Literal["not_checked", "disabled", "completed"] = "not_checked"
+    visual_status: Literal["not_checked", "disabled", "completed", "skipped_docx_source"] = "not_checked"
+    visual_diff_applicable: bool = True
     visual_exact_match: bool | None = None
     page_sizes_match: bool | None = None
     ocr_required: bool = False
@@ -288,15 +304,18 @@ class ComparisonChecks(BaseModel):
 
     @property
     def incomplete(self) -> bool:
-        return (
+        visual_incomplete = self.visual_diff_applicable and (
             self.visual_status != "completed"
             or self.visual_exact_match is None
             or self.page_sizes_match is None
+            or self.png_budget_exhausted
+        )
+        return (
+            visual_incomplete
             or not self.ocr_complete
             or self.extraction_incomplete
             or self.diff_incomplete
             or self.hidden_text_incomplete
-            or self.png_budget_exhausted
             or not self.link_inspection_complete
             or bool(self.unverified_interactive_content)
         )
@@ -323,7 +342,7 @@ class WorkBudget:
 
 
 class ComparisonMetadata(BaseModel):
-    """Execution metadata for a completed PDF comparison."""
+    """Execution metadata for a completed document comparison."""
 
     compared_at: str
     original_filename: str
@@ -337,6 +356,11 @@ class ComparisonMetadata(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     checks: ComparisonChecks = Field(default_factory=ComparisonChecks)
     incomplete: bool = False
+    comparison_mode: ComparisonMode = "pdf_vs_pdf"
+    original_format: DocumentFormat = "pdf"
+    modified_format: DocumentFormat = "pdf"
+    docx_mode: DocxMode = DocxMode.AUTO
+    docx_converter_engine: DocxConverterEngine | None = None
 
 
 class ComparisonReport(BaseModel):
@@ -359,11 +383,15 @@ __all__ = [
     "ChangeType",
     "ComparisonChecks",
     "ComparisonMetadata",
+    "ComparisonMode",
     "ComparisonReport",
     "DiffChange",
     "DiffToken",
     "DiffTokenOp",
+    "DocumentFormat",
     "DocumentSide",
+    "DocxConverterEngine",
+    "DocxMode",
     "ExtractedDocument",
     "ExtractedPage",
     "ExtractionMethod",

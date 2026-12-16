@@ -1,0 +1,3 @@
+# Windows packaging-only dependencies (kept separate from runtime pyproject.toml).
+# Installed alongside `-e ".[dev]"` by packaging/windows/build_windows.ps1.
+pyinstaller==6.12.0
