@@ -154,7 +154,6 @@ COMMON_EXCLUDES: list[str] = [
     "_pytest",
     "httpx",
     "pip",
-    "wheel",
 ]
 
 COMMON_PATHEX: list[str] = [
