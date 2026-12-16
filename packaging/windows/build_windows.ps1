@@ -367,18 +367,21 @@ make_scanned_pdf(
         # 1. CLI smoke test: version check
         Invoke-CheckedCommand -Executable $cliExe -Arguments @("--version") -Description "pdfcheck.exe --version"
 
-        # 2. CLI smoke test: identical scanned PDFs with forced vie+eng OCR (must exit 0)
+        # 2. CLI smoke test: identical scanned PDFs with forced vie+eng OCR (OCR caps verdict at REVIEW_REQUIRED, exits 0 under --fail-on high)
         Invoke-CheckedCommand `
             -Executable $cliExe `
-            -Arguments @("compare", $origPdf, $origPdf, "--ocr", "force", "--ocr-lang", "vie+eng", "--output-json", $cliSameJson, "--quiet") `
+            -Arguments @("compare", $origPdf, $origPdf, "--ocr", "force", "--ocr-lang", "vie+eng", "--fail-on", "high", "--output-json", $cliSameJson, "--quiet") `
             -Description "pdfcheck.exe compare (identical scanned PDF, --ocr force --ocr-lang vie+eng)"
 
         if (-not (Test-Path -LiteralPath $cliSameJson -PathType Leaf)) {
             throw "Smoke test failed: CLI JSON report missing at '$cliSameJson'."
         }
         $sameReport = Get-Content -LiteralPath $cliSameJson -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($sameReport.verdict -ne "SAFE_EXACT_MATCH") {
-            throw "Smoke test failed: expected SAFE_EXACT_MATCH for identical scanned PDF, got '$($sameReport.verdict)'."
+        if ($sameReport.verdict -notin @("REVIEW_REQUIRED", "SAFE_EXACT_MATCH")) {
+            throw "Smoke test failed: expected REVIEW_REQUIRED/SAFE_EXACT_MATCH for identical scanned PDF, got '$($sameReport.verdict)'."
+        }
+        if (@($sameReport.changes).Count -ne 0) {
+            throw "Smoke test failed: expected 0 text changes for identical scanned PDF, got $(@($sameReport.changes).Count)."
         }
         if (@($sameReport.metadata.ocr_used_pages).Count -eq 0) {
             throw "Smoke test failed: pdfcheck.exe did not record OCR usage on scanned PDF."
