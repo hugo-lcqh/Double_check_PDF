@@ -142,6 +142,12 @@ function Resolve-BasePython {
         if (Test-Path -LiteralPath $venvCandidate -PathType Leaf) {
             $candidates += @{ Exe = $venvCandidate; Args = @() }
         }
+        if (-not [string]::IsNullOrWhiteSpace($env:pythonLocation)) {
+            $ciPy = Join-Path $env:pythonLocation "python.exe"
+            if (Test-Path -LiteralPath $ciPy -PathType Leaf) {
+                $candidates += @{ Exe = $ciPy; Args = @() }
+            }
+        }
         $pyLauncher = Get-Command "py.exe" -ErrorAction SilentlyContinue
         if ($null -eq $pyLauncher) {
             $pyLauncher = Get-Command "py" -ErrorAction SilentlyContinue
@@ -157,7 +163,7 @@ function Resolve-BasePython {
         }
     }
 
-    $probeCode = 'import struct, sys; v = sys.version_info; print("{0}.{1}.{2}|{3}|{4}".format(v[0], v[1], v[2], struct.calcsize("P") * 8, sys.executable))'
+    $probeCode = "import struct, sys; v = sys.version_info; print(str(v[0]) + '.' + str(v[1]) + '.' + str(v[2]) + '|' + str(struct.calcsize('P') * 8) + '|' + sys.executable)"
     foreach ($candidate in $candidates) {
         try {
             $probeArgs = @($candidate.Args) + @("-c", $probeCode)
