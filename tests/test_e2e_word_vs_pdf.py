@@ -302,7 +302,20 @@ def _install_mock_converter(
         def kill(self) -> None:
             self.returncode = -9
 
-    monkeypatch.setattr(subprocess, "Popen", _FakeConvertedProcess)
+    real_popen = subprocess.Popen
+
+    def _dispatch_popen(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        cmd_list = list(cmd) if isinstance(cmd, (list, tuple)) else []
+        env = kwargs.get("env") or {}
+        if (
+            (engine == "ms_word" and "PDFCHECK_DOCX_IN" in env)
+            or (engine == "libreoffice" and "--convert-to" in cmd_list)
+            or (cmd_list and str(cmd_list[0]) == str(info.executable_path))
+        ):
+            return _FakeConvertedProcess(cmd_list, **kwargs)
+        return real_popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", _dispatch_popen)
 
 
 def _docx_and_pdf_files(
