@@ -97,15 +97,13 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
 
-          $buildArgs = @(
-            "-VerifyInstaller"
-          )
           if ($env:ALLOW_UNPINNED_TESSERACT -eq "true") {
             Write-Warning "Manual workflow_dispatch bootstrap: forwarding -AllowUnpinnedTesseract."
-            $buildArgs += "-AllowUnpinnedTesseract"
+            & .\packaging\windows\build_windows.ps1 -VerifyInstaller -AllowUnpinnedTesseract
           }
-
-          & .\packaging\windows\build_windows.ps1 @buildArgs
+          else {
+            & .\packaging\windows\build_windows.ps1 -VerifyInstaller
+          }
 
       - name: Verify expected Windows release artifacts
         shell: pwsh
