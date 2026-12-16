@@ -167,11 +167,14 @@ function Resolve-BasePython {
     foreach ($candidate in $candidates) {
         try {
             $probeArgs = @($candidate.Args) + @("-c", $probeCode)
-            $output = (& $candidate.Exe @probeArgs 2>$null | Select-Object -First 1)
-            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($output)) {
+            $rawLines = @(& $candidate.Exe @probeArgs 2>$null)
+            $probeExit = if (Test-Path variable:LASTEXITCODE) { $LASTEXITCODE } else { 0 }
+            $output = if ($rawLines.Count -gt 0) { [string]$rawLines[0] } else { "" }
+            if ($probeExit -ne 0 -or [string]::IsNullOrWhiteSpace($output)) {
+                Write-Warning "Probe for '$($candidate.Exe)' returned exit=$probeExit output='$output'."
                 continue
             }
-            $parts = ([string]$output).Trim().Split("|")
+            $parts = $output.Trim().Split("|")
             if ($parts.Count -lt 3) {
                 continue
             }
@@ -185,6 +188,7 @@ function Resolve-BasePython {
             Write-Warning "Skipping Python $($parts[0]) (${bits}-bit) at '$resolvedExe' (requires Python 3.13+ x64)."
         }
         catch {
+            Write-Warning "Probe exception for '$($candidate.Exe)': $($_.Exception.Message)"
             continue
         }
     }
