@@ -123,7 +123,7 @@ def test_word_text_only_keeps_original_offsets_and_checks_amounts_on_both_sides(
     assert change.original_text.strip() == MOVED_BLOCK
     assert report.risk_summary.total_changes == 1
     assert [(a.document_side, a.page_num, a.amount_words.location_kind) for a in report.anomalies] == [
-        ("original", 1, "word_text"), ("modified", 1, "pdf"),
+        ("original", None, "word_text"), ("modified", 1, "pdf"),
     ]
     assert len({anomaly.id for anomaly in report.anomalies}) == 2
     assert report.verdict is Verdict.HIGH_RISK_ALERT
@@ -141,7 +141,7 @@ def test_converted_word_uses_xml_for_findings_and_rendered_pdf_for_location(pdf_
     assert report.similarity.strict_exact_match and report.metadata.checks.visual_exact_match is True
     assert [(a.document_side, a.page_num, a.amount_words.location_kind, a.amount_words.digits_amount)
             for a in report.anomalies] == [
-        ("original", 2, "converted_pdf", 1000), ("original", 1, "word_text", 5000),
+        ("original", 2, "converted_pdf", 1000), ("original", None, "word_text", 5000),
         ("modified", 2, "pdf", 1000), ("modified", 3, "pdf", 7000),
     ]
     assert report.risk_summary.total_changes == 0 and report.risk_summary.anomaly_count == 4

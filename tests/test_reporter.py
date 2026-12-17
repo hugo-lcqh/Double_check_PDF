@@ -1381,7 +1381,7 @@ class TestDocxHtmlAndJsonReports:
 
         doc = render_html_report(report)
         assert "<td>Word Gốc (.docx)</td><td>Văn bản Word</td>" in doc
-        assert "<td>Word Gốc (.docx)</td><td>XML Word (mục 1)</td>" in doc
+        assert "<td>Word Gốc (.docx)</td><td>XML Word</td>" in doc
         assert "<td>Word Gốc (.docx)</td><td>Trang 1</td>" not in doc
         assert "<td>PDF Đối chiếu</td><td>Trang 2</td>" in doc
 
@@ -1400,4 +1400,4 @@ class TestDocxHtmlAndJsonReports:
         ]
         pdf_doc = render_html_report(pdf_report)
         assert "<td>PDF Gốc</td><td>Trang 1</td>" in pdf_doc
-        assert "XML Word (mục 1)" not in pdf_doc
+        assert "XML Word" not in pdf_doc

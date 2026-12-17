@@ -238,11 +238,12 @@ def format_terminal_summary(
         )
         for anom in sorted_anomalies[:max_anomalies]:
             snippet_preview = _truncate_inline(anom.snippet, max_len=60)
-            loc_ref = (
-                "Word .docx"
-                if is_docx_tier2 and anom.document_side == "original"
-                else f"trang {anom.page_num}"
+            is_word_document = (
+                anom.page_num is None or anom.anomaly_type.value.startswith("docx_")
+                or (is_docx_tier2 and anom.document_side == "original")
+                or (anom.amount_words is not None and anom.amount_words.location_kind == "word_text")
             )
+            loc_ref = "Word .docx" if is_word_document else f"trang {anom.page_num}"
             lines.append(
                 f"  - [{anom.risk_level.value.upper()}] {anom.id} "
                 f"({anom.document_side}, {loc_ref}, {anom.anomaly_type.value}): "

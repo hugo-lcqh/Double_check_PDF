@@ -869,12 +869,15 @@ def _write_anomalies_section(
         "</tr></thead><tbody>"
     )
     for anom in anomalies:
-        if anom.document_side == "original" and is_docx_original:
-            side_label = "Word Gốc (.docx)"
-            location_label = f"XML Word (mục {anom.page_num})"
-        else:
-            side_label = _SIDE_LABELS.get(anom.document_side, anom.document_side)
-            location_label = f"Trang {anom.page_num}"
+        is_original_word = anom.document_side == "original" and is_docx_original
+        side_label = (
+            "Word Gốc (.docx)" if is_original_word else _SIDE_LABELS.get(anom.document_side, anom.document_side)
+        )
+        is_word_xml = (
+            anom.page_num is None or anom.anomaly_type.value.startswith("docx_")
+            or (is_original_word and comparison_mode == "docx_vs_pdf")
+        )
+        location_label = "XML Word" if is_word_xml else f"Trang {anom.page_num}"
         if anom.anomaly_type is AnomalyType.DOCX_TRACK_CHANGES:
             location_label = "Văn bản Word"
         if anom.amount_words is not None:

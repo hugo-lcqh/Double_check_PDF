@@ -292,7 +292,7 @@ def detect_amount_mismatches(
             _record_incomplete(
                 document,
                 None,
-                "DOCX converted-PDF amount-words localization incomplete; using logical Word positions.",
+                "DOCX converted-PDF amount-words localization incomplete; using document-level Word locations.",
             )
         else:
             for pair in converted_pairs:
@@ -300,11 +300,12 @@ def detect_amount_mismatches(
 
     results = []
     for pair in pairs:
-        page_num = pair.page_num
+        page_num: int | None = pair.page_num
         location: AmountLocationKind = "pdf"
         if document.source_format == "docx":
             rendered_page = pdf_locations.get(pair.values) if xml_counts[pair.values] == 1 else None
-            page_num, location = (rendered_page, "converted_pdf") if rendered_page else (1, "word_text")
+            page_num = rendered_page
+            location = "converted_pdf" if rendered_page is not None else "word_text"
         digits_amount, words_amount = pair.values
         results.append(HiddenTextAnomaly(
             id=f"amount-{document_side}-{pair.page_num}-{pair.offset}",

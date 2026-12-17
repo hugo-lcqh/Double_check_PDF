@@ -36,7 +36,6 @@ from pdf_checker.docx_extractor import (
 from pdf_checker.extractor import DEFAULT_OCR_LANG, TRACE_TASK_WORK_LIMIT, extract_from_open_document
 from pdf_checker.hidden_text import HIDDEN_TASK_WORK_LIMIT, detect_anomalies
 from pdf_checker.models import (
-    AnomalyType,
     ChangeType,
     ComparisonChecks,
     ComparisonMetadata,
@@ -91,13 +90,6 @@ _DOCX_TEXT_ONLY_MODE_WARNING = (
     "Đang sử dụng chế độ đối chiếu văn bản thuần (text_only) cho bản gốc Word (.docx); "
     "chưa có đối chiếu pixel 1:1 với bản Word gốc."
 )
-_DOCX_DEDUP_ANOMALY_TYPES: frozenset[AnomalyType] = frozenset({
-    AnomalyType.WHITE_OR_CAMOUFLAGED_TEXT,
-    AnomalyType.TINY_FONT_TEXT,
-    AnomalyType.INVISIBLE_UNICODE,
-    AnomalyType.BIDI_OVERRIDE,
-    AnomalyType.HOMOGLYPH_CHAR,
-})
 logger = logging.getLogger(__name__)
 
 
@@ -292,31 +284,6 @@ def _reindex_anomalies(
         anomaly.model_copy(update={"id": f"anom-{idx:04d}"})
         for idx, anomaly in enumerate((*orig_anomalies, *mod_anomalies), start=1)
     ]
-
-
-def _anomaly_dedup_key(anomaly: HiddenTextAnomaly) -> tuple[str, AnomalyType, str]:
-    normalized_snippet = " ".join(anomaly.snippet.split()).casefold()
-    return (anomaly.document_side, anomaly.anomaly_type, normalized_snippet)
-
-
-def _merge_docx_and_pdf_anomalies(
-    docx_anomalies: Sequence[HiddenTextAnomaly],
-    orig_pdf_anomalies: Sequence[HiddenTextAnomaly],
-    mod_pdf_anomalies: Sequence[HiddenTextAnomaly],
-) -> list[HiddenTextAnomaly]:
-    """Merge .docx XML and PDF anomalies while deduplicating overlapping white/tiny/unicode hits."""
-    merged_orig: list[HiddenTextAnomaly] = list(orig_pdf_anomalies)
-    seen_pdf_keys = {
-        _anomaly_dedup_key(anomaly)
-        for anomaly in orig_pdf_anomalies
-        if anomaly.anomaly_type in _DOCX_DEDUP_ANOMALY_TYPES
-    }
-    for anomaly in docx_anomalies:
-        if anomaly.anomaly_type in _DOCX_DEDUP_ANOMALY_TYPES:
-            if _anomaly_dedup_key(anomaly) in seen_pdf_keys:
-                continue
-        merged_orig.append(anomaly)
-    return _reindex_anomalies(merged_orig, mod_pdf_anomalies)
 
 
 def _build_comparison_report(
@@ -826,9 +793,9 @@ class ComparisonService:
                     mod_bytes, extracted_mod, "modified", _task_budget=hidden_budget
                 )
                 orig_amount_anomalies = detect_amount_mismatches(docx_doc, "original", converted_pdf=extracted_orig)
-                combined_anomalies = _merge_docx_and_pdf_anomalies(
-                    [*docx_result.anomalies, *orig_amount_anomalies],
-                    orig_pdf_anomalies,
+                # Matching snippets can come from distinct locations, including Word comments.
+                combined_anomalies = _reindex_anomalies(
+                    [*orig_pdf_anomalies, *docx_result.anomalies, *orig_amount_anomalies],
                     [*mod_pdf_anomalies, *detect_amount_mismatches(extracted_mod, "modified")],
                 )
 

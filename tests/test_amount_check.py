@@ -146,10 +146,10 @@ def test_does_not_join_unrelated_page_fragments(pages):
 
 
 @pytest.mark.parametrize("converted_pages, expected_page, expected_kind", [
-    (None, 1, "word_text"),
+    (None, None, "word_text"),
     (("Bìa", "1,000 VND Bằng chữ: Hai nghìn đồng"), 2, "converted_pdf"),
-    (("Bìa", "1.000 đồng Bằng chữ: Ba nghìn đồng"), 1, "word_text"),
-    (("1.000 đồng Bằng chữ: Hai nghìn đồng",) * 2, 1, "word_text"),
+    (("Bìa", "1.000 đồng Bằng chữ: Ba nghìn đồng"), None, "word_text"),
+    (("1.000 đồng Bằng chữ: Hai nghìn đồng",) * 2, None, "word_text"),
 ])
 def test_word_xml_is_authoritative_and_conversion_only_localizes_unique_pairs(converted_pages, expected_page, expected_kind):
     word = _document("1.000 đồng (Bằng chữ: Hai ngàn đồng chẵn)", source_format="docx")
@@ -164,7 +164,7 @@ def test_repeated_xml_pairs_cannot_share_one_converted_pdf_location():
     text = "1.000 đồng (Bằng chữ: Hai nghìn đồng)"
     word = _document(f"{text}\n{text}", source_format="docx")
     findings = detect_amount_mismatches(word, "original", converted_pdf=_document("Bìa", text))
-    assert [(a.page_num, a.amount_words.location_kind) for a in findings] == [(1, "word_text")] * 2
+    assert [(a.page_num, a.amount_words.location_kind) for a in findings] == [(None, "word_text")] * 2
 
 
 def test_does_not_report_discrepancy_only_in_converted_pdf():
@@ -250,7 +250,7 @@ def test_docx_caps_total_anomalies_across_pages_and_handles_incomplete_converted
     loc_findings = detect_amount_mismatches(word, "original", converted_pdf=converted)
     assert len(loc_findings) == 1
     assert loc_findings[0].amount_words.location_kind == "word_text"
-    assert loc_findings[0].page_num == 1
+    assert loc_findings[0].page_num is None
     assert word.hidden_text_incomplete is True
     assert converted.hidden_text_incomplete is True
 

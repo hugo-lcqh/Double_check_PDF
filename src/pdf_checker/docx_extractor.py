@@ -1111,7 +1111,7 @@ class _DocxForensicParser:
         self.raw_findings.append(
             {
                 "document_side": self.document_side,
-                "page_num": 1,
+                "page_num": None,
                 "anomaly_type": anomaly_type,
                 "risk_level": risk_level,
                 "description": description,
@@ -2243,7 +2243,7 @@ class _DocxForensicParser:
             unicode_findings = scan_text_unicode_anomalies(
                 scan_text,
                 document_side=self.document_side,
-                page_num=1,
+                page_num=None,
                 spans=[],
                 budget=self.forensic_budget,
             )

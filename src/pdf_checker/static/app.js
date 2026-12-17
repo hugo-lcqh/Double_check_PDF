@@ -4889,7 +4889,7 @@
     });
     const anomalies = Array.isArray(report.anomalies) ? report.anomalies : [];
     anomalies.forEach(function (anomaly, order) {
-      if (!anomaly || anomaly.anomaly_type === "docx_track_changes") return;
+      if (!hasAnomalyPage(anomaly)) return;
       const item = { anomaly, order };
       if (anomaly.document_side !== "original") {
         append(modifiedAnomalies, anomaly.page_num, item);
@@ -5678,6 +5678,12 @@
   }
 
   /* ---------------- Tab 4: Hidden Text & Unicode Anomalies (Master/Detail) ---------------- */
+  function hasAnomalyPage(anom) {
+    // Older reports used logical page 1 for Word-only types and unlocated amounts.
+    return anom && hasPageNumber(anom.page_num) && !/^docx_/.test(anom.anomaly_type) &&
+      anom.amount_words?.location_kind !== "word_text";
+  }
+
   function formatAnomalyLocationShort(anom, meta) {
     if (!anom) {
       return "—";
@@ -5690,8 +5696,10 @@
     const kind = anom.amount_words?.location_kind;
     if (kind === "word_text" || anom.anomaly_type === "docx_track_changes") return "Văn bản Word";
     if (kind === "converted_pdf") return "Trang " + anom.page_num + " của bản dựng Word";
-    const isWordXml = anom.document_side === "original" && meta && meta.comparison_mode === "docx_vs_pdf";
-    return isWordXml ? "XML Word (mục " + anom.page_num + ")" : "Trang " + anom.page_num;
+    if (!hasAnomalyPage(anom) || (anom.document_side === "original" && meta?.comparison_mode === "docx_vs_pdf")) {
+      return "XML Word";
+    }
+    return "Trang " + anom.page_num;
   }
 
   function formatAnomalyLocationFull(anom, meta) {
@@ -5704,10 +5712,9 @@
   }
 
   function findVisualSlotIndexForAnomaly(anom) {
-    if (!anom || !hasPageNumber(anom.page_num)) {
+    if (!hasAnomalyPage(anom)) {
       return -1;
     }
-    if (anom.amount_words?.location_kind === "word_text" || anom.anomaly_type === "docx_track_changes") return -1;
     if (anom.document_side === "original" && isDocxTextOnlyReport()) {
       return -1;
     }

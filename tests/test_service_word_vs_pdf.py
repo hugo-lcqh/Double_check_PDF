@@ -16,6 +16,7 @@ import pytest
 import pdf_checker.extractor as extractor_module
 import pdf_checker.reporter as reporter_module
 import pdf_checker.service as service_module
+from pdf_checker.cli import format_terminal_summary
 from pdf_checker.docx_converter import DocxConversionResult
 from pdf_checker.models import (
     AnomalyType,
@@ -284,14 +285,13 @@ class TestTier1DocxViaPdf:
         assert vp.modified_png_b64 is not None
         assert vp.diff_png_b64 is not None
 
-    def test_tier1_merges_and_deduplicates_docx_xml_and_pdf_anomalies_warnings_and_links(
+    def test_tier1_preserves_docx_xml_and_pdf_anomalies_warnings_and_links(
         self,
         monkeypatch: pytest.MonkeyPatch,
         make_hidden_text_pdf: Any,
         make_digital_pdf: Any,
     ) -> None:
-        # 1. White text appears in BOTH .docx XML and converted PDF -> must be deduplicated to 1 on original side,
-        #    while .docx-only vanished text, track changes, and hidden comment are ALL preserved!
+        # 1. Preserve both the XML and PDF evidence for white text, along with the Word-only findings.
         white_clause = "Secret hidden white clause"
         body_xml = (
             "<w:p><w:r><w:t>Điều 1. Nội dung hợp đồng chuẩn mực.</w:t></w:r></w:p>"
@@ -344,9 +344,7 @@ class TestTier1DocxViaPdf:
             if a.document_side == "original"
             and a.anomaly_type is AnomalyType.WHITE_OR_CAMOUFLAGED_TEXT
         ]
-        # Deduplicated to a single original white-text anomaly (with PDF bbox retained).
-        assert len(orig_white) == 1
-        assert orig_white[0].bbox is not None
+        assert [(a.page_num, a.bbox is not None) for a in orig_white] == [(1, True), (None, False)]
 
         types_found = {a.anomaly_type for a in report.anomalies}
         assert AnomalyType.DOCX_VANISHED_TEXT in types_found
@@ -1274,6 +1272,90 @@ class TestUnsafeDocxConversionSecurityGate:
         assert preview.diff_png_b64 is None
 
         assert not multiprocessing.active_children()
+
+
+def test_hybrid_keeps_matching_tiny_text_in_word_body_comment_and_pdf_page(make_digital_pdf: Any) -> None:
+    tiny_text = "Tiny contract terms"
+    tiny_paragraph = f'<w:p><w:r><w:rPr><w:sz w:val="3"/></w:rPr><w:t>{tiny_text}</w:t></w:r></w:p>'
+    docx_bytes = _build_simple_docx(
+        ["Contract terms", "Appendix"],
+        extra_body_xml=tiny_paragraph,
+        extra_parts={"word/comments.xml": (
+            f'<w:comments xmlns:w="{W_NS}"><w:comment w:id="0">'
+            f"{tiny_paragraph}</w:comment></w:comments>"
+        )},
+    )
+    returned_pdf = make_digital_pdf(["Contract terms", "Appendix"])
+    with pymupdf.open(stream=returned_pdf, filetype="pdf") as pdf:
+        pdf[1].insert_text((50, 160), tiny_text, fontsize=1.5)
+        rendered_pdf = pdf.tobytes()
+
+    service = ComparisonService()
+    report = service.compare_hybrid_with_converted_pdf(
+        service.inspect_docx_bytes(docx_bytes), rendered_pdf, returned_pdf,
+        converter_engine="ms_word", ocr_mode=OcrMode.OFF, visual_scope=VisualScope.NONE,
+    )
+    assert report.metadata.comparison_mode == "docx_via_pdf"
+    assert [(a.anomaly_type, a.page_num) for a in report.anomalies] == [
+        (AnomalyType.TINY_FONT_TEXT, 2),
+        (AnomalyType.TINY_FONT_TEXT, None),
+        (AnomalyType.TINY_FONT_TEXT, None),
+        (AnomalyType.DOCX_HIDDEN_COMMENT, None),
+    ]
+    assert all(a.document_side == "original" and a.snippet == tiny_text for a in report.anomalies)
+    assert report.risk_summary.anomaly_count == 4
+
+
+@pytest.mark.parametrize("mode", [DocxMode.AUTO, DocxMode.TEXT_ONLY])
+def test_word_anomalies_keep_document_locations_alongside_pdf_page_findings(
+    mode: DocxMode, make_digital_pdf: Any,
+) -> None:
+    docx_bytes = _build_simple_docx(
+        ["Contract terms", "Appendix"],
+        extra_body_xml='<w:p><w:del w:id="1"><w:r><w:delText>Deleted terms</w:delText></w:r></w:del></w:p>',
+        extra_parts={"word/comments.xml": (
+            f'<w:comments xmlns:w="{W_NS}"><w:comment w:id="0">'
+            "<w:p><w:r><w:t>Review\u200b note</w:t></w:r></w:p>"
+            "</w:comment></w:comments>"
+        )},
+    )
+    with pymupdf.open(stream=make_digital_pdf(["Contract terms", "Appendix"]), filetype="pdf") as pdf:
+        pdf[1].insert_text((50, 160), "Tiny PDF terms", fontsize=1.5)
+        rendered_pdf = pdf.tobytes()
+
+    service = ComparisonService()
+    options = dict(ocr_mode=OcrMode.OFF, visual_scope=VisualScope.NONE, docx_mode=mode)
+    if mode is DocxMode.AUTO:
+        report = service.compare_hybrid_with_converted_pdf(
+            service.inspect_docx_bytes(docx_bytes), rendered_pdf, rendered_pdf,
+            converter_engine="ms_word", **options,
+        )
+        assert report.metadata.comparison_mode == "docx_via_pdf"
+        assert report.page_diffs[0].exact_match
+    else:
+        report = service.compare_bytes(docx_bytes, rendered_pdf, orig_name="contract.docx", **options)
+        assert report.metadata.comparison_mode == "docx_vs_pdf"
+
+    document_types = {
+        AnomalyType.DOCX_HIDDEN_COMMENT, AnomalyType.DOCX_TRACK_CHANGES, AnomalyType.INVISIBLE_UNICODE,
+    }
+    parsed = ComparisonReport.model_validate_json(report.model_dump_json())
+    assert {(a.anomaly_type, a.page_num) for a in parsed.anomalies if a.anomaly_type in document_types} == {
+        (anomaly_type, None) for anomaly_type in document_types
+    }
+    tiny_findings = [
+        (a.document_side, a.page_num) for a in parsed.anomalies if a.anomaly_type is AnomalyType.TINY_FONT_TEXT
+    ]
+    assert tiny_findings == ([("original", 2), ("modified", 2)] if mode is DocxMode.AUTO else [("modified", 2)])
+    assert parsed.risk_summary.anomaly_count == len(document_types) + len(tiny_findings)
+    html = reporter_module.render_html_report(report)
+    assert "<td>Word Gốc (.docx)</td><td>XML Word</td>" in html
+    assert "<td>PDF Đối chiếu</td><td>Trang 2</td>" in html
+    if mode is DocxMode.AUTO:
+        assert "<td>Word Gốc (.docx)</td><td>Trang 2</td>" in html
+    terminal = format_terminal_summary(report)
+    assert "(original, Word .docx, docx_hidden_comment)" in terminal
+    assert "(modified, trang 2, tiny_font_text)" in terminal
 
 
 # ---------------------------------------------------------------------------

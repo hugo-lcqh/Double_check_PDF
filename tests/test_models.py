@@ -680,7 +680,11 @@ def test_report_rejects_duplicate_group_ownership(
     [
         ({}, {}, None),
         ({}, {"location_kind": "converted_pdf", "words_amount": 999_999_999_999_999}, None),
+        ({"page_num": None, "bbox": None}, {"location_kind": "word_text"}, None),
+        ({"page_num": None}, {"location_kind": "word_text"}, "page_num"),
         ({"page_num": 1}, {"location_kind": "word_text", "digits_amount": 0}, None),
+        ({"page_num": None}, {}, "page_num"),
+        ({"page_num": None}, {"location_kind": "converted_pdf"}, "page_num"),
         ({"amount_words": None}, {}, "amount_words"),
         ({"anomaly_type": "tiny_font_text"}, {}, "amount_words"),
         ({"risk_level": "high"}, {}, "critical"),

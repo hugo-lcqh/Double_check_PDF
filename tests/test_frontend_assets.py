@@ -1930,7 +1930,7 @@ function makeBaseReport(overrides) {
   assert.doesNotMatch(elementsById.get("anomaly-detail-location").textContent, /anom-/);
   assert.strictEqual(anomItems[0].getAttribute("aria-current"), "true");
   assert.strictEqual(elementsById.get("anomaly-detail-title").textContent, "Chữ ẩn trong Word (w:vanish / webHidden)");
-  assert.ok(elementsById.get("anomaly-detail-location").textContent.includes("XML Word (mục 1)"));
+  assert.match(elementsById.get("anomaly-detail-location").textContent, /· XML Word$/);
   assert.strictEqual(elementsById.get("anomaly-detail-footer").classList.contains("hidden"), true, "T2 Tab 4: hides visual jump button for Word XML anomaly");
 
   // Next anomaly -> PDF page with a jump target and detailed evidence.
@@ -3771,6 +3771,40 @@ function selectFiles(origFile, modFile) {
     ["anom-0003", "anom-0001", "anom-0004", "anom-0002", "anom-0005"]);
   assert.deepStrictEqual(mixedAnomalies.map((anomaly) => anomaly.id),
     ["anom-0005", "anom-0004", "anom-0002", "anom-0001", "anom-0003"]);
+
+  // R3-5: Both page consumers use the index, while the anomaly tab keeps document findings.
+  const xmlOnly = { ...comments[0], id: "anom-xml", page_num: null, anomaly_type: "invisible_unicode" };
+  const tinyPdf = {
+    ...xmlOnly, id: "anom-tiny", document_side: "modified", page_num: 2, anomaly_type: "tiny_font_text",
+  };
+  const unlocatedAmount = {
+    ...amountAnomaly, amount_words: { ...amountAnomaly.amount_words, location_kind: "word_text" },
+  };
+  await submitReport({
+    ...trackChangesReport,
+    page_diffs: groupedSlots.slice(0, 2).map((slot) => ({ ...slot, status: "matched", change_count: 0 })),
+    anomalies: [comments[0], xmlOnly, trackChanges, unlocatedAmount, tinyPdf],
+    risk_summary: { anomaly_count: 5 },
+  });
+  assert.strictEqual(elementsById.get("tab-badge-anomalies").textContent, "5");
+  assert.strictEqual(elementsById.get("stat-anomalies-count").textContent, "5");
+  const findings = elementsById.get("anomalies-list").querySelectorAll(".anomaly-item-btn");
+  assert.strictEqual(findings.length, 5);
+  for (const finding of [comments[0], xmlOnly]) {
+    const item = findings.find((button) => button.getAttribute("data-anomaly-id") === finding.id);
+    assert.strictEqual(item.querySelector(".anomaly-item-loc").textContent, "A · XML Word");
+    item.click();
+    assert.strictEqual(elementsById.get("btn-anomaly-jump-visual").disabled, true);
+  }
+  elementsById.get("tab-visual").click();
+  const anomalyChips = elementsById.get("visual-page-chips").querySelectorAll(".page-chip");
+  assert.strictEqual(anomalyChips[0].querySelector(".page-chip-sub"), null);
+  assert.match(anomalyChips[1].textContent, /1 vùng khác biệt/);
+  const anomalySidebar = elementsById.get("visual-regions-list");
+  assert.strictEqual(anomalySidebar.querySelectorAll(".reg-anomaly").length, 0);
+  anomalyChips[1].click();
+  assert.deepStrictEqual(anomalySidebar.querySelectorAll(".reg-anomaly").map((btn) => btn.getAttribute("data-anomaly-id")),
+    [tinyPdf.id]);
 
   // Network error on submit
   compareHandler = async () => { throw new TypeError("Failed to fetch"); };

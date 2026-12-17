@@ -277,11 +277,11 @@ class AmountWordsMismatch(BaseModel):
 
 
 class HiddenTextAnomaly(BaseModel):
-    """Forensic finding with optional evidence for a written amount discrepancy."""
+    """Forensic finding whose page number is absent for document-level evidence."""
 
     id: str
     document_side: DocumentSide
-    page_num: int = Field(ge=1)
+    page_num: int | None = Field(ge=1)
     anomaly_type: AnomalyType
     risk_level: RiskLevel
     description: str
@@ -291,6 +291,15 @@ class HiddenTextAnomaly(BaseModel):
     amount_words: AmountWordsMismatch | None = None
 
     @model_validator(mode="after")
+    def _validate_page_location(self) -> HiddenTextAnomaly:
+        if self.page_num is None and (
+            self.bbox is not None
+            or self.anomaly_type in (AnomalyType.OFF_PAGE_TEXT, AnomalyType.INVISIBLE_RENDER_MODE)
+        ):
+            raise ValueError("page_num is required for page-located anomalies")
+        return self
+
+    @model_validator(mode="after")
     def _validate_amount_words(self) -> HiddenTextAnomaly:
         is_amount_mismatch = self.anomaly_type == AnomalyType.AMOUNT_WORDS_MISMATCH
         if is_amount_mismatch != (self.amount_words is not None):
@@ -298,8 +307,11 @@ class HiddenTextAnomaly(BaseModel):
         if self.amount_words is not None:
             if self.risk_level != RiskLevel.CRITICAL:
                 raise ValueError("amount_words_mismatch requires critical risk_level")
-            if self.amount_words.location_kind == "word_text" and self.page_num != 1:
-                raise ValueError("word_text amount_words requires logical page_num 1")
+            if self.amount_words.location_kind == "word_text":
+                if self.page_num not in (None, 1):
+                    raise ValueError("word_text amount_words requires null or legacy page_num 1")
+            elif self.page_num is None:
+                raise ValueError("PDF amount_words requires page_num")
         return self
 
 
@@ -451,6 +463,20 @@ class ComparisonReport(BaseModel):
     anomalies: list[HiddenTextAnomaly]
     visual_pages: list[VisualPageResult] = Field(default_factory=list)
     page_groups: list[PageGroup] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_anomaly_source_locations(self) -> ComparisonReport:
+        for anomaly in self.anomalies:
+            if anomaly.page_num is not None:
+                continue
+            source_format = (
+                self.metadata.original_format
+                if anomaly.document_side == "original"
+                else self.metadata.modified_format
+            )
+            if source_format != "docx":
+                raise ValueError(f"page_num is required for anomalies on the {anomaly.document_side} PDF")
+        return self
 
     @model_validator(mode="after")
     def _validate_page_groups(self) -> ComparisonReport:

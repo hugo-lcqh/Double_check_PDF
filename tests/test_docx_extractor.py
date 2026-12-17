@@ -902,7 +902,7 @@ class TestDocxForensics:
         assert [a.id for a in result.anomalies] == [
             f"anom-{idx:04d}" for idx in range(1, len(result.anomalies) + 1)
         ]
-        assert all(a.page_num == 1 and a.bbox is None for a in result.anomalies)
+        assert all(a.page_num is None and a.bbox is None for a in result.anomalies)
         for anom in result.anomalies:
             assert anom.model_dump_json()
 
