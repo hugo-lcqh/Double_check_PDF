@@ -875,6 +875,8 @@ def _write_anomalies_section(
         else:
             side_label = _SIDE_LABELS.get(anom.document_side, anom.document_side)
             location_label = f"Trang {anom.page_num}"
+        if anom.anomaly_type is AnomalyType.DOCX_TRACK_CHANGES:
+            location_label = "Văn bản Word"
         if anom.amount_words is not None:
             side_label = f"Bản {_VERSION_LETTERS[anom.document_side]}"
             if anom.amount_words.location_kind == "word_text":
@@ -1195,7 +1197,7 @@ def _write_visual_section(
         return
 
     if comparison_mode == "docx_via_pdf":
-        out.append('<div class="mode-note">Đối chiếu trực quan Tầng 1 (Hybrid): bản gốc Word (.docx) được chuyển sang PDF')
+        out.append('<div class="mode-note">Hình ảnh trang ở Tầng 1 (Hybrid): bản gốc Word (.docx) được chuyển sang PDF')
         if docx_converter_engine is not None:
             engine_label = _DOCX_CONVERTER_ENGINE_LABELS.get(
                 str(docx_converter_engine), str(docx_converter_engine)

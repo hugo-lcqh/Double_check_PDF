@@ -2357,12 +2357,6 @@ progress.review-progress-bar::-moz-progress-bar {
   color: var(--muted);
 }
 
-.change-id {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--muted);
-}
-
 .change-seen-tag {
   margin-left: auto;
   font-size: 12px;
@@ -4148,13 +4142,6 @@ progress.review-progress-bar::-moz-progress-bar {
 
 .anomaly-item-loc {
   font-size: 13px;
-  color: var(--muted);
-}
-
-.anomaly-item-id {
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: 12px;
   color: var(--muted);
 }
 

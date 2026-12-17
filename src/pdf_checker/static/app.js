@@ -122,6 +122,20 @@
     amount_words_mismatch: "Số tiền bằng số và bằng chữ không khớp",
   };
 
+  const RISK_CODE_LABELS = {
+    PAGE_ADDED: "Thêm trang",
+    PAGE_REMOVED: "Xoá trang",
+    FORMATTING_OR_WHITESPACE: "Đổi định dạng hoặc khoảng trắng",
+    PARTY_ROLE_SWAP: "Đổi vai trò các bên",
+    NEGATION_FLIP: "Đảo nghĩa phủ định",
+    PARTY_OR_BANK_CHANGED: "Đổi bên/ngân hàng/MST",
+    FINANCIAL_OR_PERCENT_CHANGED: "Đổi số tiền hoặc tỷ lệ",
+    NUMBER_OR_DATE_CHANGED: "Đổi số hoặc ngày",
+    LEGAL_CLAUSE_MODIFIED: "Sửa điều khoản pháp lý",
+    SUBSTANTIAL_CLAUSE_CHANGE: "Sửa điều khoản lớn",
+    TEXT_CONTENT_CHANGED: "Đổi nội dung văn bản",
+  };
+
   const PAGE_KIND_LABELS = {
     digital_signature: "Trang ký số",
     appendix: "Phụ lục",
@@ -142,7 +156,7 @@
     TEXT_LIMIT_EXCEEDED: "Dung lượng văn bản trích xuất vượt quá giới hạn bảo vệ bộ nhớ.",
     PDF_RESOURCE_LIMIT: "Tài liệu PDF vượt quá giới hạn tài nguyên xử lý an toàn.",
     INVALID_OCR_LANG: "Mã ngôn ngữ OCR không hợp lệ. Chỉ dùng mã 3 chữ cái thường cách nhau bởi dấu '+' (ví dụ: vie+eng).",
-    INVALID_PAGE_NUMBER: "Số trang yêu cầu đối chiếu trực quan không hợp lệ.",
+    INVALID_PAGE_NUMBER: "Số trang yêu cầu hiển thị ảnh không hợp lệ.",
     INVALID_DOCX_MAGIC: "Tệp Word (.docx) không hợp lệ hoặc không đúng cấu trúc OOXML.",
     CORRUPT_DOCX: "Tệp Word (.docx) bị lỗi cấu trúc ZIP/XML và không thể đọc được.",
     UNSUPPORTED_DOC_FORMAT: "Định dạng Word cũ (.doc) chưa được hỗ trợ. Vui lòng mở trong Microsoft Word hoặc LibreOffice, chọn Save As / Lưu thành .docx rồi tải lại.",
@@ -173,6 +187,7 @@
     },
     report: null,
     reportItems: null,
+    visualFindings: null,
     visualMap: new Map(),
     visualRequests: new Map(),
     comparisonRunId: 0,
@@ -770,8 +785,8 @@
           },
           {
             id: "step-4",
-            label: "4. Dựng ảnh đối chiếu trực quan / xem trước PDF",
-            text: "Đang tạo ảnh đối chiếu trực quan hoặc ảnh xem trước trang PDF trả về...",
+            label: "4. Dựng ảnh trang / xem trước PDF",
+            text: "Đang tạo ảnh đối chiếu hoặc ảnh xem trước trang PDF trả về...",
           },
         ]
       : [
@@ -792,8 +807,8 @@
           },
           {
             id: "step-4",
-            label: "4. Dựng ảnh đối chiếu trực quan",
-            text: "Đang dựng ảnh đối chiếu trực quan pixel theo cấu hình...",
+            label: "4. Dựng ảnh trang để đối chiếu",
+            text: "Đang dựng ảnh trang theo cấu hình để đối chiếu từng pixel...",
           },
         ];
 
@@ -1239,6 +1254,7 @@
     state.comparedFiles.original = null;
     state.comparedFiles.modified = null;
     state.report = null;
+    state.visualFindings = null;
     state.visualMap.clear();
     state.visual.errorMessage = null;
     state.reviewedIds.clear();
@@ -1488,7 +1504,7 @@
     } catch (err) {
       if (runId === state.comparisonRunId) {
         state.visual.errorMessage =
-          "Không thể tải ảnh đối chiếu trực quan: " + (err && err.message ? err.message : "Lỗi kết nối");
+          "Không thể tải ảnh trang: " + (err && err.message ? err.message : "Lỗi kết nối");
       }
     } finally {
       if (runId === state.comparisonRunId) {
@@ -1594,6 +1610,7 @@
   function loadReportIntoState(report) {
     state.report = report;
     state.reportItems = projectReportItems(report);
+    state.visualFindings = indexVisualFindings(report, state.reportItems);
     state.visualMap.clear();
     const visuals = Array.isArray(report.visual_pages) ? report.visual_pages : [];
     visuals.forEach(function (vp) {
@@ -1634,6 +1651,7 @@
     const initialSlot = firstChangedSlot >= 0 ? firstChangedSlot : 0;
 
     const visualSlots = getVisualSlots();
+    visualSlots.forEach(getIndexedVisualFindings);
     const firstVisualDiffSlot = visualSlots.findIndex(function (p) {
       const vp = state.visualMap.get(visualKey(p.page_original, p.page_modified));
       return hasVisualDifference(vp) || Boolean(vp && (vp.size_mismatch || vp.diff_png_b64));
@@ -3527,7 +3545,7 @@
           "p",
           null,
           textVerified
-            ? "Hãy kiểm tra thêm tab Đối chiếu trực quan nếu có chữ ký hoặc con dấu."
+            ? "Hãy kiểm tra thêm tab Hình ảnh trang nếu có chữ ký hoặc con dấu."
             : "Kiểm tra văn bản chưa được xác nhận đầy đủ. Xem trạng thái từng bước ở phần kết quả."
         )
       );
@@ -3833,7 +3851,8 @@
     checkBtn.setAttribute("role", "checkbox");
     checkBtn.setAttribute("aria-checked", isReviewed ? "true" : "false");
     checkBtn.setAttribute("data-action", "toggle-review");
-    checkBtn.setAttribute("aria-label", "Đánh dấu đã xem " + (chg.entries ? formatChangeTitle(chg) : chg.id));
+    const orderNum = Number.isInteger(displayIndex) ? displayIndex + 1 : 1;
+    checkBtn.setAttribute("aria-label", "Đánh dấu đã xem điểm " + orderNum);
     checkBtn.title = isReviewed ? "Bỏ đánh dấu đã xem" : "Đánh dấu đã xem";
     checkBtn.addEventListener("click", function (event) {
       event.stopPropagation();
@@ -3847,12 +3866,10 @@
     const topRow = el("span", "change-item-top");
     topRow.appendChild(el("span", "badge risk-" + riskLevel, RISK_LABELS[riskLevel]));
     if (!chg.entries) topRow.appendChild(el("span", "change-page-tag", formatShortPageTag(chg)));
-    topRow.appendChild(el("span", "change-id", chg.id));
     if (isReviewed) {
       topRow.appendChild(el("span", "change-seen-tag", "✓ Đã xem"));
     }
 
-    const orderNum = Number.isInteger(displayIndex) ? displayIndex + 1 : 1;
     selectBtn.appendChild(topRow);
 
     const cType = chg.change_type || "replace";
@@ -4018,7 +4035,9 @@
     if (codes.length > 0) {
       const codeRow = el("div", "risk-codes-row");
       codes.forEach(function (code) {
-        codeRow.appendChild(el("span", "code-pill", code));
+        const label = Object.hasOwn(RISK_CODE_LABELS, code) ? RISK_CODE_LABELS[code] :
+          code.toLowerCase().replace(/_+/g, " ").trim().replace(/^./u, (letter) => letter.toUpperCase());
+        codeRow.appendChild(el("span", "code-pill", label || "Quy tắc khác"));
       });
       reasonWrap.appendChild(codeRow);
     }
@@ -4216,8 +4235,8 @@
     riskBadge.textContent = RISK_LABELS[riskLevel];
     byId("detail-meta-label").textContent = whitespaceActive ? "Khoảng trắng" : "Điểm ";
     counterEl.textContent = whitespaceActive ? "" : (activeIdx + 1) + " / " + list.length;
-    locationEl.textContent = group && !entry ? " · " + group.id : " · " +
-      (entry?.member ? formatGroupMember(entry) : formatPagePair(chg.page_original, chg.page_modified)) + " · " + chg.id;
+    locationEl.textContent = group && !entry ? "" : " · " +
+      (entry?.member ? formatGroupMember(entry) : formatPagePair(chg.page_original, chg.page_modified));
     titleEl.textContent = whitespaceActive ? "Khác biệt chỉ do khoảng trắng" : formatChangeTitle(group || chg);
 
     prevBtn.disabled = whitespaceActive || activeIdx <= 0;
@@ -4673,25 +4692,8 @@
   }
 
   function findPageDiffForVisualSlot(slot) {
-    if (!slot || !state.report || !Array.isArray(state.report.page_diffs)) {
-      return null;
-    }
-    const pOrig = hasPageNumber(slot.page_original) ? Number(slot.page_original) : null;
-    const pMod = hasPageNumber(slot.page_modified) ? Number(slot.page_modified) : null;
-    return (
-      state.report.page_diffs.find(function (pd) {
-        if (!pd) {
-          return false;
-        }
-        const pdOrig = hasPageNumber(pd.page_original) ? Number(pd.page_original) : null;
-        const pdMod = hasPageNumber(pd.page_modified) ? Number(pd.page_modified) : null;
-        return pdOrig === pOrig && pdMod === pMod;
-      }) ||
-      state.report.page_diffs.find(function (pd) {
-        return pd && pMod !== null && hasPageNumber(pd.page_modified) && Number(pd.page_modified) === pMod;
-      }) ||
-      null
-    );
+    if (!slot || !state.report) return null;
+    return state.report.page_diffs?.[getIndexedVisualFindings(slot).position] ?? null;
   }
 
   /* ---------------- Tab 2: Visual Page Diff (ADR-03, Visual.dc.html) ---------------- */
@@ -4850,61 +4852,81 @@
     return svg;
   }
 
-  function getChangesForVisualPage(page) {
-    if (!page || !state.report) {
-      return [];
-    }
-    const sorted = state.reportItems.main;
-    const pageDiff = findPageDiffForVisualSlot(page);
-    const slot = state.report.page_diffs.indexOf(pageDiff);
-    const pOrig = hasPageNumber(page.page_original) ? Number(page.page_original) : null;
-    const pMod = hasPageNumber(page.page_modified) ? Number(page.page_modified) : null;
+  function indexVisualFindings(report, items) {
     const previewOnly = isDocxTextOnlyReport();
-    const matched = [];
-
-    sorted.forEach(function (chg, idx) {
+    const positions = indexPageSlots(report.page_diffs || []);
+    const pages = new Map();
+    const originalChanges = new Map();
+    const modifiedChanges = new Map();
+    const groupedChanges = new Map();
+    const originalAnomalies = new Map();
+    const modifiedAnomalies = new Map();
+    const whitespaceSlots = new Set();
+    items.whitespace.forEach(({ slots }) => slots.forEach((slot) => whitespaceSlots.add(slot)));
+    function append(index, key, item) {
+      if (!hasPageNumber(key)) return;
+      if (!index.has(key)) index.set(key, []);
+      index.get(key).push(item);
+    }
+    items.main.forEach(function (chg, idx) {
+      const num = idx + 1;
       if (chg.entries) {
-        const entry = chg.entries.find((e) => e.slots.has(slot));
-        if (entry) matched.push({ chg: chg, num: idx + 1, evidence: entry });
+        const seen = new Set();
+        chg.entries.forEach(function (entry) {
+          entry.slots.forEach(function (position) {
+            if (seen.has(position)) return;
+            seen.add(position);
+            append(groupedChanges, position, { chg, num, evidence: entry });
+          });
+        });
         return;
       }
-      const cOrig = hasPageNumber(chg.page_original) ? Number(chg.page_original) : null;
-      const cMod = hasPageNumber(chg.page_modified) ? Number(chg.page_modified) : null;
-      const hit = chg.change_type === "moved"
-        ? (!previewOnly && pOrig !== null && cOrig === pOrig) || (pMod !== null && cMod === pMod)
-        : previewOnly
-        ? pMod !== null && cMod === pMod
-        : (pOrig !== null && cOrig === pOrig && pMod !== null && cMod === pMod) ||
-          (pMod !== null && cMod === pMod) ||
-          (pOrig !== null && cOrig === pOrig && cMod === null);
-      if (hit) {
-        matched.push({ chg: chg, num: idx + 1 });
+      const item = { chg, num };
+      append(modifiedChanges, chg.page_modified, item);
+      if (!previewOnly && (chg.change_type === "moved" || !hasPageNumber(chg.page_modified))) {
+        append(originalChanges, chg.page_original, item);
       }
     });
-    return matched;
+    const anomalies = Array.isArray(report.anomalies) ? report.anomalies : [];
+    anomalies.forEach(function (anomaly, order) {
+      if (!anomaly || anomaly.anomaly_type === "docx_track_changes") return;
+      const item = { anomaly, order };
+      if (anomaly.document_side !== "original") {
+        append(modifiedAnomalies, anomaly.page_num, item);
+      } else if (!previewOnly) {
+        append(originalAnomalies, anomaly.page_num, item);
+      }
+    });
+    return {
+      positions, pages, originalChanges, modifiedChanges, groupedChanges, originalAnomalies, modifiedAnomalies,
+      whitespaceSlots,
+    };
   }
 
-  function getAnomaliesForVisualPage(page, previewOnlyMode) {
-    if (!page || !state.report) {
-      return [];
-    }
-    const allAnomalies = Array.isArray(state.report.anomalies) ? state.report.anomalies : [];
-    const pOrig = hasPageNumber(page.page_original) ? Number(page.page_original) : null;
-    const pMod = hasPageNumber(page.page_modified) ? Number(page.page_modified) : null;
+  function getIndexedVisualFindings(page) {
+    const index = state.visualFindings;
+    const { page_original: orig, page_modified: mod } = page;
+    const key = visualKey(orig, mod);
+    if (index.pages.has(key)) return index.pages.get(key);
 
-    return allAnomalies.filter(function (anom) {
-      if (!anom || !hasPageNumber(anom.page_num)) {
-        return false;
-      }
-      const pNum = Number(anom.page_num);
-      if (anom.document_side === "original") {
-        if (previewOnlyMode) {
-          return false;
-        }
-        return pOrig !== null && pNum === pOrig;
-      }
-      return pMod !== null && pNum === pMod;
-    });
+    // Hybrid previews can introduce new page pairs as images load.
+    const position = index.positions.pair.get(key) ?? index.positions.modified.get(mod);
+    const changes = (index.originalChanges.get(orig) || []).concat(
+      index.modifiedChanges.get(mod) || [], index.groupedChanges.get(position) || []
+    );
+    const anomalies = (index.originalAnomalies.get(orig) || []).concat(index.modifiedAnomalies.get(mod) || []);
+    const findings = {
+      position,
+      pageChanges: Array.from(new Set(changes)).sort((a, b) => a.num - b.num),
+      pageAnomalies: anomalies.sort((a, b) => a.order - b.order).map((item) => item.anomaly),
+      hasWhitespace: index.whitespaceSlots.has(position),
+    };
+    index.pages.set(key, findings);
+    return findings;
+  }
+
+  function getChangesForVisualPage(page) {
+    return getIndexedVisualFindings(page).pageChanges;
   }
 
   function openChangeFromVisual(chg, evidence) {
@@ -4947,7 +4969,18 @@
     renderAnomaliesTab();
   }
 
-  function renderVisualRegionsSidebar(page, visual, boxes, previewOnlyMode) {
+  function getVisualPageFindings(page, visual, previewOnlyMode) {
+    const visualBoxes = previewOnlyMode ? [] : getNormalizedDiffBoxes(visual);
+    const { pageChanges, pageAnomalies, hasWhitespace } = getIndexedVisualFindings(page);
+    const totalRegions = visualBoxes.length + pageChanges.length + pageAnomalies.length;
+    const label = previewOnlyMode ? [
+      pageChanges.length ? pageChanges.length + " thay đổi chữ" : "",
+      pageAnomalies.length ? pageAnomalies.length + " bất thường" : "",
+    ].filter(Boolean).join(", ") : totalRegions + " vùng khác biệt";
+    return { visualBoxes, pageChanges, pageAnomalies, hasWhitespace, totalRegions, label };
+  }
+
+  function renderVisualRegionsSidebar(page, visual, findings, previewOnlyMode) {
     const titleEl = byId("visual-regions-title");
     const hintEl = byId("visual-regions-hint");
     const listEl = byId("visual-regions-list");
@@ -4960,25 +4993,8 @@
     }
 
     const pageLabel = formatPagePair(page.page_original, page.page_modified);
-    const pageChanges = getChangesForVisualPage(page);
-    const pageAnomalies = getAnomaliesForVisualPage(page, previewOnlyMode);
-    const visualBoxes = previewOnlyMode ? [] : boxes;
-    const totalRegions = visualBoxes.length + pageChanges.length + pageAnomalies.length;
-
-    if (previewOnlyMode) {
-      if (pageChanges.length > 0 && pageAnomalies.length > 0) {
-        titleEl.textContent =
-          pageLabel + " · " + pageChanges.length + " thay đổi chữ, " + pageAnomalies.length + " bất thường";
-      } else if (pageChanges.length > 0) {
-        titleEl.textContent = pageLabel + " · " + pageChanges.length + " thay đổi chữ";
-      } else if (pageAnomalies.length > 0) {
-        titleEl.textContent = pageLabel + " · " + pageAnomalies.length + " bất thường";
-      } else {
-        titleEl.textContent = pageLabel + " · Không có thay đổi chữ";
-      }
-    } else {
-      titleEl.textContent = pageLabel + " · " + totalRegions + " vùng khác biệt";
-    }
+    const { visualBoxes, pageChanges, pageAnomalies, hasWhitespace, totalRegions, label } = findings;
+    titleEl.textContent = pageLabel + " · " + (label || "Không có thay đổi chữ");
     hintEl.textContent = previewOnlyMode
       ? "Bấm một mục để chuyển tới vị trí chi tiết tương ứng."
       : "Bấm một vùng để làm nổi trên ảnh.";
@@ -4987,12 +5003,7 @@
       let msg = "Trang này chưa ghi nhận vùng khác biệt nào.";
       if (previewOnlyMode) {
         const pageDiff = findPageDiffForVisualSlot(page);
-        const slot = state.report && Array.isArray(state.report.page_diffs)
-          ? state.report.page_diffs.indexOf(pageDiff)
-          : -1;
-        const hasWsOnly =
-          (slot >= 0 && state.reportItems && state.reportItems.whitespace.some(function (e) { return e.slots.has(slot); })) ||
-          Number(pageDiff && pageDiff.change_count || 0) > 0;
+        const hasWsOnly = hasWhitespace || Number(pageDiff?.change_count || 0) > 0;
         msg = hasWsOnly
           ? "Trang này không có thay đổi nội dung (chỉ có khác biệt khoảng trắng/định dạng)."
           : "Trang này không có thay đổi văn bản nào.";
@@ -5253,8 +5264,8 @@
 
     if (pageDiffs.length === 0) {
       loadBtn.disabled = true;
-      stage.appendChild(el("div", "empty-box", "Không có trang PDF để đối chiếu trực quan."));
-      renderVisualRegionsSidebar(null, null, [], previewOnlyMode);
+      stage.appendChild(el("div", "empty-box", "Không có trang PDF để hiển thị ảnh."));
+      renderVisualRegionsSidebar(null, null, null, previewOnlyMode);
       return;
     }
 
@@ -5262,28 +5273,15 @@
     state.visual.slotIndex = safeSlot;
     byId("select-visual-page").value = String(safeSlot);
 
+    let selectedFindings;
     pageDiffs.forEach(function (pd, idx) {
       const vp = state.visualMap.get(visualKey(pd.page_original, pd.page_modified));
       const baseLabel = formatVisualChipLabel(pd, idx, previewOnlyMode);
-      let hasDiff = false;
-      let subLabel = "";
-      if (previewOnlyMode) {
-        const textChangeCount = getChangesForVisualPage(pd).length;
-        const pageAnomCount = getAnomaliesForVisualPage(pd, true).length;
-        hasDiff = textChangeCount > 0 || pageAnomCount > 0;
-        if (textChangeCount > 0) {
-          subLabel = textChangeCount + " thay đổi chữ";
-        } else if (pageAnomCount > 0) {
-          subLabel = pageAnomCount + " bất thường";
-        }
-      } else {
-        const boxCount = getNormalizedDiffBoxes(vp).length;
-        const changeCount = Number(pd.change_count || 0);
-        const regionCount = boxCount > 0 ? boxCount : changeCount;
-        hasDiff =
-          hasVisualDifference(vp) || (vp && vp.size_mismatch) || pd.status !== "matched" || boxCount > 0;
-        subLabel = regionCount > 0 ? regionCount + " vùng" : hasDiff ? "Có đổi" : "";
-      }
+      const findings = getVisualPageFindings(pd, vp, previewOnlyMode);
+      if (idx === safeSlot) selectedFindings = findings;
+      const hasDiff = findings.totalRegions > 0 || (!previewOnlyMode &&
+        (hasVisualDifference(vp) || vp?.size_mismatch || pd.status !== "matched"));
+      const subLabel = findings.totalRegions > 0 ? findings.label : hasDiff ? "Có đổi" : "";
       const chip = el("button", "page-chip" + (hasDiff ? " has-diff" : "") + (idx === safeSlot ? " is-active" : ""));
       chip.type = "button";
       chip.setAttribute("aria-pressed", idx === safeSlot ? "true" : "false");
@@ -5306,7 +5304,7 @@
     const page = pageDiffs[safeSlot];
     const key = visualKey(page.page_original, page.page_modified);
     const visual = state.visualMap.get(key) || null;
-    const boxes = getNormalizedDiffBoxes(visual);
+    const boxes = selectedFindings.visualBoxes;
     const isLoadingThis = state.visualRequests.has(key);
 
     if (state.visual.selectedBoxIdx !== null && state.visual.selectedBoxIdx >= boxes.length) {
@@ -5376,7 +5374,7 @@
     const pageDiff = findPageDiffForVisualSlot(page);
     if (pageDiff) {
       if (previewOnlyMode) {
-        const pageTextChangesCount = getChangesForVisualPage(page).length;
+        const pageTextChangesCount = selectedFindings.pageChanges.length;
         if (pageTextChangesCount > 0) {
           statusStrip.appendChild(
             el("span", "page-summary-metric tabular-nums", "Văn bản: " + pageTextChangesCount + " thay đổi chữ")
@@ -5418,7 +5416,7 @@
       }
     }
 
-    renderVisualRegionsSidebar(page, visual, boxes, previewOnlyMode);
+    renderVisualRegionsSidebar(page, visual, selectedFindings, previewOnlyMode);
 
     if (state.visual.errorMessage) {
       const errBox = el("div", "warning-banner", state.visual.errorMessage);
@@ -5429,7 +5427,7 @@
       const loadingBox = el("div", "visual-placeholder");
       loadingBox.appendChild(el("div", "spinner"));
       loadingBox.appendChild(
-        el("h3", null, previewOnlyMode ? "Đang dựng ảnh xem trước PDF trả về..." : "Đang dựng ảnh đối chiếu trực quan...")
+        el("h3", null, previewOnlyMode ? "Đang dựng ảnh xem trước PDF trả về..." : "Đang dựng ảnh trang để đối chiếu...")
       );
       loadingBox.appendChild(
         el(
@@ -5690,7 +5688,7 @@
 
   function formatAnomalyPage(anom, meta) {
     const kind = anom.amount_words?.location_kind;
-    if (kind === "word_text") return "Văn bản Word";
+    if (kind === "word_text" || anom.anomaly_type === "docx_track_changes") return "Văn bản Word";
     if (kind === "converted_pdf") return "Trang " + anom.page_num + " của bản dựng Word";
     const isWordXml = anom.document_side === "original" && meta && meta.comparison_mode === "docx_vs_pdf";
     return isWordXml ? "XML Word (mục " + anom.page_num + ")" : "Trang " + anom.page_num;
@@ -5702,14 +5700,14 @@
     }
     const sideLabel = anom.amount_words ? (anom.document_side === "original" ? "Bản A" : "Bản B") :
       getSideDisplayLabel(anom.document_side, meta);
-    return sideLabel + " · " + formatAnomalyPage(anom, meta) + " · " + anom.id;
+    return sideLabel + " · " + formatAnomalyPage(anom, meta);
   }
 
   function findVisualSlotIndexForAnomaly(anom) {
     if (!anom || !hasPageNumber(anom.page_num)) {
       return -1;
     }
-    if (anom.amount_words?.location_kind === "word_text") return -1;
+    if (anom.amount_words?.location_kind === "word_text" || anom.anomaly_type === "docx_track_changes") return -1;
     if (anom.document_side === "original" && isDocxTextOnlyReport()) {
       return -1;
     }
@@ -5808,7 +5806,6 @@
     const topRow = el("span", "anomaly-item-top");
     topRow.appendChild(el("span", "badge risk-" + riskLevel, RISK_LABELS[riskLevel]));
     topRow.appendChild(el("span", "anomaly-item-loc", formatAnomalyLocationShort(anom, meta)));
-    topRow.appendChild(el("span", "anomaly-item-id", anom.id));
 
     const typeLabel = ANOMALY_TYPE_LABELS[anom.anomaly_type] || anom.anomaly_type;
     const typeEl = el("span", "anomaly-item-type", typeLabel);
@@ -6008,6 +6005,8 @@
         return false;
       }
       return true;
+    }).sort(function (a, b) {
+      return (RISK_ORDER[a.risk_level] ?? RISK_ORDER.medium) - (RISK_ORDER[b.risk_level] ?? RISK_ORDER.medium);
     });
 
     state.anomalyDetail.currentFiltered = filtered;

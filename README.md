@@ -98,8 +98,8 @@ Giao diện Web UI chạy cục bộ tại `http://127.0.0.1:8000` hỗ trợ k�
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <p align="center"><strong>Tab 3 — Đối chiếu trực quan 1:1</strong></p>
-      <img src="docs/assets/ui-visual-diff.png" alt="Tab 3 Đối chiếu trực quan hiển thị 3 khung Bản PDF Gốc, Bản PDF Trả về có con dấu chữ ký và Overlay khác biệt 3 màu" width="100%" />
+      <p align="center"><strong>Tab 3 — Hình ảnh trang (đối chiếu trực quan 1:1)</strong></p>
+      <img src="docs/assets/ui-visual-diff.png" alt="Tab 3 Hình ảnh trang hiển thị 3 khung Bản PDF Gốc, Bản PDF Trả về có con dấu chữ ký và Overlay khác biệt 3 màu" width="100%" />
       <p><sub>Hiển thị 3 khung song song: <strong>Bản PDF Gốc</strong> · <strong>Bản PDF Trả về</strong> (có con dấu đỏ/chữ ký xanh) · <strong>Overlay</strong> tô màu đỏ/xanh/vàng tại các vùng sai lệch pixel.</sub></p>
     </td>
     <td width="50%" valign="top">

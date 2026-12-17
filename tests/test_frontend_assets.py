@@ -1469,12 +1469,15 @@ function makeBaseReport(overrides) {
     })),
   });
   await runWithReport(ux5SortReport);
-  const renderedIds = elementsById.get("changes-list").querySelectorAll(".change-id").map((n) => n.textContent);
+  const renderedChanges = elementsById.get("changes-list").querySelectorAll(".change-card");
+  const renderedIds = renderedChanges.map((n) => n.getAttribute("data-change-id"));
   assert.deepStrictEqual(
     renderedIds,
     ["chg-2", "chg-10", "chg-1000", "chg-9999", "chg-10000"],
     "UX-5a: chg.id must sort numerically (chg-10000 after chg-9999)"
   );
+  assert.ok(renderedChanges.every((card) => !card.textContent.includes(card.getAttribute("data-change-id"))));
+  assert.doesNotMatch(elementsById.get("detail-meta-location").textContent, /chg-/);
 
   // === UX-5b: Batch pagination for large filtered change lists (> 50 cards) ===
   const manyChanges = [];
@@ -1923,7 +1926,15 @@ function makeBaseReport(overrides) {
   assert.strictEqual(elementsById.get("anomalies-workspace").classList.contains("hidden"), false);
   const anomItems = elementsById.get("anomalies-list").querySelectorAll(".anomaly-item-btn");
   assert.strictEqual(anomItems.length, 2, "T2 Tab 4: renders 2 anomaly items in master list");
+  assert.ok(anomItems.every((item) => !item.textContent.includes(item.getAttribute("data-anomaly-id"))));
+  assert.doesNotMatch(elementsById.get("anomaly-detail-location").textContent, /anom-/);
   assert.strictEqual(anomItems[0].getAttribute("aria-current"), "true");
+  assert.strictEqual(elementsById.get("anomaly-detail-title").textContent, "Chữ ẩn trong Word (w:vanish / webHidden)");
+  assert.ok(elementsById.get("anomaly-detail-location").textContent.includes("XML Word (mục 1)"));
+  assert.strictEqual(elementsById.get("anomaly-detail-footer").classList.contains("hidden"), true, "T2 Tab 4: hides visual jump button for Word XML anomaly");
+
+  // Next anomaly -> PDF page with a jump target and detailed evidence.
+  elementsById.get("btn-anomaly-next").click();
   assert.strictEqual(elementsById.get("anomaly-detail-title").textContent, "Ký tự Unicode vô hình");
   const anomDetailBody = elementsById.get("anomaly-detail-body");
   assert.strictEqual(anomDetailBody.querySelector(".anomaly-invis-mark").textContent, "⟨U+200B⟩", "T2 Tab 4: highlights U+200B in detail snippet");
@@ -1931,14 +1942,8 @@ function makeBaseReport(overrides) {
   assert.ok(anomDetailBody.textContent.includes("12.5, 44.0, 120.2, 58.0"), "T2 Tab 4: renders bbox coordinates");
   assert.strictEqual(elementsById.get("anomaly-detail-footer").classList.contains("hidden"), false, "T2 Tab 4: shows visual jump button for PDF page");
 
-  // Next anomaly -> Word XML (no PDF page -> footer hidden, location says XML Word)
-  elementsById.get("btn-anomaly-next").click();
-  assert.strictEqual(elementsById.get("anomaly-detail-title").textContent, "Chữ ẩn trong Word (w:vanish / webHidden)");
-  assert.ok(elementsById.get("anomaly-detail-location").textContent.includes("XML Word (mục 1)"));
-  assert.strictEqual(elementsById.get("anomaly-detail-footer").classList.contains("hidden"), true, "T2 Tab 4: hides visual jump button for Word XML anomaly");
-
-  // Clicking first anomaly sets mobile detail state; #btn-anomaly-back clears it; jumping to visual selects page slot 1
-  anomItems[0].click();
+  // Clicking the PDF anomaly sets mobile detail state; back clears it.
+  anomItems[1].click();
   assert.strictEqual(elementsById.get("anomalies-workspace").classList.contains("is-mobile-detail"), true);
   elementsById.get("btn-anomaly-back").click();
   assert.strictEqual(elementsById.get("anomalies-workspace").classList.contains("is-mobile-detail"), false);
@@ -2055,6 +2060,9 @@ function makeBaseReport(overrides) {
 
   // Sidebar #visual-regions-aside lists 2 visual boxes + 2 text changes + 1 anomaly = 5 regions (no removed "Xem trong văn bản" sub-buttons)
   assert.ok(elementsById.get("visual-regions-title").textContent.includes("5 vùng khác biệt"), "Visual Sidebar: counts visual + text + anomaly regions");
+  const activeChip = elementsById.get("visual-page-chips").querySelector(".is-active");
+  assert.strictEqual(activeChip.querySelector(".page-chip-sub").textContent, "· 5 vùng khác biệt");
+  assert.strictEqual(activeChip.getAttribute("aria-label"), elementsById.get("visual-regions-title").textContent);
   const sidebarList = elementsById.get("visual-regions-list");
   assert.strictEqual(sidebarList.querySelectorAll(".reg-sub-btn").length, 0, "Visual Sidebar: removed 'Xem trong văn bản' sub-buttons");
   const boxRegionBtns = sidebarList.querySelectorAll("[data-visual-box-idx]");
@@ -2157,9 +2165,17 @@ function makeBaseReport(overrides) {
   assert.strictEqual(curtainBadge.textContent, "0% Gốc · 100% Trả về");
 
   // Page 2 (missing original_png_b64) in Curtain mode shows clean fallback notice instead of broken overlay
+  let anomalyPageReads = 0;
+  Object.defineProperty(visualTabReport.anomalies[0], "page_num", {
+    get() { anomalyPageReads += 1; return 1; },
+  });
   const visSelect = elementsById.get("select-visual-page");
   visSelect.value = "1";
   visSelect.dispatchEvent({ type: "change" });
+  assert.strictEqual(anomalyPageReads, 0, "Page switches reuse indexed findings for the chips");
+  assert.match(elementsById.get("visual-regions-title").textContent, /0 vùng khác biệt/);
+  assert.strictEqual(elementsById.get("visual-page-chips").querySelector(".page-chip-sub").textContent,
+    "· 5 vùng khác biệt");
   assert.strictEqual(visualStage.querySelector(".curtain-stage"), null);
   assert.ok(visualStage.querySelector(".empty-box"), "Tab 3 Curtain: shows friendly notice when one side image is missing");
 
@@ -3545,7 +3561,8 @@ function selectFiles(origFile, modFile) {
     change_type: index === 0 ? "insert" : "page_added",
     modified_text: index === 0 ? "Ký\u00A0bởi " + xssStr : "Nội dung phụ lục " + modified,
     context_before: "Ngữ\u00A0cảnh", risk_level: index === 0 ? "critical" : "high",
-    risk_codes: ["CHILD_RISK"], risk_reasons: ["Lý do của mục con"],
+    risk_codes: ["PARTY_OR_BANK_CHANGED", "SUBSTANTIAL_CLAUSE_CHANGE", "CHILD_RISK"],
+    risk_reasons: ["Lý do của mục con"],
   }));
   const movedText = "Điều\u00A0khoản được chuyển tới vị trí mới trong văn bản.";
   const moved = {
@@ -3596,6 +3613,8 @@ function selectFiles(origFile, modFile) {
   assert.strictEqual(elementsById.get("legend-count-critical").textContent, "1");
   assert.strictEqual(elementsById.get("legend-count-high").textContent, "0");
   assert.match(changesList.textContent, /Trang 7–12 chỉ có trong bản B/);
+  assert.doesNotMatch(changesList.textContent, /group-b|chg-group-/);
+  assert.doesNotMatch(elementsById.get("detail-meta-location").textContent, /group-b/);
   assert.match(changesList.textContent, /Trang 7 có phần nội dung trùng/);
   assert.match(detailBody.textContent, /Trang 7 · Trang ký số/);
   assert.match(detailBody.textContent, /Trang 8 · Phụ lục/);
@@ -3610,7 +3629,9 @@ function selectFiles(origFile, modFile) {
   assert.strictEqual(changesList.querySelectorAll(".change-card").length, 1);
   groupItems()[0].click();
   assert.strictEqual(mockDocument.activeElement, title);
-  assert.match(detailBody.textContent, /CHILD_RISK/);
+  assert.deepStrictEqual(detailBody.querySelectorAll(".code-pill").map((pill) => pill.textContent),
+    ["Đổi bên/ngân hàng/MST", "Sửa điều khoản lớn", "Child risk"]);
+  assert.doesNotMatch(elementsById.get("detail-meta-location").textContent, /chg-group-/);
   assert.match(detailBody.textContent, /Lý do của mục con/);
   elementsById.get("btn-detail-review").click();
   assert.strictEqual(elementsById.get("review-progress-text").textContent, "Đã xem 1 / 1 điểm");
@@ -3718,6 +3739,38 @@ function selectFiles(origFile, modFile) {
   elementsById.get("tab-anomalies").click();
   assert.match(elementsById.get("anomaly-detail-location").textContent, /Bản A · Văn bản Word/);
   assert.strictEqual(elementsById.get("btn-anomaly-jump-visual").disabled, true);
+
+  const trackChangesReport = makeBaseReport({
+    verdict: "HIGH_RISK_ALERT",
+    metadata: { ...makeBaseReport({}).metadata, comparison_mode: "docx_via_pdf", original_format: "docx" },
+    page_diffs: groupedSlots.slice(0, 1),
+    page_groups: [],
+    anomalies: [{
+      id: "anom-0001", document_side: "original", page_num: 1, risk_level: "high",
+      anomaly_type: "docx_track_changes", description: "File Word còn 230 thay đổi Track Changes chưa chấp nhận",
+    }],
+  });
+  await submitReport(trackChangesReport);
+  assert.strictEqual(elementsById.get("tab-badge-anomalies").textContent, "1");
+  assert.match(elementsById.get("verdict-label").textContent, /1 bất thường/);
+  assert.match(elementsById.get("anomaly-detail-location").textContent, /Văn bản Word/);
+  assert.strictEqual(elementsById.get("btn-anomaly-jump-visual").disabled, true);
+  assert.match(changesList.textContent, /Hãy kiểm tra thêm tab Hình ảnh trang/);
+  assert.strictEqual(elementsById.get("visual-regions-list").querySelector(".reg-anomaly"), null);
+
+  const trackChanges = trackChangesReport.anomalies[0];
+  const comments = ["0004", "0002"].map((suffix) => ({
+    ...trackChanges, id: "anom-" + suffix, anomaly_type: "docx_hidden_comment", risk_level: "medium",
+  }));
+  const low = { ...comments[0], id: "anom-0005", risk_level: "low" };
+  const critical = { ...comments[0], id: "anom-0003", risk_level: "critical" };
+  const mixedAnomalies = [low, ...comments, trackChanges, critical];
+  await submitReport({ ...trackChangesReport, anomalies: mixedAnomalies });
+  const anomalyItems = elementsById.get("anomalies-list").querySelectorAll(".anomaly-item-btn");
+  assert.deepStrictEqual(anomalyItems.map((item) => item.getAttribute("data-anomaly-id")),
+    ["anom-0003", "anom-0001", "anom-0004", "anom-0002", "anom-0005"]);
+  assert.deepStrictEqual(mixedAnomalies.map((anomaly) => anomaly.id),
+    ["anom-0005", "anom-0004", "anom-0002", "anom-0001", "anom-0003"]);
 
   // Network error on submit
   compareHandler = async () => { throw new TypeError("Failed to fetch"); };
@@ -4295,6 +4348,12 @@ vm.runInContext(jsCode, sandbox);
     )
     assert proc.returncode == 0, f"WIN-UI-FIX Node VM tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "ALL_WIN_UI_FIX_VM_TESTS_PASSED" in proc.stdout
+
+
+def test_visual_tab_uses_current_name(assets: dict[str, str]) -> None:
+    assert "Hãy kiểm tra thêm tab Hình ảnh trang" in assets["js"]
+    assert "Đối chiếu trực quan" not in assets["js"]
+    assert "Đối chiếu trực quan" not in assets["html"]
 
 
 def test_ui_r2_static_contracts(

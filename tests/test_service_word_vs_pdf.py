@@ -20,6 +20,7 @@ from pdf_checker.docx_converter import DocxConversionResult
 from pdf_checker.models import (
     AnomalyType,
     ChangeType,
+    ComparisonReport,
     DocxMode,
     ExtractionMethod,
     OcrMode,
@@ -1281,12 +1282,42 @@ class TestUnsafeDocxConversionSecurityGate:
 
 
 class TestBugH4AndBugM4WordFlows:
-    def test_docx_over_200_track_changes_propagates_hidden_text_incomplete_in_both_tiers(
+    def test_hybrid_identical_pdfs_alert_on_paragraph_mark_moves(self, make_digital_pdf: Any) -> None:
+        clause = "Terms remain exactly the same."
+        docx_bytes = _build_docx_from_body(
+            '<w:p><w:pPr><w:rPr><w:moveFrom w:id="1" w:author="Reviewer"/></w:rPr></w:pPr></w:p>'
+            '<w:p><w:pPr><w:rPr><w:moveTo w:id="2" w:author="Reviewer"/></w:rPr></w:pPr></w:p>'
+            f"<w:p><w:r><w:t>{clause}</w:t></w:r></w:p>"
+        )
+        pdf_bytes = make_digital_pdf([clause])
+        service = ComparisonService()
+
+        report = service.compare_hybrid_with_converted_pdf(
+            service.inspect_docx_bytes(docx_bytes),
+            pdf_bytes,
+            pdf_bytes,
+            orig_name="paragraph_moves.docx",
+            mod_name="returned.pdf",
+            ocr_mode=OcrMode.OFF,
+            visual_scope=VisualScope.CHANGED_ONLY,
+            visual_dpi=72,
+        )
+
+        assert report.metadata.comparison_mode == "docx_via_pdf"
+        assert report.metadata.checks.hidden_text_incomplete is False
+        assert report.verdict is Verdict.HIGH_RISK_ALERT
+        assert report.risk_summary.anomaly_count == 1
+        anomaly, = report.anomalies
+        assert anomaly.anomaly_type is AnomalyType.DOCX_TRACK_CHANGES
+        assert anomaly.risk_level is RiskLevel.HIGH
+        assert "2 thay đổi Track Changes chưa chấp nhận (1 chèn, 1 xoá)" in anomaly.description
+        assert "Reviewer" in anomaly.description
+        assert anomaly.snippet == ""
+
+    def test_docx_over_200_track_changes_group_in_both_tiers_and_exports(
         self,
-        monkeypatch: pytest.MonkeyPatch,
         make_digital_pdf: Any,
     ) -> None:
-        # 120 insertions + 110 deletions = 230 Track Changes (> 200 cap)
         ins_xml = "".join(
             f'<w:p><w:ins w:id="{idx}" w:author="Reviewer"><w:r><w:t>Mục chèn {idx}.</w:t></w:r></w:ins></w:p>'
             for idx in range(1, 121)
@@ -1295,9 +1326,14 @@ class TestBugH4AndBugM4WordFlows:
             f'<w:p><w:del w:id="{idx}" w:author="Reviewer"><w:r><w:delText>Mục xóa {idx}.</w:delText></w:r></w:del></w:p>'
             for idx in range(121, 231)
         )
-        docx_bytes = _build_docx_from_body(ins_xml + del_xml)
-        matching_lines = "\n".join(f"Mục chèn {idx}." for idx in range(1, 121))
-        matching_pdf = make_digital_pdf([matching_lines])
+        docx_bytes = _build_docx_from_body(
+            '<w:p><w:pPr><w:rPr><w:del w:id="231" w:author="Other reviewer" '
+            'w:date="2026-12-17T08:00:00Z"/></w:rPr></w:pPr></w:p>' + ins_xml + del_xml
+        )
+        matching_lines = [f"Mục chèn {idx}." for idx in range(1, 121)]
+        matching_pdf = make_digital_pdf([
+            "\n".join(matching_lines[start:start + 24]) for start in range(0, len(matching_lines), 24)
+        ])
 
         svc = ComparisonService()
 
@@ -1312,38 +1348,39 @@ class TestBugH4AndBugM4WordFlows:
             visual_scope=VisualScope.NONE,
         )
         assert report_t2.metadata.comparison_mode == "docx_vs_pdf"
-        assert report_t2.metadata.checks.hidden_text_incomplete is True
-        assert report_t2.metadata.checks.incomplete is True
-        assert report_t2.metadata.incomplete is True
-        assert any("200" in w and "Track Changes" in w for w in report_t2.metadata.warnings)
-        assert "chưa hoàn tất kiểm tra văn bản ẩn" in report_t2.verdict_summary
 
         # Tier 1 (docx_via_pdf / compare_hybrid_with_converted_pdf)
-        monkeypatch.setattr(
-            service_module,
-            "convert_docx_to_pdf",
-            lambda *args, **kwargs: DocxConversionResult(
-                success=True,
-                engine="libreoffice",
-                pdf_bytes=matching_pdf,
-            ),
-        )
-        report_t1 = svc.compare_bytes(
-            docx_bytes,
+        report_t1 = svc.compare_hybrid_with_converted_pdf(
+            svc.inspect_docx_bytes(docx_bytes),
+            matching_pdf,
             matching_pdf,
             orig_name="many_revisions.docx",
             mod_name="returned.pdf",
-            docx_mode=DocxMode.AUTO,
             ocr_mode=OcrMode.OFF,
             visual_scope=VisualScope.CHANGED_ONLY,
             visual_dpi=72,
         )
         assert report_t1.metadata.comparison_mode == "docx_via_pdf"
-        assert report_t1.metadata.checks.hidden_text_incomplete is True
-        assert report_t1.metadata.checks.incomplete is True
-        assert report_t1.metadata.incomplete is True
-        assert any("200" in w and "Track Changes" in w for w in report_t1.metadata.warnings)
-        assert "chưa hoàn tất kiểm tra văn bản ẩn" in report_t1.verdict_summary
+
+        for report in (report_t1, report_t2):
+            parsed = ComparisonReport.model_validate_json(reporter_module.render_json_report(report))
+            assert parsed.risk_summary.anomaly_count == 1
+            assert parsed.metadata.checks.hidden_text_incomplete is False
+            assert parsed.verdict is Verdict.HIGH_RISK_ALERT
+            assert "1 dấu hiệu văn bản ẩn/đánh lừa rủi ro cao" in parsed.verdict_summary
+            anomaly, = parsed.anomalies
+            assert anomaly.id == "anom-0001"
+            assert anomaly.anomaly_type is AnomalyType.DOCX_TRACK_CHANGES
+            assert anomaly.risk_level is RiskLevel.HIGH
+            assert "231 thay đổi Track Changes chưa chấp nhận (120 chèn, 111 xoá)" in anomaly.description
+            assert "Other reviewer" in anomaly.description and "2026-12-17T08:00:00Z" in anomaly.description
+            assert anomaly.snippet == "Mục chèn 1. · Mục chèn 2. · Mục chèn 3."
+
+            rendered_html = reporter_module.render_html_report(report)
+            assert "Chữ ẩn &amp; ký tự lạ (1)" in rendered_html
+            assert rendered_html.count(anomaly.description) == 1
+            assert rendered_html.count(anomaly.snippet) == 1
+            assert "w:pPr/w:rPr/w:del" not in rendered_html
 
     def test_docx_result_hidden_text_incomplete_propagates_directly_to_both_tiers(
         self,

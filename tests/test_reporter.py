@@ -1312,7 +1312,7 @@ class TestDocxHtmlAndJsonReports:
                 assert not attr_name.startswith("on"), f"Event handler {attr_name} found on <{tag}>"
 
     @pytest.mark.parametrize("comparison_mode", ["docx_vs_pdf", "docx_via_pdf"])
-    def test_docx_original_anomalies_use_xml_word_location_label_and_pdf_keeps_trang(
+    def test_docx_report_distinguishes_document_level_word_and_pdf_page_locations(
         self,
         comparison_mode: str,
     ) -> None:
@@ -1344,7 +1344,7 @@ class TestDocxHtmlAndJsonReports:
                 total_deleted_chars=0,
                 total_inserted_chars=0,
             ),
-            risk_summary=RiskSummary(critical=1, high=1, anomaly_count=2, total_changes=0),
+            risk_summary=RiskSummary(critical=2, high=1, anomaly_count=3, total_changes=0),
             page_diffs=[],
             changes=[],
             anomalies=[
@@ -1356,6 +1356,15 @@ class TestDocxHtmlAndJsonReports:
                     risk_level=RiskLevel.HIGH,
                     description="Tài liệu Word còn chứa Track Changes chưa duyệt.",
                     snippet="phí phạt 15%",
+                ),
+                HiddenTextAnomaly(
+                    id="anom-docx-2",
+                    document_side="original",
+                    page_num=1,
+                    anomaly_type=AnomalyType.DOCX_VANISHED_TEXT,
+                    risk_level=RiskLevel.CRITICAL,
+                    description="Phát hiện chữ ẩn trong Word.",
+                    snippet="điều khoản ẩn trong Word",
                 ),
                 HiddenTextAnomaly(
                     id="anom-pdf-2",
@@ -1371,6 +1380,7 @@ class TestDocxHtmlAndJsonReports:
         )
 
         doc = render_html_report(report)
+        assert "<td>Word Gốc (.docx)</td><td>Văn bản Word</td>" in doc
         assert "<td>Word Gốc (.docx)</td><td>XML Word (mục 1)</td>" in doc
         assert "<td>Word Gốc (.docx)</td><td>Trang 1</td>" not in doc
         assert "<td>PDF Đối chiếu</td><td>Trang 2</td>" in doc

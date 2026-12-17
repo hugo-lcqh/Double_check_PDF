@@ -298,7 +298,7 @@
           <li id="step-1" class="progress-step is-active">1. Kiểm tra định dạng &amp; đọc trang PDF</li>
           <li id="step-2" class="progress-step">2. Quét chữ ẩn, font siêu nhỏ &amp; Unicode</li>
           <li id="step-3" class="progress-step">3. Đối chiếu từng ký tự &amp; chấm điểm rủi ro</li>
-          <li id="step-4" class="progress-step">4. Dựng ảnh đối chiếu trực quan</li>
+          <li id="step-4" class="progress-step">4. Dựng ảnh trang để đối chiếu</li>
         </ol>
         <button type="button" id="btn-cancel-compare" class="btn btn-secondary">Hủy đối chiếu</button>
       </div>
@@ -576,7 +576,7 @@
               <div class="visual-toolbar-controls">
                 <div class="visual-page-select-wrap">
                   <label for="select-visual-page" class="sr-only">Chọn trang trực quan</label>
-                  <select id="select-visual-page" class="toolbar-select visual-page-select" aria-label="Chọn trang đối chiếu trực quan"></select>
+                  <select id="select-visual-page" class="toolbar-select visual-page-select" aria-label="Chọn trang để xem ảnh"></select>
                 </div>
 
                 <div id="visual-layout-group" class="seg" role="group" aria-label="Cách xem hình ảnh trang">
@@ -609,7 +609,7 @@
           <div class="visual-workspace">
             <section class="visual-canvas-panel" aria-label="Ảnh trang">
               <div id="visual-stage" class="visual-stage" data-visual-zoom="fit"></div>
-              <div id="visual-legend" class="visual-legend" aria-label="Chú giải màu sắc ảnh đối chiếu trực quan">
+              <div id="visual-legend" class="visual-legend" aria-label="Chú giải màu sắc ảnh đối chiếu">
                 <span class="legend-item"><span class="legend-swatch swatch-del" aria-hidden="true"></span> vùng ở A đã bị đổi</span>
                 <span class="legend-item"><span class="legend-swatch swatch-ins" aria-hidden="true"></span> vùng mới / đã đổi ở B</span>
                 <span class="legend-item"><span class="legend-swatch swatch-mod" aria-hidden="true"></span> khác nhau khi chồng 2 trang</span>

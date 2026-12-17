@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import PurePosixPath
@@ -70,6 +71,7 @@ DOCX_MAX_DOM_DEPTH: int = DOCX_MAX_XML_DEPTH
 WHITE_BG_RGB: int = 0xFFFFFF
 
 _ALL_SPECIAL_FORMAT_CHARS: frozenset[str] = BIDI_OVERRIDE_CHARS | INVISIBLE_UNICODE_CHARS
+_REVISION_EXCERPT_LENGTH = 48
 _HEX_RGB_RE = re.compile(r"^#?([0-9a-fA-F]{6})\Z")
 _HEADER_FOOTER_PATH_RE = re.compile(r"^word/(?:header|footer)[^/]*\.xml\Z", re.IGNORECASE)
 _PAGE_FIELD_RE = re.compile(r"^\s*(?:PAGE|NUMPAGES|SECTIONPAGES)\b", re.IGNORECASE)
@@ -143,7 +145,6 @@ _PUA_BULLET_CHAR_MAP: dict[str, str] = {
 }
 
 _DOCX_ANOMALY_TRUNCATION_LABELS: dict[AnomalyType, str] = {
-    AnomalyType.DOCX_TRACK_CHANGES: "Track Changes trong Word",
     AnomalyType.DOCX_HIDDEN_COMMENT: "Ghi chú ẩn trong Word (comments.xml)",
     AnomalyType.DOCX_VANISHED_TEXT: "Chữ ẩn trong Word (w:vanish / webHidden)",
     AnomalyType.WHITE_OR_CAMOUFLAGED_TEXT: "Chữ trắng / Ngụy trang nền trong Word",
@@ -1001,6 +1002,10 @@ class _DocxForensicParser:
         self.raw_findings: list[dict[str, Any]] = []
         self.category_counts: dict[AnomalyType, int] = {}
         self.truncated_category_counts: dict[AnomalyType, int] = {}
+        self._revision_counts = {"insert": 0, "delete": 0, "other": 0}
+        self._revision_samples: list[str] = []
+        self._revision_authors: list[str] = []
+        self._revision_dates: list[str] = []
         self.external_links_ordered: list[str] = []
         self._external_links_seen: set[str] = set()
         self.has_page_number_field: bool = False
@@ -1219,68 +1224,35 @@ class _DocxForensicParser:
         self.interactive_flags.add(f"{prefix} altChunk/aFChunk ({detail})")
         self.warnings.append(f"DOCX contains w:altChunk element ({detail}).")
 
-    def _scan_property_revisions(
-        self,
-        prop_elem: ET.Element | None,
-        *,
-        parent_tag: str,
-        context_text: str = "",
-        depth: int = 0,
-    ) -> None:
-        """Flag Track Changes revisions on property/row containers (trPr, pPr, rPr, tblPr, tcPr, sectPr)."""
-        if prop_elem is None or depth > 4:
-            return
+    def _iter_property_revisions(self, prop_elem: ET.Element) -> Iterator[ET.Element]:
+        is_paragraph = _local_name(prop_elem.tag) == "pPr"
         for child in prop_elem:
             if not self._charge(1):
-                self.hidden_text_incomplete = True
-                break
+                return
             lname = _local_name(child.tag)
-            if lname in {"ins", "del"}:
-                tag_path = f"{parent_tag}/w:{lname}"
-                snippet = context_text.strip() or f"<{tag_path}>"
-                self._record_property_track_change(child, tag_label=tag_path, snippet=snippet)
-            elif lname.endswith("PrChange") or lname in {
+            if lname.endswith("PrChange") or lname in {
+                "ins",
+                "del",
+                "moveFrom",
+                "moveTo",
                 "tblGridChange",
                 "numberingChange",
                 "cellIns",
                 "cellDel",
                 "cellMerge",
             }:
-                tag_label = f"w:{lname}"
-                snippet = context_text.strip() or f"<{tag_label}>"
-                self._record_property_track_change(child, tag_label=tag_label, snippet=snippet)
-            elif lname in {"rPr", "sectPr", "numPr"} and parent_tag == "w:pPr":
-                self._scan_property_revisions(
-                    child,
-                    parent_tag=f"{parent_tag}/w:{lname}",
-                    context_text=context_text,
-                    depth=depth + 1,
-                )
+                yield child
+            elif is_paragraph and lname in {"rPr", "sectPr", "numPr"}:
+                yield from self._iter_property_revisions(child)
 
-    def _record_property_track_change(
-        self,
-        elem: ET.Element,
-        *,
-        tag_label: str,
-        snippet: str,
+    def _scan_property_revisions(
+        self, prop_elem: ET.Element, context: Iterable[str] = (), *, separator: str = ""
     ) -> None:
-        author = (_attr(elem, "author") or "").strip()
-        date = (_attr(elem, "date") or "").strip()
-        meta_parts: list[str] = []
-        if author:
-            meta_parts.append(f"tác giả: {author}")
-        if date:
-            meta_parts.append(f"ngày: {date}")
-        meta = f" ({', '.join(meta_parts)})" if meta_parts else ""
-        self._add_finding(
-            anomaly_type=AnomalyType.DOCX_TRACK_CHANGES,
-            risk_level=RiskLevel.HIGH,
-            description=(
-                f"Phát hiện Track Changes cấp thuộc tính/hàng ({tag_label}){meta} "
-                "chưa được chốt sạch trong tệp Word (.docx)."
-            ),
-            snippet=snippet,
-        )
+        sample = None
+        for revision in self._iter_property_revisions(prop_elem):
+            if sample is None:
+                sample = self._revision_excerpt(context, separator=separator)
+            self._record_track_change(revision, sample=sample)
 
     def _inspect_field_instr(self, instr: str, *, field_frame: _FieldFrame | None = None) -> bool:
         """Analyze a Word field instruction. Returns True if it is a page-number field."""
@@ -1375,14 +1347,11 @@ class _DocxForensicParser:
                     use_numbering=use_numbering,
                     depth=depth + 1,
                 )
-                ins_text = "\n".join(b for b in ins_blocks if b)
-                if ins_text.strip() or any(ch in _ALL_SPECIAL_FORMAT_CHARS for ch in ins_text):
-                    self._record_track_change(child, kind="insert", text=ins_text)
+                self._record_track_change(child, sample=self._revision_excerpt(ins_blocks, separator="\n"))
                 blocks.extend(ins_blocks)
             elif lname in {"del", "moveFrom"}:
-                del_text = self._collect_deleted_subtree_text(child, depth=depth + 1)
-                if del_text.strip() or any(ch in _ALL_SPECIAL_FORMAT_CHARS for ch in del_text):
-                    self._record_track_change(child, kind="delete", text=del_text)
+                excerpt = self._revision_excerpt(self._iter_revision_text(child, depth=depth + 1, deleted=True))
+                self._record_track_change(child, sample=excerpt)
             elif lname == "AlternateContent":
                 chosen = _children_by_local(child, "Choice")
                 targets = chosen if chosen else _children_by_local(child, "Fallback")
@@ -1411,7 +1380,7 @@ class _DocxForensicParser:
             elif lname == "altChunk":
                 self._flag_alt_chunk(child, rels=rels)
             elif lname == "sectPr":
-                self._scan_property_revisions(child, parent_tag="w:sectPr")
+                self._scan_property_revisions(child)
 
         return blocks
 
@@ -1432,7 +1401,7 @@ class _DocxForensicParser:
         tbl_pr = _child_by_local(tbl_elem, "tblPr")
         tbl_bg_rgb = parent_bg_rgb
         if tbl_pr is not None:
-            self._scan_property_revisions(tbl_pr, parent_tag="w:tblPr")
+            self._scan_property_revisions(tbl_pr)
             tbl_style_el = _child_by_local(tbl_pr, "tblStyle")
             tbl_style_id = (_attr(tbl_style_el, "val") or "").strip() if tbl_style_el is not None else None
             style_shd = self._style_resolver.resolve_table_shd(tbl_style_id)
@@ -1444,7 +1413,7 @@ class _DocxForensicParser:
 
         tbl_grid = _child_by_local(tbl_elem, "tblGrid")
         if tbl_grid is not None:
-            self._scan_property_revisions(tbl_grid, parent_tag="w:tblGrid")
+            self._scan_property_revisions(tbl_grid)
 
         rows_out: list[str] = []
         for row_elem in self._iter_table_rows(tbl_elem, depth=depth + 1):
@@ -1493,7 +1462,7 @@ class _DocxForensicParser:
                 )
                 cell_text = "\n".join(b for b in cell_blocks if b)
                 if tc_pr is not None:
-                    self._scan_property_revisions(tc_pr, parent_tag="w:tcPr", context_text=cell_text)
+                    self._scan_property_revisions(tc_pr, (cell_text,))
                 col_idx += grid_span
 
                 # Skip empty continuation cells of vertically merged ranges; preserve if non-empty.
@@ -1503,7 +1472,7 @@ class _DocxForensicParser:
                     row_cells.append(cell_text)
 
             if tr_pr is not None:
-                self._scan_property_revisions(tr_pr, parent_tag="w:trPr", context_text=" ".join(row_cells))
+                self._scan_property_revisions(tr_pr, row_cells, separator=" ")
 
             if row_cells:
                 rows_out.append("\t".join(row_cells))
@@ -1525,13 +1494,11 @@ class _DocxForensicParser:
             elif lname in {"ins", "moveTo"}:
                 sub_rows = self._iter_table_rows(child, depth=depth + 1)
                 rows.extend(sub_rows)
-                row_text = self._collect_plain_subtree_text(child, depth=depth + 1)
-                if row_text.strip():
-                    self._record_track_change(child, kind="insert", text=row_text)
+                excerpt = self._revision_excerpt(self._iter_revision_text(child, depth=depth + 1))
+                self._record_track_change(child, sample=excerpt)
             elif lname in {"del", "moveFrom"}:
-                del_text = self._collect_deleted_subtree_text(child, depth=depth + 1)
-                if del_text.strip():
-                    self._record_track_change(child, kind="delete", text=del_text)
+                excerpt = self._revision_excerpt(self._iter_revision_text(child, depth=depth + 1, deleted=True))
+                self._record_track_change(child, sample=excerpt)
         return rows
 
     def _iter_row_cells(self, row_elem: ET.Element, *, depth: int) -> list[ET.Element]:
@@ -1720,14 +1687,12 @@ class _DocxForensicParser:
                     before_len = len(visible_parts)
                     _walk_inline(child, in_simple_page_field=in_simple_page_field, cur_depth=cur_depth + 1)
                     _flush_all_buffers()
-                    inserted_text = "".join(visible_parts[before_len:])
-                    if inserted_text.strip() or any(ch in _ALL_SPECIAL_FORMAT_CHARS for ch in inserted_text):
-                        self._record_track_change(child, kind="insert", text=inserted_text)
+                    parts = (visible_parts[idx] for idx in range(before_len, len(visible_parts)))
+                    self._record_track_change(child, sample=self._revision_excerpt(parts))
                 elif lname in {"del", "moveFrom"}:
                     _flush_all_buffers()
-                    deleted_text = self._collect_deleted_subtree_text(child, depth=cur_depth + 1)
-                    if deleted_text.strip() or any(ch in _ALL_SPECIAL_FORMAT_CHARS for ch in deleted_text):
-                        self._record_track_change(child, kind="delete", text=deleted_text)
+                    excerpt = self._revision_excerpt(self._iter_revision_text(child, depth=cur_depth + 1, deleted=True))
+                    self._record_track_change(child, sample=excerpt)
                 elif lname == "sdt":
                     sdt_content = _child_by_local(child, "sdtContent")
                     if sdt_content is not None:
@@ -1756,11 +1721,11 @@ class _DocxForensicParser:
         _flush_all_buffers()
 
         result_blocks: list[str] = []
-        raw_para_text = "".join(hf_static_parts if in_header_footer else visible_parts)
         full_visible_para = "".join(visible_parts)
+        raw_para_text = "".join(hf_static_parts) if in_header_footer else full_visible_para
 
         if ppr_el is not None:
-            self._scan_property_revisions(ppr_el, parent_tag="w:pPr", context_text=full_visible_para)
+            self._scan_property_revisions(ppr_el, (full_visible_para,))
 
         if in_header_footer and full_visible_para.strip():
             # Ensure even PAGE-field-adjacent header/footer text gets Unicode deception scans.
@@ -1891,7 +1856,7 @@ class _DocxForensicParser:
 
         run_text = "".join(run_text_pieces)
         if rpr_el is not None:
-            self._scan_property_revisions(rpr_el, parent_tag="w:rPr", context_text=run_text)
+            self._scan_property_revisions(rpr_el, (run_text,))
         if not run_text:
             return
 
@@ -2017,56 +1982,77 @@ class _DocxForensicParser:
         detail = prog_id or target or "OLEObject"
         self.interactive_flags.add(f"Embedded OLE object ({detail})")
 
-    def _collect_deleted_subtree_text(self, elem: ET.Element, *, depth: int) -> str:
+    def _iter_revision_text(self, elem: ET.Element, *, depth: int, deleted: bool = False) -> Iterator[str]:
         if depth > DOCX_MAX_DOM_DEPTH or not self._charge(1):
-            return ""
-        parts: list[str] = []
+            return
+        text_tags = {"t", "delText"} if deleted else {"t"}
         for sub in elem.iter():
             if not self._charge(1):
-                break
+                return
             lname = _local_name(sub.tag)
-            if lname in {"delText", "t"} and sub.text:
-                parts.append(sub.text)
+            if lname in text_tags and sub.text:
+                yield sub.text
             elif lname == "tab":
-                parts.append("\t")
+                yield "\t"
             elif lname in {"br", "cr"}:
-                parts.append("\n")
-        return "".join(parts)
+                yield "\n"
 
-    def _collect_plain_subtree_text(self, elem: ET.Element, *, depth: int) -> str:
-        if depth > DOCX_MAX_DOM_DEPTH or not self._charge(1):
+    def _revision_excerpt(self, parts: Iterable[str], *, separator: str = "") -> str:
+        if len(self._revision_samples) >= 3:
             return ""
-        parts: list[str] = []
-        for sub in elem.iter():
-            if not self._charge(1):
+        # Allow room for whitespace normalization while bounding the input to the sanitizer.
+        remaining = _REVISION_EXCERPT_LENGTH * 4
+        prefix: list[str] = []
+        for part in parts:
+            if not part:
+                continue
+            piece = part[:remaining]
+            prefix.append(piece)
+            remaining -= len(piece) + len(separator)
+            if remaining <= 0:
                 break
-            lname = _local_name(sub.tag)
-            if lname == "t" and sub.text:
-                parts.append(sub.text)
-            elif lname == "tab":
-                parts.append("\t")
-            elif lname in {"br", "cr"}:
-                parts.append("\n")
-        return "".join(parts)
+        return sanitize_snippet(separator.join(prefix), max_len=_REVISION_EXCERPT_LENGTH)
 
-    def _record_track_change(self, elem: ET.Element, *, kind: str, text: str) -> None:
-        author = (_attr(elem, "author") or "").strip()
-        date = (_attr(elem, "date") or "").strip()
-        meta_parts: list[str] = []
-        if author:
-            meta_parts.append(f"tác giả: {author}")
-        if date:
-            meta_parts.append(f"ngày: {date}")
-        meta = f" ({', '.join(meta_parts)})" if meta_parts else ""
-        if kind == "insert":
-            action = "Track Changes chèn nội dung (w:ins)"
+    def _record_track_change(self, elem: ET.Element, *, sample: str) -> None:
+        tag = _local_name(elem.tag)
+        if tag in {"ins", "moveTo", "cellIns"}:
+            kind = "insert"
+        elif tag in {"del", "moveFrom", "cellDel"}:
+            kind = "delete"
         else:
-            action = "Track Changes xóa nội dung (w:del)"
+            kind = "other"
+        self._revision_counts[kind] += 1
+
+        if sample and len(self._revision_samples) < 3 and sample not in self._revision_samples:
+            self._revision_samples.append(sample)
+
+        for value, samples, max_len in (
+            (_attr(elem, "author"), self._revision_authors, 64),
+            (_attr(elem, "date"), self._revision_dates, 32),
+        ):
+            if value and len(samples) < 3:
+                metadata = sanitize_snippet(value[:max_len * 4], max_len=max_len)
+                if metadata and metadata not in samples:
+                    samples.append(metadata)
+
+    def _add_track_changes_finding(self) -> None:
+        counts = self._revision_counts
+        total = sum(counts.values())
+        if not total:
+            return
+        breakdown = [f"{counts['insert']} chèn", f"{counts['delete']} xoá"]
+        if counts["other"]:
+            breakdown.append(f"{counts['other']} chỉnh sửa khác")
+        description = f"File Word còn {total} thay đổi Track Changes chưa chấp nhận ({', '.join(breakdown)})."
+        if self._revision_authors:
+            description += f" Tác giả ghi nhận: {', '.join(self._revision_authors)}."
+        if self._revision_dates:
+            description += f" Ngày ghi nhận: {', '.join(self._revision_dates)}."
         self._add_finding(
             anomaly_type=AnomalyType.DOCX_TRACK_CHANGES,
             risk_level=RiskLevel.HIGH,
-            description=f"Phát hiện {action}{meta} chưa được chốt sạch trong tệp Word (.docx).",
-            snippet=text,
+            description=description,
+            snippet=" · ".join(self._revision_samples),
         )
 
     def run(self) -> DocxExtractionResult:
@@ -2266,6 +2252,8 @@ class _DocxForensicParser:
                 if isinstance(atype, AnomalyType) and not self._reserve_category_slot(atype):
                     continue
                 self.raw_findings.append(finding)
+
+        self._add_track_changes_finding()
 
         for atype, truncated_count in self.truncated_category_counts.items():
             if truncated_count <= 0:
