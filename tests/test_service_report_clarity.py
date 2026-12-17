@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Any
 
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
@@ -39,6 +40,11 @@ def test_whitespace_evidence_and_strict_threshold_match_in_api_and_cli(
     after = before.replace("\u00a0", " ")
     original = pdf_factory.digital([before]) if extension == "pdf" else _build_simple_docx([before])
     modified = pdf_factory.digital([after])
+    if extension == "pdf":
+        with pymupdf.open(stream=original, filetype="pdf") as probe:
+            if " " not in probe[0].get_text():
+                # Some system fonts (e.g. Windows Arial) map NBSP to the space glyph, so the fixture has no NBSP.
+                pytest.skip("fixture font does not preserve NBSP in extracted PDF text")
     with TestClient(create_app()) as client:
         report = _compare_api(client, original, modified, extension)
 
