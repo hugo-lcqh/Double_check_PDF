@@ -7,6 +7,7 @@
   const WORD_NUM_CHAR_RE = /[0-9A-Za-z\u00C0-\u024F\u1E00-\u1EFF.,/%-]/;
   const WORD_NUM_CORE_RE = /[0-9A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/;
   const INVISIBLE_CODEPOINT_RE = /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\u00AD]/;
+  const INVISIBLE_CODEPOINT_GLOBAL_RE = new RegExp(INVISIBLE_CODEPOINT_RE.source, "g");
   const INVISIBLE_OR_WS_ONLY_RE = /^[\s\u00A0\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\u00AD]+$/;
   const VISUAL_ZOOM_LEVELS = ["75", "100", "125", "150", "200"];
   const OCR_LANG_RE = /^[a-z]{3}(?:\+[a-z]{3})*$/;
@@ -46,6 +47,7 @@
     replace: "Thay đổi nội dung",
     page_added: "Thêm trang mới",
     page_removed: "Xoá trang",
+    moved: "Đoạn di chuyển",
   };
 
   const CHANGE_TYPE_SHORT_LABELS = {
@@ -54,6 +56,7 @@
     replace: "Sửa",
     page_added: "+ Trang",
     page_removed: "- Trang",
+    moved: "Di chuyển",
   };
 
   const RISK_CHIP_BASE_LABELS = {
@@ -116,6 +119,12 @@
     docx_vanished_text: "Chữ ẩn trong Word (w:vanish / webHidden)",
     docx_track_changes: "Theo dõi chỉnh sửa Word (Track Changes)",
     docx_hidden_comment: "Ghi chú ẩn trong Word (Comment)",
+    amount_words_mismatch: "Số tiền bằng số và bằng chữ không khớp",
+  };
+
+  const PAGE_KIND_LABELS = {
+    digital_signature: "Trang ký số",
+    appendix: "Phụ lục",
   };
 
   const SIDE_LABELS = {
@@ -163,6 +172,7 @@
       modified: null,
     },
     report: null,
+    reportItems: null,
     visualMap: new Map(),
     visualRequests: new Map(),
     comparisonRunId: 0,
@@ -335,7 +345,7 @@
   }
 
   function formatVerdictHeading(report) {
-    const risk = (report && report.risk_summary) || {};
+    const risk = state.reportItems.riskSummary;
     const critical = Number(risk.critical || 0);
     const high = Number(risk.high || 0);
     const totalChanges = Number(risk.total_changes || 0);
@@ -353,7 +363,7 @@
         return "Không khớp — có " + high + " thay đổi rủi ro cao";
       }
       if (anomalyCount > 0) {
-        return "Cảnh báo rủi ro cao — có " + anomalyCount + " chữ ẩn, ký tự lạ";
+        return "Cảnh báo rủi ro cao — có " + anomalyCount + " bất thường";
       }
     }
     if (verdict === "REVIEW_REQUIRED") {
@@ -361,7 +371,10 @@
         return "Cần rà soát — có " + totalChanges + " điểm khác biệt";
       }
       if (anomalyCount > 0) {
-        return "Cần rà soát — có " + anomalyCount + " chữ ẩn, ký tự lạ";
+        return "Cần rà soát — có " + anomalyCount + " bất thường";
+      }
+      if (state.reportItems.whitespace.length > 0) {
+        return "Cần rà soát — có khác biệt khoảng trắng theo chế độ Strict";
       }
     }
     return (report && report.verdict_label) || VERDICT_FALLBACK_LABELS[verdict] || "CẦN RÀ SOÁT";
@@ -559,18 +572,45 @@
   }
 
   function formatPagePair(pageOrig, pageMod) {
-    if (isDocxTextOnlyReport() && (pageOrig === null || pageOrig === undefined) && pageMod !== null && pageMod !== undefined) {
+    const hasOrig = hasPageNumber(pageOrig);
+    const hasMod = hasPageNumber(pageMod);
+    if (isDocxTextOnlyReport() && !hasOrig && hasMod) {
       return "Trang PDF trả về " + pageMod;
     }
-    const origLabel = pageOrig !== null && pageOrig !== undefined ? "Trang gốc " + pageOrig : "Không có ở bản gốc";
-    const modLabel = pageMod !== null && pageMod !== undefined ? "Trang trả về " + pageMod : "Không có ở bản trả về";
-    if (pageOrig !== null && pageOrig !== undefined && pageMod !== null && pageMod !== undefined) {
+    if (hasOrig && hasMod) {
       if (pageOrig === pageMod) {
         return "Trang " + pageOrig;
       }
-      return "Trang gốc " + pageOrig + " → Trang trả về " + pageMod;
+      return "Trang A" + pageOrig + " → B" + pageMod;
     }
-    return origLabel + " / " + modLabel;
+    if (!hasOrig && hasMod) {
+      return "Trang " + pageMod + " (chỉ ở B)";
+    }
+    if (hasOrig && !hasMod) {
+      return "Trang " + pageOrig + " (chỉ ở A)";
+    }
+    return "Không xác định trang";
+  }
+
+  function formatVisualChipLabel(pd, idx, previewOnlyMode) {
+    if (previewOnlyMode) {
+      return "Trang " + (pd.page_modified ?? idx + 1);
+    }
+    const hasOrig = hasPageNumber(pd.page_original);
+    const hasMod = hasPageNumber(pd.page_modified);
+    if (hasOrig && hasMod) {
+      if (pd.page_original === pd.page_modified) {
+        return "Trang " + pd.page_original;
+      }
+      return "Trang A" + pd.page_original + " → B" + pd.page_modified;
+    }
+    if (!hasOrig && hasMod) {
+      return "Trang " + pd.page_modified + " (chỉ ở B)";
+    }
+    if (hasOrig && !hasMod) {
+      return "Trang " + pd.page_original + " (chỉ ở A)";
+    }
+    return "Trang " + (idx + 1);
   }
 
   function visualKey(pageOrig, pageMod) {
@@ -611,6 +651,16 @@
     byId("upload-return-bar").classList.toggle("hidden", !showBack && !hasAnyFile);
   }
 
+  function updateScrollTopButton() {
+    const btn = byId("btn-scroll-top");
+    if (!btn) {
+      return;
+    }
+    const scrolled = typeof window.scrollY === "number" && window.scrollY > 240;
+    const show = Boolean(state.report) && state.uploadCollapsed && scrolled;
+    btn.classList.toggle("hidden", !show);
+  }
+
   function setUploadCollapsed(collapsed) {
     state.uploadCollapsed = Boolean(collapsed) && Boolean(state.report);
     if (document.body && document.body.classList) {
@@ -621,6 +671,7 @@
     byId("header-report-pair").classList.toggle("hidden", !state.uploadCollapsed);
     byId("header-report-actions").classList.toggle("hidden", !state.uploadCollapsed);
     updateUploadReturnBar();
+    updateScrollTopButton();
   }
 
   function updateCollapsedUploadBar(meta) {
@@ -668,6 +719,7 @@
     if (view === "empty") {
       setUploadCollapsed(false);
     }
+    updateScrollTopButton();
   }
 
   function showError(title, message, errorCode, detail) {
@@ -1541,6 +1593,7 @@
   /* ---------------- Report State Management ---------------- */
   function loadReportIntoState(report) {
     state.report = report;
+    state.reportItems = projectReportItems(report);
     state.visualMap.clear();
     const visuals = Array.isArray(report.visual_pages) ? report.visual_pages : [];
     visuals.forEach(function (vp) {
@@ -1554,9 +1607,11 @@
       expandedIds: new Set(),
       mobileView: "list",
       currentFiltered: [],
+      evidence: null,
+      whitespaceOpen: false,
     };
     state.changeFilters = {
-      risk: getDefaultRiskFilter(report.changes),
+      risk: getDefaultRiskFilter(state.reportItems.main),
       page: "all",
       search: "",
       onlyUnreviewed: false,
@@ -1584,10 +1639,25 @@
       return hasVisualDifference(vp) || Boolean(vp && (vp.size_mismatch || vp.diff_png_b64));
     });
     const firstPreviewSlot = isDocxTextOnlyReport()
-      ? visualSlots.findIndex(function (p) {
-          const vp = state.visualMap.get(visualKey(p.page_original, p.page_modified));
-          return Boolean(vp && vp.modified_png_b64);
-        })
+      ? (function () {
+          const withTextAndPreview = visualSlots.findIndex(function (p) {
+            const vp = state.visualMap.get(visualKey(p.page_original, p.page_modified));
+            return Boolean(vp && vp.modified_png_b64) && getChangesForVisualPage(p).length > 0;
+          });
+          if (withTextAndPreview >= 0) {
+            return withTextAndPreview;
+          }
+          const withText = visualSlots.findIndex(function (p) {
+            return getChangesForVisualPage(p).length > 0;
+          });
+          if (withText >= 0) {
+            return withText;
+          }
+          return visualSlots.findIndex(function (p) {
+            const vp = state.visualMap.get(visualKey(p.page_original, p.page_modified));
+            return Boolean(vp && vp.modified_png_b64);
+          });
+        })()
       : -1;
     const initialVisualSlot =
       firstVisualDiffSlot >= 0
@@ -1604,7 +1674,7 @@
       errorMessage: null,
     };
 
-    if (Array.isArray(report.changes) && report.changes.length > 0) {
+    if (state.reportItems.main.length || state.reportItems.whitespace.length) {
       activateTab("tab-changes");
     } else if (Array.isArray(report.anomalies) && report.anomalies.length > 0) {
       activateTab("tab-anomalies");
@@ -1674,9 +1744,6 @@
     renderVerdictAndMetadata(meta);
     renderKpis();
     const incomplete = renderComparisonChecks(meta);
-    if (incomplete) {
-      setTechDetailsExpanded(true);
-    }
     updateCollapsedUploadBar(meta);
     renderWarnings(meta, incomplete);
   }
@@ -1689,7 +1756,7 @@
     const meta = state.report.metadata || {};
     renderVerdictAndMetadata(meta);
     const incomplete = renderComparisonChecks(meta);
-    setTechDetailsExpanded(incomplete);
+    setTechDetailsExpanded(false);
     updateCollapsedUploadBar(meta);
     renderWarnings(meta, incomplete);
     renderKpis();
@@ -1766,16 +1833,9 @@
     const modeInfoBanner = byId("mode-info-banner");
     const modeInfoTitle = byId("mode-info-title");
     const modeInfoBody = byId("mode-info-body");
-    if (mode === "docx_vs_pdf") {
-      modeInfoTitle.textContent = "Chế độ đối chiếu Word (.docx) ↔ PDF văn bản thuần (Tầng 2)";
-      modeInfoBody.textContent =
-        "Hệ thống đã quét pháp y XML Word (chữ ẩn, Track Changes, Comment, liên kết) và đối chiếu toàn luồng văn bản với PDF trả về. Vì chưa có ảnh gốc dựng từ Word nên không đối chiếu pixel 1:1 — hãy xem nhanh ảnh PDF trả về ở tab Hình ảnh trang để xác nhận chữ ký/con dấu.";
-      modeInfoBanner.classList.remove("hidden");
-    } else {
-      modeInfoTitle.textContent = "";
-      modeInfoBody.textContent = "";
-      modeInfoBanner.classList.add("hidden");
-    }
+    modeInfoTitle.textContent = "";
+    modeInfoBody.textContent = "";
+    modeInfoBanner.classList.add("hidden");
   }
 
   function renderComparisonChecks(meta) {
@@ -1842,29 +1902,231 @@
     return meta.incomplete === true || !visualComplete || !ocrComplete || !textComplete || !pageSizesChecked;
   }
 
+  function cleanLinkTargetLabel(rawTarget) {
+    const trimmed = String(rawTarget || "").trim().replace(/\.$/, "");
+    return trimmed.replace(/^URI\s+/i, "").trim();
+  }
+
+  function localizeWarningMessage(rawMsg) {
+    if (typeof rawMsg !== "string") {
+      return String(rawMsg ?? "");
+    }
+    let text = rawMsg.trim();
+    if (!text) {
+      return "";
+    }
+
+    let sidePrefix = "";
+    const leadingSide = /^\[(original|modified)\]\s*/i.exec(text);
+    if (leadingSide) {
+      sidePrefix = leadingSide[1].toLowerCase() === "original" ? "Bản A" : "Bản B";
+      text = text.slice(leadingSide[0].length).trim();
+    }
+
+    // Replace any remaining embedded [original]/[modified] markers
+    text = text
+      .replace(/\[original\]\s*/gi, "Bản A · ")
+      .replace(/\[modified\]\s*/gi, "Bản B · ");
+
+    // Localize raw PDF link comparison warnings (e.g. "Liên kết PDF tại trang –/8, vị trí 1 (0 → 2 liên kết): ...")
+    const linkMatch = /^Liên kết PDF tại trang\s+([^/,]+)\/([^,]+),\s*vị trí\s+(\d+)\s*\((\d+)\s*→\s*(\d+)\s*liên kết\):\s*(.+?)\.?$/.exec(text);
+    if (linkMatch) {
+      const aRaw = linkMatch[1].trim();
+      const bRaw = linkMatch[2].trim();
+      const pos = linkMatch[3];
+      const cntA = Number(linkMatch[4]);
+      const cntB = Number(linkMatch[5]);
+      let detail = linkMatch[6].trim();
+      let ocrNote = "";
+      const ocrNoteMatch = /\s*\(trang đối chiếu là bản scan OCR\)\s*$/i.exec(detail);
+      if (ocrNoteMatch) {
+        ocrNote = " (trang đối chiếu là bản scan OCR)";
+        detail = detail.slice(0, ocrNoteMatch.index).trim();
+      }
+      const isDash = function (v) { return !v || v === "–" || v === "—" || v === "-"; };
+      let pageLabel = "";
+      if (isDash(aRaw) && !isDash(bRaw)) {
+        pageLabel = "Trang " + bRaw + " (chỉ ở B)";
+      } else if (!isDash(aRaw) && isDash(bRaw)) {
+        pageLabel = "Trang " + aRaw + " (chỉ ở A)";
+      } else if (aRaw === bRaw) {
+        pageLabel = "Trang " + aRaw;
+      } else {
+        pageLabel = "Trang A" + aRaw + " → B" + bRaw;
+      }
+
+      const arrowParts = detail.split(" → ");
+      const leftPart = arrowParts[0] ? cleanLinkTargetLabel(arrowParts[0]) : "";
+      const rightPart = arrowParts.length > 1 ? cleanLinkTargetLabel(arrowParts.slice(1).join(" → ")) : "";
+
+      let actionText = "";
+      if (cntA === 0 && cntB > 0) {
+        actionText = "thêm " + cntB + " liên kết" + (rightPart && rightPart !== "không có" ? " (" + rightPart + ")" : "");
+      } else if (cntA > 0 && cntB === 0) {
+        actionText = "bị bỏ " + cntA + " liên kết" + (leftPart && leftPart !== "không có" ? " (" + leftPart + ")" : "");
+      } else if (leftPart && rightPart) {
+        actionText = "đổi liên kết (" + cntA + " → " + cntB + "): " + leftPart + " → " + rightPart;
+      } else {
+        actionText = "thay đổi liên kết (" + cntA + " → " + cntB + "): " + detail;
+      }
+      text = pageLabel + ", vị trí " + pos + ": " + actionText + ocrNote + ".";
+      return sidePrefix ? sidePrefix + " · " + text : text;
+    }
+
+    // Localize English extractor & diff engine warnings
+    const pageRules = [
+      [
+        /^Page (\d+): hybrid page supplemented with OCR from (\d+) embedded image region\(s\)\.?$/i,
+        function (m) { return "Trang " + m[1] + ": trang kết hợp đã được bổ sung OCR từ " + m[2] + " vùng ảnh nhúng."; },
+      ],
+      [
+        /^Page (\d+): hybrid page contains (\d+) large embedded image\(s\) outside digital text that were not OCR'd because OCR is disabled\.?$/i,
+        function (m) { return "Trang " + m[1] + ": trang kết hợp có " + m[2] + " vùng ảnh nhúng lớn chưa được OCR vì OCR đang tắt."; },
+      ],
+      [
+        /^Page (\d+): hybrid embedded-image inspection incomplete \(work budget exceeded\)\. Digital text was retained\.?$/i,
+        function (m) { return "Trang " + m[1] + ": kiểm tra ảnh nhúng chưa hoàn tất (vượt giới hạn xử lý); đã giữ văn bản gốc."; },
+      ],
+      [
+        /^Page (\d+): hybrid embedded-image OCR skipped because Tesseract executable is not available; retained digital text only\.?$/i,
+        function (m) { return "Trang " + m[1] + ": bỏ qua OCR ảnh nhúng vì máy chưa cài Tesseract; chỉ giữ văn bản số."; },
+      ],
+      [
+        /^Page (\d+): hybrid embedded-image OCR skipped because MAX_OCR_PAGES \((\d+)\) limit was reached\.?$/i,
+        function (m) { return "Trang " + m[1] + ": bỏ qua OCR ảnh nhúng vì đã chạm giới hạn " + m[2] + " trang OCR."; },
+      ],
+      [
+        /^Page (\d+): Tesseract OCR failed on embedded image; retained digital text\.?$/i,
+        function (m) { return "Trang " + m[1] + ": nhận dạng OCR ảnh nhúng thất bại; đã giữ văn bản số."; },
+      ],
+      [
+        /^Page (\d+): Tesseract OCR executable not found; retained digital text extraction for hybrid page images\.?$/i,
+        function (m) { return "Trang " + m[1] + ": không tìm thấy Tesseract OCR; chỉ giữ văn bản số cho trang kết hợp."; },
+      ],
+      [
+        /^Page (\d+): OCR is needed but was disabled\.?$/i,
+        function (m) { return "Trang " + m[1] + ": cần nhận dạng OCR nhưng chế độ OCR đang tắt."; },
+      ],
+      [
+        /^Page (\d+): OCR skipped because Tesseract executable is not available; fell back to digital text\.?$/i,
+        function (m) { return "Trang " + m[1] + ": bỏ qua OCR vì máy chưa cài Tesseract; tạm dùng văn bản số."; },
+      ],
+      [
+        /^Page (\d+): OCR skipped because MAX_OCR_PAGES \((\d+)\) limit was reached\.?$/i,
+        function (m) { return "Trang " + m[1] + ": bỏ qua OCR vì đã chạm giới hạn " + m[2] + " trang OCR."; },
+      ],
+      [
+        /^Page (\d+): Tesseract OCR executable not found; fell back to digital text extraction\.?$/i,
+        function (m) { return "Trang " + m[1] + ": không tìm thấy Tesseract OCR; tạm dùng văn bản số."; },
+      ],
+      [
+        /^Page (\d+): Tesseract OCR failed; fell back to digital text\.?$/i,
+        function (m) { return "Trang " + m[1] + ": nhận dạng OCR thất bại; tạm dùng văn bản số."; },
+      ],
+      [
+        /^Page (\d+): text render-mode inspection incomplete \(work budget exceeded or trace unavailable\)\. Digital text was retained\.?$/i,
+        function (m) { return "Trang " + m[1] + ": kiểm tra chế độ hiển thị chữ chưa hoàn tất (vượt giới hạn xử lý); đã giữ văn bản số."; },
+      ],
+      [
+        /^Page (\d+): line patch splicing incomplete \(work budget exceeded\)\. Unmerged text was retained\.?$/i,
+        function (m) { return "Trang " + m[1] + ": ghép dòng văn bản chưa hoàn tất (vượt giới hạn xử lý); đã giữ văn bản gốc."; },
+      ],
+      [
+        /^Page (\d+): page-alignment Counter budget exceeded\.?$/i,
+        function (m) { return "Trang " + m[1] + ": căn chỉnh trang vượt giới hạn xử lý."; },
+      ],
+      [
+        /^OCR page limit \((\d+)\) reached; remaining pages fell back to digital extraction\.?$/i,
+        function (m) { return "Đã chạm giới hạn " + m[1] + " trang OCR; các trang còn lại dùng trích xuất văn bản số."; },
+      ],
+      [
+        /^Tesseract OCR executable not found; fell back to digital text extraction\.?$/i,
+        function () { return "Không tìm thấy Tesseract OCR; tạm dùng trích xuất văn bản số."; },
+      ],
+      [
+        /^Tesseract OCR executable not found; retained digital text extraction for hybrid page images\.?$/i,
+        function () { return "Không tìm thấy Tesseract OCR; chỉ giữ văn bản số cho trang kết hợp."; },
+      ],
+      [
+        /^Precomputed page alignment used a limited diff because of the work budget\.?$/i,
+        function () { return "Căn chỉnh trang dùng so sánh rút gọn do vượt giới hạn xử lý."; },
+      ],
+    ];
+
+    let matchedRule = false;
+    for (let i = 0; i < pageRules.length; i += 1) {
+      const m = pageRules[i][0].exec(text);
+      if (m) {
+        text = pageRules[i][1](m);
+        matchedRule = true;
+        break;
+      }
+    }
+    if (!matchedRule) {
+      const genericPage = /^Page (\d+):\s*(.+)$/i.exec(text);
+      if (genericPage) {
+        text = "Trang " + genericPage[1] + ": " + genericPage[2];
+      }
+    }
+
+    return sidePrefix ? sidePrefix + " · " + text : text;
+  }
+
   function renderWarnings(meta, incomplete) {
-    const warnings = Array.isArray(meta.warnings) ? meta.warnings.slice() : [];
+    const rawWarnings = Array.isArray(meta.warnings) ? meta.warnings.slice() : [];
+    const warnings = rawWarnings.map(localizeWarningMessage).filter(Boolean);
     const ocrPages = Array.isArray(meta.ocr_used_pages) ? meta.ocr_used_pages : [];
     if (ocrPages.length > 0) {
       warnings.unshift("Đã sử dụng Tesseract OCR cục bộ cho các trang: " + ocrPages.join(", ") + ".");
     }
+    if (meta && meta.comparison_mode === "docx_vs_pdf") {
+      const filteredWarnings = warnings.filter(function (msg) {
+        return !msg.startsWith("Đang sử dụng chế độ đối chiếu văn bản thuần");
+      });
+      warnings.length = 0;
+      warnings.push(
+        "Chế độ đối chiếu Word (.docx) ↔ PDF văn bản thuần (Tầng 2): Hệ thống đã quét pháp y XML Word (chữ ẩn, Track Changes, Comment, liên kết) và đối chiếu toàn luồng văn bản với PDF trả về. Vì chưa có ảnh gốc dựng từ Word nên không đối chiếu pixel 1:1 — hãy xem nhanh ảnh PDF trả về ở tab Hình ảnh trang để xác nhận chữ ký/con dấu."
+      );
+      filteredWarnings.forEach(function (msg) {
+        warnings.push(msg);
+      });
+    }
 
     const banner = byId("warnings-banner");
-    const title = banner.querySelector(".warning-title");
-    title.textContent = incomplete ? "Kết quả kiểm tra chưa đầy đủ" : "Lưu ý khi đối chiếu";
+    const title = byId("warnings-title") || banner.querySelector(".warning-title");
     const list = byId("warnings-list");
     list.replaceChildren();
 
-    warnings.forEach(function (msg) {
+    const displayItems =
+      warnings.length > 0
+        ? warnings
+        : incomplete
+          ? ["Một số bước xác minh (OCR, hình ảnh hoặc kích thước trang) chưa hoàn tất đầy đủ — mở Chi tiết kỹ thuật để xem trạng thái từng bước."]
+          : [];
+
+    if (incomplete) {
+      title.textContent =
+        warnings.length > 0
+          ? warnings.length + " lưu ý về độ đầy đủ"
+          : "Kết quả kiểm tra chưa đầy đủ";
+    } else {
+      title.textContent =
+        warnings.length > 0
+          ? warnings.length + " lưu ý khi đối chiếu"
+          : "Lưu ý khi đối chiếu";
+    }
+
+    displayItems.forEach(function (msg) {
       list.appendChild(el("li", null, msg));
     });
-    list.classList.toggle("hidden", warnings.length === 0);
+    list.classList.toggle("hidden", displayItems.length === 0);
+    banner.open = false;
     banner.classList.toggle("hidden", !incomplete && warnings.length === 0);
   }
 
   function renderKpis() {
     const sim = (state.report && state.report.similarity) || {};
-    const risk = (state.report && state.report.risk_summary) || {};
+    const risk = state.reportItems.riskSummary;
 
     const strictVal = Number(sim.strict_similarity || 0);
     const normVal = Number(sim.normalized_similarity || 0);
@@ -1897,7 +2159,7 @@
       formatPercentVi(normVal) +
       " nội dung giống · " +
       formatNumberVi(anomalyCount) +
-      " chữ ẩn, ký tự lạ";
+      " bất thường";
 
     // CSP-safe Risk Distribution Bar ([data-pct="0..100"])
     const distBar = byId("risk-dist-bar");
@@ -1941,7 +2203,7 @@
     if (!state.report) {
       return;
     }
-    const changes = Array.isArray(state.report.changes) ? state.report.changes : [];
+    const changes = state.reportItems.main;
     const pages = Array.isArray(state.report.page_diffs) ? state.report.page_diffs : [];
     const anomalies = Array.isArray(state.report.anomalies) ? state.report.anomalies : [];
     const checks = (state.report.metadata && state.report.metadata.checks) || {};
@@ -2022,13 +2284,21 @@
 
     pageDiffs.forEach(function (pd, index) {
       const pairLabel = formatPagePair(pd.page_original, pd.page_modified);
-      changePageSelect.appendChild(createOption(String(index), pairLabel + " (" + pd.change_count + " thay đổi)"));
+      const count = state.reportItems.slotCounts[index];
+      changePageSelect.appendChild(createOption(String(index), pairLabel + " (" + count + " điểm)"));
     });
 
     const visualSlots = getVisualSlots();
+    const previewOnlyMode = isDocxTextOnlyReport();
     visualSlots.forEach(function (slot, index) {
       const pairLabel = formatPagePair(slot.page_original, slot.page_modified);
-      const statusLabel = PAGE_STATUS_LABELS[slot.status] || slot.status;
+      let statusLabel;
+      if (previewOnlyMode) {
+        const txtCount = getChangesForVisualPage(slot).length;
+        statusLabel = txtCount > 0 ? txtCount + " thay đổi chữ" : "Không đổi nội dung";
+      } else {
+        statusLabel = PAGE_STATUS_LABELS[slot.status] || slot.status;
+      }
       visualSelect.appendChild(createOption(String(index), pairLabel + " — " + statusLabel));
     });
 
@@ -2197,9 +2467,7 @@
     textEl.textContent =
       "Đang tập trung vào " +
       importantCount +
-      " điểm trọng yếu (Nghiêm trọng + Cao) · Đang ẩn " +
-      hiddenCount +
-      " khác biệt mức thấp/trung bình.";
+      " điểm trọng yếu (Nghiêm trọng + Cao)";
     btn.textContent =
       lowCount > 0
         ? "Hiện thêm " + lowCount + " khác biệt định dạng (Thấp)"
@@ -2225,7 +2493,7 @@
     return ch;
   }
 
-  function visualizeInvisibleWhitespace(text) {
+  function visualizeInvisibleWhitespace(text, diff = false) {
     if (typeof text !== "string" || text.length === 0) {
       return "";
     }
@@ -2233,7 +2501,7 @@
     const chars = Array.from(normalized);
     let out = "";
     for (let i = 0; i < chars.length; i += 1) {
-      out += formatCodepointGlyph(chars[i]);
+      out += diff && chars[i] === "\u00A0" ? " " : formatCodepointGlyph(chars[i]);
     }
     return out;
   }
@@ -2256,6 +2524,13 @@
       }
     }
     return out;
+  }
+
+  function displayDiffText(text, markWhitespace = false) {
+    if (markWhitespace && INVISIBLE_OR_WS_ONLY_RE.test(text)) {
+      return visualizeInvisibleWhitespace(text, true);
+    }
+    return text.replace(/\u00A0/g, " ").replace(INVISIBLE_CODEPOINT_GLOBAL_RE, formatCodepointGlyph);
   }
 
   function appendVisualizedSnippet(container, text) {
@@ -2315,7 +2590,7 @@
     if (INVISIBLE_OR_WS_ONLY_RE.test(text)) {
       return [
         {
-          text: visualizeInvisibleWhitespace(text),
+          text: visualizeInvisibleWhitespace(text, true),
           tier: preserveBaseTierForWs ? baseTier : 2,
           op: op,
           isInvisible: true,
@@ -2339,7 +2614,7 @@
           isInvisible: true,
         });
       } else {
-        buf += ch;
+        buf += ch === "\u00A0" ? " " : ch;
       }
     }
     if (buf) {
@@ -2640,6 +2915,9 @@
       chg && chg.context_after ? String(chg.context_after) : "",
       Boolean(allowContextExpand)
     );
+    result.items.forEach(function (item) {
+      if (item.kind === "equal") item.text = displayDiffText(item.text);
+    });
 
     // Aggregate hero segments across the change items
     const heroOrigSegs = [];
@@ -2672,8 +2950,8 @@
     }
 
     return {
-      contextBeforeRest: result.contextBeforeRest,
-      contextAfterRest: result.contextAfterRest,
+      contextBeforeRest: displayDiffText(result.contextBeforeRest),
+      contextAfterRest: displayDiffText(result.contextAfterRest),
       items: result.items,
       heroOrigSegs: mergeAdjacentDiffSegs(heroOrigSegs),
       heroModSegs: mergeAdjacentDiffSegs(heroModSegs),
@@ -2819,15 +3097,45 @@
       if (chg.page_original === chg.page_modified) {
         return "Trang " + chg.page_original;
       }
-      return "G" + chg.page_original + "→T" + chg.page_modified;
+      return "A" + chg.page_original + " → B" + chg.page_modified;
     }
     if (hasOrig) {
-      return "G" + chg.page_original;
+      return "Trang " + chg.page_original + " (chỉ ở A)";
     }
     if (hasMod) {
-      return "T" + chg.page_modified;
+      return "Trang " + chg.page_modified + " (chỉ ở B)";
     }
     return "—";
+  }
+
+  function formatWordPosition(offset) {
+    return Number.isInteger(offset) ? "vị trí " + formatNumberVi(offset + 1) + " trong văn bản Word" : "văn bản Word";
+  }
+
+  function formatMoveLocation(page, offset) {
+    return hasPageNumber(page) ? "trang " + page : formatWordPosition(offset);
+  }
+
+  function formatGroupMember(entry) {
+    const member = entry.member;
+    const location = hasPageNumber(member.page_num)
+      ? "Trang " + member.page_num
+      : formatWordPosition(entry.change.char_offset_original);
+    const kind = Object.hasOwn(PAGE_KIND_LABELS, member.page_kind) ? PAGE_KIND_LABELS[member.page_kind] : "";
+    return location[0].toUpperCase() + location.slice(1) + (kind ? " · " + kind : "");
+  }
+
+  function formatPartialPages(group) {
+    const partial = new Set();
+    group.entries.forEach(function ({ member }) {
+      if (member.partial && hasPageNumber(member.page_num)) partial.add(member.page_num);
+    });
+    return Array.from(partial, (page) => "Trang " + page + " có phần nội dung trùng").join(" · ");
+  }
+
+  function matchesGroupEvidence(entry, slot, query) {
+    return (slot === null || entry.slots.has(slot)) &&
+      (formatGroupMember(entry).toLowerCase().includes(query) || matchesChangeSearch(entry.change, query));
   }
 
   function compactSnippet(text, maxLen) {
@@ -2844,15 +3152,36 @@
     return normalized.slice(0, Math.max(1, maxLen - 1)) + "…";
   }
 
+  function getChangeReasonSubtitle(chg) {
+    if (!chg || chg.entries || chg.change_type === "moved") {
+      return "";
+    }
+    const reasons = Array.isArray(chg.risk_reasons) ? chg.risk_reasons : [];
+    for (let i = 0; i < reasons.length; i += 1) {
+      if (typeof reasons[i] === "string" && reasons[i].trim()) {
+        return reasons[i].trim();
+      }
+    }
+    return "";
+  }
+
   function formatChangeTitle(chg) {
     if (!chg) {
       return "Điểm khác biệt";
     }
-    const reasons = Array.isArray(chg.risk_reasons) ? chg.risk_reasons : [];
-    if (reasons.length > 0 && typeof reasons[0] === "string" && reasons[0].trim()) {
-      const firstReason = reasons[0].trim();
-      return firstReason.length <= 72 ? firstReason : firstReason.slice(0, 71).trimEnd() + "…";
+    if (chg.entries) {
+      const first = chg.entries[0].member.page_num;
+      const last = chg.entries.at(-1).member.page_num;
+      const label = hasPageNumber(first)
+        ? "Trang " + first + (last !== first ? "–" + last : "")
+        : "Khối văn bản";
+      return label + " chỉ có trong bản " + (chg.document_side === "original" ? "A" : "B");
     }
+    if (chg.change_type === "moved") {
+      return CHANGE_TYPE_LABELS.moved + " từ " + formatMoveLocation(chg.page_original, chg.char_offset_original) +
+        " sang " + formatMoveLocation(chg.page_modified, chg.char_offset_modified);
+    }
+    const cType = chg.change_type || "replace";
     const orig = typeof chg.original_text === "string" ? chg.original_text : "";
     const mod = typeof chg.modified_text === "string" ? chg.modified_text : "";
     if (INVISIBLE_CODEPOINT_RE.test(orig) || INVISIBLE_CODEPOINT_RE.test(mod)) {
@@ -2861,7 +3190,30 @@
     if ((!orig || INVISIBLE_OR_WS_ONLY_RE.test(orig)) && (!mod || INVISIBLE_OR_WS_ONLY_RE.test(mod))) {
       return "Khác khoảng trắng / định dạng";
     }
-    return CHANGE_TYPE_LABELS[chg.change_type] || "Thay đổi nội dung";
+    if (cType === "insert" || cType === "page_added") {
+      const preview = compactSnippet(displayDiffText(mod), 56);
+      return preview ? "Thêm: " + preview : (CHANGE_TYPE_LABELS[cType] || "Thêm nội dung");
+    }
+    if (cType === "delete" || cType === "page_removed") {
+      const preview = compactSnippet(displayDiffText(orig), 56);
+      return preview ? "Xoá: " + preview : (CHANGE_TYPE_LABELS[cType] || "Xoá nội dung");
+    }
+
+    const changeData = buildTwoTierChangeData(chg, true);
+    const expandedOrig = changeData.heroOrigSegs.map(function (s) { return s.text; }).join("");
+    const expandedMod = changeData.heroModSegs.map(function (s) { return s.text; }).join("");
+    const fromSnippet = compactSnippet(expandedOrig || displayDiffText(orig), 30);
+    const toSnippet = compactSnippet(expandedMod || displayDiffText(mod), 30);
+    if (fromSnippet && toSnippet) {
+      return fromSnippet + " → " + toSnippet;
+    }
+    if (toSnippet) {
+      return "Thêm: " + toSnippet;
+    }
+    if (fromSnippet) {
+      return "Xoá: " + fromSnippet;
+    }
+    return CHANGE_TYPE_LABELS[cType] || "Thay đổi nội dung";
   }
 
   function formatChangeSummary(chg) {
@@ -2871,16 +3223,16 @@
     const cType = chg.change_type || "replace";
     if (cType === "insert" || cType === "page_added") {
       const insertedChars = Number(chg.inserted_chars || (typeof chg.modified_text === "string" ? chg.modified_text.length : 0));
-      const preview = compactSnippet(visualizeInvisibleInSnippet(chg.modified_text || ""), 36);
+      const preview = compactSnippet(displayDiffText(chg.modified_text || "", true), 36);
       return "+ Thêm mới " + formatNumberVi(insertedChars) + " ký tự" + (preview ? " · " + preview : "");
     }
     if (cType === "delete" || cType === "page_removed") {
       const deletedChars = Number(chg.deleted_chars || (typeof chg.original_text === "string" ? chg.original_text.length : 0));
-      const preview = compactSnippet(visualizeInvisibleInSnippet(chg.original_text || ""), 36);
+      const preview = compactSnippet(displayDiffText(chg.original_text || "", true), 36);
       return "− Xoá " + formatNumberVi(deletedChars) + " ký tự" + (preview ? " · " + preview : "");
     }
-    const origClean = compactSnippet(visualizeInvisibleInSnippet(chg.original_text || ""), 26);
-    const modClean = compactSnippet(visualizeInvisibleInSnippet(chg.modified_text || ""), 26);
+    const origClean = compactSnippet(displayDiffText(chg.original_text || "", true), 26);
+    const modClean = compactSnippet(displayDiffText(chg.modified_text || "", true), 26);
     if (!origClean && !modClean) {
       return "[Khoảng trắng / ký tự ẩn]";
     }
@@ -2930,7 +3282,7 @@
     renderChangesTab();
   }
 
-  function findVisualSlotIndexForChange(chg) {
+  function findVisualSlotIndexForChange(chg, side) {
     if (!chg) {
       return -1;
     }
@@ -2940,6 +3292,12 @@
     }
     const chgOrig = hasPageNumber(chg.page_original) ? chg.page_original : null;
     const chgMod = hasPageNumber(chg.page_modified) ? chg.page_modified : null;
+
+    if (side) {
+      if (side === "original" && isDocxTextOnlyReport()) return -1;
+      const field = "page_" + side;
+      return hasPageNumber(chg[field]) ? slots.findIndex((slot) => slot[field] === chg[field]) : -1;
+    }
 
     if (isDocxTextOnlyReport()) {
       if (chgMod === null) {
@@ -2983,8 +3341,8 @@
     return -1;
   }
 
-  function jumpToVisualForChange(chg) {
-    const visualSlotIdx = findVisualSlotIndexForChange(chg);
+  function jumpToVisualForChange(chg, side) {
+    const visualSlotIdx = findVisualSlotIndexForChange(chg, side);
     if (visualSlotIdx < 0) {
       return;
     }
@@ -2994,6 +3352,7 @@
     byId("select-visual-page").value = String(visualSlotIdx);
     activateTab("tab-visual");
     renderVisualTab();
+    byId("select-visual-page").focus();
   }
 
   function hasPageNumber(value) {
@@ -3035,81 +3394,104 @@
     return 0;
   }
 
-  function resolveSlotIndexForChange(change, pageDiffs) {
-    if (!change || !Array.isArray(pageDiffs) || pageDiffs.length === 0) {
-      return -1;
-    }
-    const chgOrig = hasPageNumber(change.page_original) ? change.page_original : null;
-    const chgMod = hasPageNumber(change.page_modified) ? change.page_modified : null;
-
-    const exactIdx = pageDiffs.findIndex(function (pd) {
-      if (!pd) {
-        return false;
+  function indexPageSlots(pages) {
+    const index = { pair: new Map(), original: new Map(), modified: new Map(), byId: new Map() };
+    pages.forEach(function (page, position) {
+      const key = visualKey(page.page_original, page.page_modified);
+      if (!index.pair.has(key)) index.pair.set(key, position);
+      if (hasPageNumber(page.page_original) && !index.original.has(page.page_original)) {
+        index.original.set(page.page_original, position);
       }
-      const pdOrig = hasPageNumber(pd.page_original) ? pd.page_original : null;
-      const pdMod = hasPageNumber(pd.page_modified) ? pd.page_modified : null;
-      return pdOrig === chgOrig && pdMod === chgMod;
+      if (hasPageNumber(page.page_modified) && !index.modified.has(page.page_modified)) {
+        index.modified.set(page.page_modified, position);
+      }
+      index.byId.set(page.slot_index, position);
     });
-    if (exactIdx >= 0) {
-      return exactIdx;
-    }
-
-    const isDocxMode = isDocxTextOnlyReport() || isDocxHybridReport();
-    const hasNullSide = chgOrig === null || chgMod === null;
-
-    if (chgMod !== null) {
-      const modIdx = pageDiffs.findIndex(function (pd) {
-        if (!pd) {
-          return false;
-        }
-        const pdOrig = hasPageNumber(pd.page_original) ? pd.page_original : null;
-        const pdMod = hasPageNumber(pd.page_modified) ? pd.page_modified : null;
-        if (pdMod !== chgMod) {
-          return false;
-        }
-        return isDocxMode || hasNullSide || pdOrig === null;
-      });
-      if (modIdx >= 0) {
-        return modIdx;
-      }
-      const anyModIdx = pageDiffs.findIndex(function (pd) {
-        return pd && hasPageNumber(pd.page_modified) && pd.page_modified === chgMod;
-      });
-      if (anyModIdx >= 0) {
-        return anyModIdx;
-      }
-    }
-
-    if (chgOrig !== null) {
-      const origIdx = pageDiffs.findIndex(function (pd) {
-        if (!pd) {
-          return false;
-        }
-        const pdOrig = hasPageNumber(pd.page_original) ? pd.page_original : null;
-        const pdMod = hasPageNumber(pd.page_modified) ? pd.page_modified : null;
-        if (pdOrig !== chgOrig) {
-          return false;
-        }
-        return isDocxMode || hasNullSide || pdMod === null;
-      });
-      if (origIdx >= 0) {
-        return origIdx;
-      }
-      const anyOrigIdx = pageDiffs.findIndex(function (pd) {
-        return pd && hasPageNumber(pd.page_original) && pd.page_original === chgOrig;
-      });
-      if (anyOrigIdx >= 0) {
-        return anyOrigIdx;
-      }
-    }
-
-    return -1;
+    return index;
   }
 
-  function findSlotIndexForChange(change) {
-    const pageDiffs = Array.isArray(state.report && state.report.page_diffs) ? state.report.page_diffs : [];
-    const idx = resolveSlotIndexForChange(change, pageDiffs);
-    return idx >= 0 ? idx : 0;
+  function resolveSlotIndexForChange(change, index) {
+    const orig = change.page_original;
+    const mod = change.page_modified;
+    return index.pair.get(visualKey(orig, mod)) ??
+      index.modified.get(mod) ?? index.original.get(orig);
+  }
+
+  function findSlotIndexesForChange(change, index) {
+    const slots = change.change_type === "moved"
+      ? [index.original.get(change.page_original), index.modified.get(change.page_modified)]
+      : [resolveSlotIndexForChange(change, index)];
+    return new Set(slots.filter(Number.isInteger));
+  }
+
+  function projectReportItems(report) {
+    const changes = report.changes || [];
+    const pages = report.page_diffs || [];
+    const index = indexPageSlots(pages);
+    const changeById = new Map(changes.map((change) => [change.id, change]));
+    const parentByChild = new Map();
+    const slotCounts = pages.map(() => 0);
+    const main = [];
+    const whitespace = [];
+    const riskSummary = {
+      critical: 0, high: 0, medium: 0, low: 0, total_changes: 0,
+      anomaly_count: (report.anomalies || []).length,
+    };
+
+    (report.page_groups || []).forEach(function (group) {
+      const side = group.document_side;
+      const entries = group.members.flatMap(function (member) {
+        const slot = index.byId.get(member.slot_index) ?? index[side].get(member.page_num);
+        const pageNum = member.page_num ?? pages[slot]?.["page_" + side];
+        return member.change_ids.map(function (id) {
+          const change = changeById.get(id);
+          return {
+            change: change,
+            member: { ...member, page_num: pageNum },
+            slots: slot === undefined ? findSlotIndexesForChange(change, index) : new Set([slot]),
+          };
+        });
+      });
+      const item = { ...group, entries: entries, slots: new Set(), sortId: null };
+      entries.forEach(function (entry) {
+        parentByChild.set(entry.change.id, item);
+        entry.slots.forEach((slot) => item.slots.add(slot));
+      });
+    });
+
+    changes.forEach(function (change) {
+      if (change.whitespace_only === true) {
+        whitespace.push({ change: change, slots: findSlotIndexesForChange(change, index) });
+        return;
+      }
+      const group = parentByChild.get(change.id);
+      if (group && group.sortId !== null) return;
+      if (group) group.sortId = change.id;
+      const item = group || { ...change, slots: findSlotIndexesForChange(change, index) };
+      main.push(item);
+      item.slots.forEach((slot) => { slotCounts[slot] += 1; });
+      riskSummary[item.risk_level] += 1;
+    });
+    riskSummary.total_changes = main.length;
+    // Reports from before page grouping already carry their own summary.
+    const summary = report.page_groups == null && !whitespace.length && report.risk_summary
+      ? report.risk_summary : riskSummary;
+    main.sort(function (a, b) {
+      return RISK_ORDER[a.risk_level] - RISK_ORDER[b.risk_level] ||
+        compareChangeIds(a.sortId || a.id, b.sortId || b.id);
+    });
+    return { main: main, whitespace: whitespace, slotCounts: slotCounts, riskSummary: summary };
+  }
+
+  function matchesChangeSearch(change, query) {
+    return !query || [
+      change.id, change.original_text, change.modified_text, change.context_before,
+      change.context_after, (change.risk_reasons || []).join(" "), (change.risk_codes || []).join(" "),
+    ].join(" ").replace(/\u00A0/g, " ").toLowerCase().includes(query);
+  }
+
+  function matchesEvidence(entry, slot, query) {
+    return (slot === null || entry.slots.has(slot)) && matchesChangeSearch(entry.change, query);
   }
 
   function renderChangesTab() {
@@ -3118,23 +3500,26 @@
     }
     const container = byId("changes-list");
     const summaryEl = byId("changes-filter-summary");
+    const clearBtn = byId("btn-clear-filters");
     container.replaceChildren();
 
-    const allChanges = Array.isArray(state.report.changes) ? state.report.changes : [];
+    const { main: allChanges, whitespace } = state.reportItems;
     updateRiskChipCounts(allChanges);
     syncRiskFilterChipUI();
     updateFocusBanner(allChanges);
 
-    if (allChanges.length === 0) {
+    if (allChanges.length === 0 && whitespace.length === 0) {
       state.changeDetail.currentFiltered = [];
       state.changeDetail.selectedId = null;
       state.changeDetail.mobileView = "list";
       updateReviewProgressUI([], 0);
+      clearBtn.classList.add("hidden");
 
       const checks = state.report.metadata?.checks;
       const textVerified =
         checks?.extraction_incomplete === false && checks?.diff_incomplete === false && checks?.ocr_complete === true;
       summaryEl.textContent = "0 điểm thay đổi văn bản.";
+      summaryEl.classList.remove("hidden");
       const box = el("div", textVerified ? "empty-box empty-box-safe" : "empty-box");
       box.appendChild(el("h3", null, "Không phát hiện thay đổi văn bản"));
       box.appendChild(
@@ -3153,9 +3538,13 @@
 
     const pageDiffs = Array.isArray(state.report.page_diffs) ? state.report.page_diffs : [];
     const selectedRisk = state.changeFilters.risk;
-    const selectedPageSlot = state.changeFilters.page;
-    const searchQuery = state.changeFilters.search.trim().toLowerCase();
+    const pageFilter = Number(state.changeFilters.page);
+    const selectedPageSlot = pageDiffs[pageFilter] ? pageFilter : null;
+    const searchQuery = state.changeFilters.search.replace(/\u00A0/g, " ").trim().toLowerCase();
     const onlyUnreviewed = Boolean(state.changeFilters.onlyUnreviewed);
+    const isActivelyFiltered =
+      selectedRisk !== "all" || selectedPageSlot !== null || Boolean(searchQuery) || onlyUnreviewed;
+    clearBtn.classList.toggle("hidden", !isActivelyFiltered);
 
     const filterKey = [selectedRisk, selectedPageSlot, searchQuery, onlyUnreviewed ? "1" : "0"].join("\u0000");
     if (state.changesPagination.filterKey !== filterKey) {
@@ -3163,49 +3552,19 @@
       state.changesPagination.limit = CHANGES_BATCH_SIZE;
     }
 
-    const scopeChanges = allChanges
-      .filter(function (chg) {
-        if (selectedRisk === "important") {
-          if (chg.risk_level !== "critical" && chg.risk_level !== "high") {
-            return false;
-          }
-        } else if (selectedRisk !== "all" && chg.risk_level !== selectedRisk) {
-          return false;
-        }
-        if (selectedPageSlot !== "all") {
-          const targetSlotIdx = Number(selectedPageSlot);
-          if (Number.isInteger(targetSlotIdx) && pageDiffs[targetSlotIdx]) {
-            if (resolveSlotIndexForChange(chg, pageDiffs) !== targetSlotIdx) {
-              return false;
-            }
-          }
-        }
-        if (searchQuery) {
-          const haystack = [
-            chg.id,
-            chg.original_text,
-            chg.modified_text,
-            chg.context_before,
-            chg.context_after,
-            (chg.risk_reasons || []).join(" "),
-            (chg.risk_codes || []).join(" "),
-          ]
-            .join(" ")
-            .toLowerCase();
-          if (!haystack.includes(searchQuery)) {
-            return false;
-          }
-        }
-        return true;
-      })
-      .sort(function (a, b) {
-        const ra = RISK_ORDER[a.risk_level] !== undefined ? RISK_ORDER[a.risk_level] : 9;
-        const rb = RISK_ORDER[b.risk_level] !== undefined ? RISK_ORDER[b.risk_level] : 9;
-        if (ra !== rb) {
-          return ra - rb;
-        }
-        return compareChangeIds(a.id, b.id);
-      });
+    const scopeChanges = allChanges.filter(function (chg) {
+      if (selectedRisk === "important") {
+        if (chg.risk_level !== "critical" && chg.risk_level !== "high") return false;
+      } else if (selectedRisk !== "all" && chg.risk_level !== selectedRisk) {
+        return false;
+      }
+      if (selectedPageSlot !== null && !chg.slots.has(selectedPageSlot)) return false;
+      if (chg.entries && searchQuery) {
+        return (chg.id + " " + formatChangeTitle(chg)).toLowerCase().includes(searchQuery) ||
+          chg.entries.some((entry) => matchesGroupEvidence(entry, selectedPageSlot, searchQuery));
+      }
+      return matchesChangeSearch(chg, searchQuery);
+    });
 
     updateReviewProgressUI(scopeChanges, allChanges.length);
 
@@ -3217,10 +3576,26 @@
 
     state.changeDetail.currentFiltered = filtered;
 
+    const visibleWhitespace = whitespace.filter((entry) => matchesEvidence(entry, selectedPageSlot, searchQuery));
+    const evidence = state.changeDetail.evidence;
+    if (evidence && (
+      evidence.parentId === null ? !visibleWhitespace.includes(evidence.entry) :
+        !filtered.some((item) => item.id === evidence.parentId) ||
+          (selectedPageSlot !== null && !evidence.entry.slots.has(selectedPageSlot))
+    )) {
+      state.changeDetail.evidence = null;
+    }
+
     if (filtered.length === 0) {
       state.changeDetail.selectedId = null;
-      state.changeDetail.mobileView = "list";
       summaryEl.textContent = "Đang hiển thị 0 / " + allChanges.length + " điểm thay đổi.";
+      summaryEl.classList.remove("hidden");
+      if (visibleWhitespace.length > 0) {
+        container.appendChild(buildWhitespaceDisclosure(visibleWhitespace));
+        renderChangeDetailPane([], false);
+        return;
+      }
+      state.changeDetail.mobileView = "list";
       const box = el("div", "empty-box");
       box.appendChild(
         el("h3", null, onlyUnreviewed && scopeChanges.length > 0 ? "Tất cả mục trong phạm vi này đã được rà soát" : "Không có thay đổi khớp bộ lọc hiện tại")
@@ -3256,19 +3631,26 @@
     const visibleChanges = filtered.slice(0, visibleLimit);
     const remaining = filtered.length - visibleChanges.length;
 
-    if (remaining > 0) {
-      summaryEl.textContent =
-        filtered.length === allChanges.length
-          ? "Đang hiển thị " + visibleChanges.length + " / " + allChanges.length + " điểm thay đổi."
-          : "Đang hiển thị " +
-            visibleChanges.length +
-            " / " +
-            filtered.length +
-            " điểm thay đổi khớp bộ lọc (tổng " +
-            allChanges.length +
-            ").";
+    const showFilterSummary = isActivelyFiltered || remaining > 0;
+    if (showFilterSummary) {
+      if (remaining > 0) {
+        summaryEl.textContent =
+          filtered.length === allChanges.length
+            ? "Đang hiển thị " + visibleChanges.length + " / " + allChanges.length + " điểm thay đổi."
+            : "Đang hiển thị " +
+              visibleChanges.length +
+              " / " +
+              filtered.length +
+              " điểm thay đổi khớp bộ lọc (tổng " +
+              allChanges.length +
+              ").";
+      } else {
+        summaryEl.textContent = "Đang hiển thị " + filtered.length + " / " + allChanges.length + " điểm thay đổi.";
+      }
+      summaryEl.classList.remove("hidden");
     } else {
-      summaryEl.textContent = "Đang hiển thị " + filtered.length + " / " + allChanges.length + " điểm thay đổi.";
+      summaryEl.textContent = "";
+      summaryEl.classList.add("hidden");
     }
 
     const fragment = document.createDocumentFragment();
@@ -3322,6 +3704,9 @@
     }
 
     container.appendChild(fragment);
+    if (visibleWhitespace.length > 0) {
+      container.appendChild(buildWhitespaceDisclosure(visibleWhitespace));
+    }
     renderChangeDetailPane(filtered, false);
   }
 
@@ -3350,6 +3735,7 @@
   }
 
   function stepDetailChange(delta) {
+    if (state.changeDetail.evidence?.parentId === null) return;
     const filtered = Array.isArray(state.changeDetail.currentFiltered) ? state.changeDetail.currentFiltered : [];
     if (filtered.length === 0) {
       return;
@@ -3363,6 +3749,7 @@
       return;
     }
     state.changeDetail.selectedId = filtered[nextIdx].id;
+    state.changeDetail.evidence = null;
 
     const visibleLimit = Math.max(CHANGES_BATCH_SIZE, Number(state.changesPagination.limit) || CHANGES_BATCH_SIZE);
     if (nextIdx >= visibleLimit) {
@@ -3377,6 +3764,16 @@
 
   function buildMasterPreviewRow(chg) {
     const row = el("span", "chg change-item-preview");
+    if (chg.entries) {
+      const labels = new Set(chg.entries.map((entry) => entry.member.page_kind)
+        .filter((kind) => Object.hasOwn(PAGE_KIND_LABELS, kind)));
+      if (labels.size) {
+        row.appendChild(el("span", null, Array.from(labels, (kind) => PAGE_KIND_LABELS[kind]).join(" · ")));
+      }
+      const note = formatPartialPages(chg);
+      if (note || !labels.size) row.appendChild(el("span", null, note || formatGroupMember(chg.entries[0])));
+      return row;
+    }
     const cType = chg.change_type || "replace";
     if (cType === "insert" || cType === "page_added") {
       const insertedChars = Number(
@@ -3384,8 +3781,8 @@
       );
       const rawMod = typeof chg.modified_text === "string" ? chg.modified_text : "";
       const preview = INVISIBLE_OR_WS_ONLY_RE.test(rawMod)
-        ? visualizeInvisibleWhitespace(rawMod).slice(0, 24)
-        : compactSnippet(visualizeInvisibleInSnippet(rawMod), 26);
+        ? displayDiffText(rawMod, true).slice(0, 24)
+        : compactSnippet(displayDiffText(rawMod), 26);
       const insText = "+ Thêm " + formatNumberVi(insertedChars) + " ký tự" + (preview ? " · " + preview : "");
       row.appendChild(el("ins", "diff-ins", insText));
       return row;
@@ -3396,14 +3793,18 @@
       );
       const rawOrig = typeof chg.original_text === "string" ? chg.original_text : "";
       const preview = INVISIBLE_OR_WS_ONLY_RE.test(rawOrig)
-        ? visualizeInvisibleWhitespace(rawOrig).slice(0, 24)
-        : compactSnippet(visualizeInvisibleInSnippet(rawOrig), 26);
+        ? displayDiffText(rawOrig, true).slice(0, 24)
+        : compactSnippet(displayDiffText(rawOrig), 26);
       const delText = "− Xoá " + formatNumberVi(deletedChars) + " ký tự" + (preview ? " · " + preview : "");
       row.appendChild(el("del", "diff-del", delText));
       return row;
     }
 
     const changeData = buildTwoTierChangeData(chg, true);
+    if (cType === "moved" && !changeData.heroOrigSegs.length && !changeData.heroModSegs.length) {
+      row.appendChild(el("span", null, compactSnippet(displayDiffText(chg.original_text || ""), 56)));
+      return row;
+    }
     const origText = changeData.heroOrigSegs.map(function (s) { return s.text; }).join("");
     const modText = changeData.heroModSegs.map(function (s) { return s.text; }).join("");
     const fromLabel = origText ? compactSnippet(origText, 24) || origText.slice(0, 24) : "(không có)";
@@ -3432,7 +3833,7 @@
     checkBtn.setAttribute("role", "checkbox");
     checkBtn.setAttribute("aria-checked", isReviewed ? "true" : "false");
     checkBtn.setAttribute("data-action", "toggle-review");
-    checkBtn.setAttribute("aria-label", "Đánh dấu đã xem " + chg.id);
+    checkBtn.setAttribute("aria-label", "Đánh dấu đã xem " + (chg.entries ? formatChangeTitle(chg) : chg.id));
     checkBtn.title = isReviewed ? "Bỏ đánh dấu đã xem" : "Đánh dấu đã xem";
     checkBtn.addEventListener("click", function (event) {
       event.stopPropagation();
@@ -3445,27 +3846,56 @@
 
     const topRow = el("span", "change-item-top");
     topRow.appendChild(el("span", "badge risk-" + riskLevel, RISK_LABELS[riskLevel]));
-    topRow.appendChild(el("span", "change-page-tag", formatShortPageTag(chg)));
+    if (!chg.entries) topRow.appendChild(el("span", "change-page-tag", formatShortPageTag(chg)));
     topRow.appendChild(el("span", "change-id", chg.id));
     if (isReviewed) {
       topRow.appendChild(el("span", "change-seen-tag", "✓ Đã xem"));
     }
 
     const orderNum = Number.isInteger(displayIndex) ? displayIndex + 1 : 1;
-    const titleText = orderNum + ". " + formatChangeTitle(chg);
-    const titleEl = el("span", "change-item-title", titleText);
-
-    const previewEl = buildMasterPreviewRow(chg);
-    previewEl.title = formatChangeSummary(chg);
-
     selectBtn.appendChild(topRow);
-    selectBtn.appendChild(titleEl);
-    selectBtn.appendChild(previewEl);
+
+    const cType = chg.change_type || "replace";
+    if (chg.entries || cType === "moved") {
+      const titleEl = el("span", "change-item-title", orderNum + ". " + formatChangeTitle(chg));
+      const previewEl = buildMasterPreviewRow(chg);
+      if (!chg.entries) previewEl.title = formatChangeSummary(chg);
+      selectBtn.appendChild(titleEl);
+      selectBtn.appendChild(previewEl);
+    } else if (cType === "insert" || cType === "page_added" || cType === "delete" || cType === "page_removed") {
+      const titleEl = el("span", "change-item-title", orderNum + ". " + formatChangeTitle(chg));
+      titleEl.title = formatChangeSummary(chg);
+      selectBtn.appendChild(titleEl);
+
+      const reasonSubtitle = getChangeReasonSubtitle(chg);
+      if (reasonSubtitle) {
+        selectBtn.appendChild(el("span", "change-item-reason", reasonSubtitle));
+      }
+    } else {
+      const titleRow = el("span", "change-item-title chg");
+      titleRow.appendChild(el("span", "change-item-num", orderNum + "."));
+      const previewContent = buildMasterPreviewRow(chg);
+      const previewChildren = previewContent.childNodes
+        ? Array.from(previewContent.childNodes)
+        : previewContent.children.slice();
+      previewChildren.forEach(function (child) {
+        titleRow.appendChild(child);
+      });
+      titleRow.title = formatChangeSummary(chg);
+      selectBtn.appendChild(titleRow);
+
+      const reasonSubtitle = getChangeReasonSubtitle(chg);
+      if (reasonSubtitle) {
+        selectBtn.appendChild(el("span", "change-item-reason", reasonSubtitle));
+      }
+    }
     selectBtn.addEventListener("click", function () {
       state.changeDetail.selectedId = chg.id;
+      state.changeDetail.evidence = null;
       state.changeDetail.mobileView = "detail";
       updateMasterActiveItemUI(false);
       renderChangeDetailPane(state.changeDetail.currentFiltered, false);
+      byId("detail-title").focus();
     });
 
     card.appendChild(checkBtn);
@@ -3518,6 +3948,8 @@
         valWrap.appendChild(valSpan);
         diffRow.appendChild(valWrap);
       }
+    } else if (cType === "moved" && !changeData.heroOrigSegs.length && !changeData.heroModSegs.length) {
+      diffRow.appendChild(el("span", null, compactSnippet(displayDiffText(chg.original_text || ""), 140)));
     } else {
       const origRawLen = changeData.heroOrigSegs.reduce(function (acc, s) {
         return acc + (s.text ? s.text.length : 0);
@@ -3617,6 +4049,97 @@
     return legend;
   }
 
+  function openChangeEvidence(entry, parentId) {
+    state.changeDetail.evidence = { entry: entry, parentId: parentId };
+    state.changeDetail.mobileView = "detail";
+    renderChangeDetailPane(state.changeDetail.currentFiltered, false);
+    byId("detail-title").focus();
+  }
+
+  function buildEvidenceList(entries, parentId) {
+    const list = el("ul", "change-evidence-list");
+    const wrap = el("div", "change-evidence");
+    wrap.appendChild(list);
+    let shown = 0;
+    const more = el("button", "btn btn-secondary btn-sm");
+    more.type = "button";
+
+    function appendBatch(moveFocus) {
+      const batch = entries.slice(shown, shown + CHANGES_BATCH_SIZE);
+      let firstButton = null;
+      batch.forEach(function (entry) {
+        const chg = entry.change;
+        const row = el("li", "change-evidence-row");
+        const label = entry.member ? formatGroupMember(entry) : formatPagePair(chg.page_original, chg.page_modified);
+        const open = el("button", "change-evidence-select");
+        open.type = "button";
+        open.setAttribute("aria-controls", "change-detail-pane");
+        open.appendChild(el("span", "change-item-title", label));
+        const risk = RISK_LABELS[chg.risk_level] ? chg.risk_level : "low";
+        open.appendChild(el("span", "badge risk-" + risk, RISK_LABELS[risk]));
+        open.appendChild(el("span", "change-evidence-snippet", formatChangeSummary(chg)));
+        open.addEventListener("click", () => openChangeEvidence(entry, parentId));
+        row.appendChild(open);
+        list.appendChild(row);
+        if (!firstButton) firstButton = open;
+      });
+      shown += batch.length;
+      const remaining = entries.length - shown;
+      more.textContent = "Hiển thị thêm (còn " + remaining + " mục)";
+      more.classList.toggle("hidden", remaining === 0);
+      if (moveFocus) firstButton?.focus();
+    }
+
+    appendBatch(false);
+    more.addEventListener("click", () => appendBatch(true));
+    wrap.appendChild(more);
+    return wrap;
+  }
+
+  function buildWhitespaceDisclosure(entries) {
+    const disclosure = el("details", "whitespace-disclosure");
+    disclosure.open = state.changeDetail.whitespaceOpen;
+    disclosure.appendChild(el("summary", null, entries.length + " khác biệt chỉ do khoảng trắng — đã ẩn"));
+    function renderContents() {
+      if (disclosure.open && !disclosure.querySelector(".change-evidence")) {
+        disclosure.appendChild(buildEvidenceList(entries, null));
+      }
+    }
+    disclosure.addEventListener("toggle", function () {
+      if (!disclosure.parentNode) return;
+      state.changeDetail.whitespaceOpen = disclosure.open;
+      renderContents();
+    });
+    renderContents();
+    return disclosure;
+  }
+
+  function renderGroupOverview(body, group) {
+    const note = formatPartialPages(group);
+    if (note) body.appendChild(el("p", "change-group-note", note));
+    const slot = state.changeFilters.page === "all" ? null : Number(state.changeFilters.page);
+    const query = state.changeFilters.search.replace(/\u00A0/g, " ").trim().toLowerCase();
+    const matching = [];
+    const other = [];
+    group.entries.forEach(function (entry) {
+      (matchesGroupEvidence(entry, slot, query) ? matching : other).push(entry);
+    });
+    body.appendChild(buildEvidenceList(matching.concat(other), group.id));
+  }
+
+  function appendMovePageLinks(body, change) {
+    const links = el("div", "detail-footer-actions");
+    ["original", "modified"].forEach(function (side) {
+      if (findVisualSlotIndexForChange(change, side) < 0) return;
+      const label = side === "original" ? "A · Trang nguồn " : "B · Trang đích ";
+      const button = el("button", "btn btn-secondary", label + change["page_" + side]);
+      button.type = "button";
+      button.addEventListener("click", () => jumpToVisualForChange(change, side));
+      links.appendChild(button);
+    });
+    if (links.children.length) body.appendChild(links);
+  }
+
   function renderChangeDetailPane(filteredChanges, noChangesInReport) {
     const workspace = byId("changes-workspace");
     const riskBadge = byId("detail-risk-badge");
@@ -3632,14 +4155,19 @@
     body.replaceChildren();
 
     const list = Array.isArray(filteredChanges) ? filteredChanges : [];
-    workspace.classList.toggle("is-mobile-detail", state.changeDetail.mobileView === "detail" && list.length > 0);
+    const evidence = state.changeDetail.evidence;
+    const whitespaceActive = evidence?.parentId === null;
+    workspace.classList.toggle("is-mobile-detail", state.changeDetail.mobileView === "detail" && (list.length > 0 || whitespaceActive));
 
-    if (list.length === 0) {
+    if (list.length === 0 && !whitespaceActive) {
+      const whitespaceOnly = state.reportItems.whitespace.length > 0 && state.reportItems.main.length === 0;
       riskBadge.className = "badge risk-low hidden";
       riskBadge.textContent = "";
+      byId("detail-meta-label").textContent = "Điểm ";
       counterEl.textContent = "0 / 0";
       locationEl.textContent = "";
-      titleEl.textContent = noChangesInReport ? "Không có điểm khác biệt" : "Chưa có điểm nào khớp bộ lọc";
+      titleEl.textContent = whitespaceOnly ? "Khác biệt khoảng trắng theo chế độ Strict" :
+        noChangesInReport ? "Không có điểm khác biệt" : "Chưa có điểm nào khớp bộ lọc";
       prevBtn.disabled = true;
       nextBtn.disabled = true;
       reviewBtn.disabled = true;
@@ -3650,6 +4178,11 @@
       footer.classList.add("hidden");
 
       const box = el("div", noChangesInReport ? "empty-box empty-box-safe" : "empty-box");
+      if (whitespaceOnly) {
+        box.appendChild(el("p", null, "Mở mục khoảng trắng trong danh sách để xem chi tiết từng khác biệt."));
+        body.appendChild(box);
+        return;
+      }
       box.appendChild(
         el("h3", null, noChangesInReport ? "Không có sai khác văn bản nào cần rà soát" : "Chọn một điểm thay đổi để xem chi tiết")
       );
@@ -3669,36 +4202,61 @@
     let activeIdx = list.findIndex(function (c) {
       return c && c.id === state.changeDetail.selectedId;
     });
-    if (activeIdx < 0) {
+    if (activeIdx < 0 && list.length > 0) {
       activeIdx = 0;
       state.changeDetail.selectedId = list[0].id;
     }
-    const chg = list[activeIdx];
+    const item = list[activeIdx];
+    const entry = evidence && (whitespaceActive || evidence.parentId === item?.id) ? evidence.entry : null;
+    const chg = entry?.change || item;
+    const group = !whitespaceActive && item?.entries ? item : null;
     const riskLevel = RISK_LABELS[chg.risk_level] ? chg.risk_level : "low";
 
     riskBadge.className = "badge risk-" + riskLevel;
     riskBadge.textContent = RISK_LABELS[riskLevel];
-    counterEl.textContent = (activeIdx + 1) + " / " + list.length;
-    locationEl.textContent = " · " + formatPagePair(chg.page_original, chg.page_modified) + " · " + chg.id;
-    titleEl.textContent = formatChangeTitle(chg);
+    byId("detail-meta-label").textContent = whitespaceActive ? "Khoảng trắng" : "Điểm ";
+    counterEl.textContent = whitespaceActive ? "" : (activeIdx + 1) + " / " + list.length;
+    locationEl.textContent = group && !entry ? " · " + group.id : " · " +
+      (entry?.member ? formatGroupMember(entry) : formatPagePair(chg.page_original, chg.page_modified)) + " · " + chg.id;
+    titleEl.textContent = whitespaceActive ? "Khác biệt chỉ do khoảng trắng" : formatChangeTitle(group || chg);
 
-    prevBtn.disabled = activeIdx <= 0;
-    nextBtn.disabled = activeIdx >= list.length - 1;
+    prevBtn.disabled = whitespaceActive || activeIdx <= 0;
+    nextBtn.disabled = whitespaceActive || activeIdx >= list.length - 1;
 
     footer.classList.remove("hidden");
-    const isReviewed = state.reviewedIds.has(chg.id);
-    reviewBtn.disabled = false;
+    const isReviewed = !whitespaceActive && state.reviewedIds.has(item.id);
+    reviewBtn.disabled = whitespaceActive;
     reviewBtn.className = isReviewed ? "btn btn-done" : "btn btn-primary";
+    reviewBtn.classList.toggle("hidden", whitespaceActive);
     reviewBtn.setAttribute("aria-pressed", isReviewed ? "true" : "false");
     reviewBtn.textContent = isReviewed ? "✓ Đã xem điểm này" : "Đánh dấu đã xem";
 
     jumpVisualBtn.textContent = isDocxTextOnlyReport() ? "Xem ảnh PDF trả về" : "Xem trên ảnh trang";
-    jumpVisualBtn.disabled = findVisualSlotIndexForChange(chg) < 0;
+    const visualSide = entry?.member && hasPageNumber(entry.member.page_num) ? group.document_side : undefined;
+    const canJump = (!group || entry) && chg.change_type !== "moved" && findVisualSlotIndexForChange(chg, visualSide) >= 0;
+    jumpVisualBtn.disabled = !canJump;
+    jumpVisualBtn.classList.toggle("hidden", !canJump);
+    footer.classList.toggle("hidden", whitespaceActive && !canJump);
+
+    if (group && !entry) {
+      renderGroupOverview(body, group);
+      return;
+    }
+    if (group) {
+      const back = el("button", "btn btn-secondary", "← Các mục trong nhóm");
+      back.type = "button";
+      back.addEventListener("click", function () {
+        state.changeDetail.evidence = null;
+        renderChangeDetailPane(list, false);
+        body.querySelector(".change-evidence-select")?.focus();
+      });
+      body.appendChild(back);
+    }
 
     const cType = chg.change_type || "replace";
-    const isReplace = cType === "replace";
-    const changeData = buildTwoTierChangeData(chg, isReplace);
+    const changeData = buildTwoTierChangeData(chg, cType === "replace");
 
+    if (cType === "moved") appendMovePageLinks(body, chg);
     body.appendChild(buildDetailHeroBox(chg, changeData));
     body.appendChild(buildSmartChangeDiffView(chg, changeData));
     body.appendChild(buildDiffLegend());
@@ -3749,21 +4307,21 @@
 
   function appendVisualizedBlockLine(container, lineText) {
     if (typeof lineText !== "string" || lineText.length === 0) {
-      container.appendChild(document.createTextNode("\u00A0"));
+      container.appendChild(document.createTextNode(" "));
       return;
     }
     const chars = Array.from(lineText);
     let buf = "";
     for (let i = 0; i < chars.length; i += 1) {
       const ch = chars[i];
-      if (INVISIBLE_CODEPOINT_RE.test(ch) || ch === "\u00A0") {
+      if (INVISIBLE_CODEPOINT_RE.test(ch)) {
         if (buf) {
           container.appendChild(document.createTextNode(buf));
           buf = "";
         }
         container.appendChild(el("span", "anomaly-invis-mark", formatCodepointGlyph(ch)));
       } else {
-        buf += ch;
+        buf += ch === "\u00A0" ? " " : ch;
       }
     }
     if (buf) {
@@ -3908,10 +4466,10 @@
     const isLong = isSingleSide ? maxSideLen > 360 || maxLines > 8 : maxSideLen > 500 || maxLines > 10;
 
     const ctxBefore = isSingleSide
-      ? (chg.context_before ? String(chg.context_before) : "")
+      ? displayDiffText(chg.context_before || "")
       : (data.contextBeforeRest || "");
     const ctxAfter = isSingleSide
-      ? (chg.context_after ? String(chg.context_after) : "")
+      ? displayDiffText(chg.context_after || "")
       : (data.contextAfterRest || "");
     const hasContext = Boolean(ctxBefore || ctxAfter);
 
@@ -4114,18 +4672,6 @@
     return section;
   }
 
-  function getCanonicalSortedChanges() {
-    const allChanges = Array.isArray(state.report && state.report.changes) ? state.report.changes : [];
-    return allChanges.slice().sort(function (a, b) {
-      const ra = RISK_ORDER[a.risk_level] !== undefined ? RISK_ORDER[a.risk_level] : 9;
-      const rb = RISK_ORDER[b.risk_level] !== undefined ? RISK_ORDER[b.risk_level] : 9;
-      if (ra !== rb) {
-        return ra - rb;
-      }
-      return compareChangeIds(a.id, b.id);
-    });
-  }
-
   function findPageDiffForVisualSlot(slot) {
     if (!slot || !state.report || !Array.isArray(state.report.page_diffs)) {
       return null;
@@ -4308,19 +4854,25 @@
     if (!page || !state.report) {
       return [];
     }
-    const sorted = getCanonicalSortedChanges();
+    const sorted = state.reportItems.main;
+    const pageDiff = findPageDiffForVisualSlot(page);
+    const slot = state.report.page_diffs.indexOf(pageDiff);
     const pOrig = hasPageNumber(page.page_original) ? Number(page.page_original) : null;
     const pMod = hasPageNumber(page.page_modified) ? Number(page.page_modified) : null;
     const previewOnly = isDocxTextOnlyReport();
     const matched = [];
 
     sorted.forEach(function (chg, idx) {
-      if (!chg) {
+      if (chg.entries) {
+        const entry = chg.entries.find((e) => e.slots.has(slot));
+        if (entry) matched.push({ chg: chg, num: idx + 1, evidence: entry });
         return;
       }
       const cOrig = hasPageNumber(chg.page_original) ? Number(chg.page_original) : null;
       const cMod = hasPageNumber(chg.page_modified) ? Number(chg.page_modified) : null;
-      const hit = previewOnly
+      const hit = chg.change_type === "moved"
+        ? (!previewOnly && pOrig !== null && cOrig === pOrig) || (pMod !== null && cMod === pMod)
+        : previewOnly
         ? pMod !== null && cMod === pMod
         : (pOrig !== null && cOrig === pOrig && pMod !== null && cMod === pMod) ||
           (pMod !== null && cMod === pMod) ||
@@ -4355,7 +4907,7 @@
     });
   }
 
-  function openChangeFromVisual(chg) {
+  function openChangeFromVisual(chg, evidence) {
     if (!chg) {
       return;
     }
@@ -4373,10 +4925,12 @@
     byId("filter-change-page").value = "all";
     byId("filter-change-search").value = "";
     state.changeDetail.selectedId = chg.id;
+    state.changeDetail.evidence = evidence ? { parentId: chg.id, entry: evidence } : null;
     state.changeDetail.mobileView = "detail";
     syncRiskFilterChipUI();
     activateTab("tab-changes");
     renderChangesTab();
+    byId("detail-title").focus();
   }
 
   function openAnomalyFromVisual(anom) {
@@ -4411,16 +4965,40 @@
     const visualBoxes = previewOnlyMode ? [] : boxes;
     const totalRegions = visualBoxes.length + pageChanges.length + pageAnomalies.length;
 
-    titleEl.textContent = pageLabel + " · " + totalRegions + " vùng khác biệt";
+    if (previewOnlyMode) {
+      if (pageChanges.length > 0 && pageAnomalies.length > 0) {
+        titleEl.textContent =
+          pageLabel + " · " + pageChanges.length + " thay đổi chữ, " + pageAnomalies.length + " bất thường";
+      } else if (pageChanges.length > 0) {
+        titleEl.textContent = pageLabel + " · " + pageChanges.length + " thay đổi chữ";
+      } else if (pageAnomalies.length > 0) {
+        titleEl.textContent = pageLabel + " · " + pageAnomalies.length + " bất thường";
+      } else {
+        titleEl.textContent = pageLabel + " · Không có thay đổi chữ";
+      }
+    } else {
+      titleEl.textContent = pageLabel + " · " + totalRegions + " vùng khác biệt";
+    }
     hintEl.textContent = previewOnlyMode
       ? "Bấm một mục để chuyển tới vị trí chi tiết tương ứng."
       : "Bấm một vùng để làm nổi trên ảnh.";
 
     if (totalRegions === 0) {
-      const msg =
-        !visual && !previewOnlyMode
-          ? "Chưa tải ảnh trang này — bấm 'Tải ảnh trang này' để kiểm tra khác biệt hình ảnh."
-          : "Trang này chưa ghi nhận vùng khác biệt nào.";
+      let msg = "Trang này chưa ghi nhận vùng khác biệt nào.";
+      if (previewOnlyMode) {
+        const pageDiff = findPageDiffForVisualSlot(page);
+        const slot = state.report && Array.isArray(state.report.page_diffs)
+          ? state.report.page_diffs.indexOf(pageDiff)
+          : -1;
+        const hasWsOnly =
+          (slot >= 0 && state.reportItems && state.reportItems.whitespace.some(function (e) { return e.slots.has(slot); })) ||
+          Number(pageDiff && pageDiff.change_count || 0) > 0;
+        msg = hasWsOnly
+          ? "Trang này không có thay đổi nội dung (chỉ có khác biệt khoảng trắng/định dạng)."
+          : "Trang này không có thay đổi văn bản nào.";
+      } else if (!visual) {
+        msg = "Chưa tải ảnh trang này — bấm 'Tải ảnh trang này' để kiểm tra khác biệt hình ảnh.";
+      }
       listEl.appendChild(el("p", "visual-regions-empty", msg));
       return;
     }
@@ -4466,11 +5044,21 @@
 
         openBtn.appendChild(el("span", "reg-n r-" + riskLevel, String(entry.num)));
         const body = el("span", "reg-body");
-        body.appendChild(el("span", "reg-title", formatChangeTitle(chg)));
-        body.appendChild(buildMasterPreviewRow(chg));
+        if (chg.entries || chg.change_type === "moved") {
+          body.appendChild(el("span", "reg-title", formatChangeTitle(chg)));
+          body.appendChild(buildMasterPreviewRow(chg));
+        } else {
+          const contentTitle = buildMasterPreviewRow(chg);
+          contentTitle.className = "reg-title chg";
+          body.appendChild(contentTitle);
+          const reasonSubtitle = getChangeReasonSubtitle(chg);
+          if (reasonSubtitle) {
+            body.appendChild(el("span", "reg-note", reasonSubtitle));
+          }
+        }
         openBtn.appendChild(body);
         openBtn.addEventListener("click", function () {
-          openChangeFromVisual(chg);
+          openChangeFromVisual(chg, entry.evidence);
         });
 
         card.appendChild(openBtn);
@@ -4676,18 +5264,26 @@
 
     pageDiffs.forEach(function (pd, idx) {
       const vp = state.visualMap.get(visualKey(pd.page_original, pd.page_modified));
-      const boxCount = !previewOnlyMode ? getNormalizedDiffBoxes(vp).length : 0;
-      const changeCount = Number(pd.change_count || 0);
-      const regionCount = boxCount > 0 ? boxCount : changeCount;
-      const hasDiff = previewOnlyMode
-        ? pd.status !== "matched"
-        : hasVisualDifference(vp) || (vp && vp.size_mismatch) || pd.status !== "matched" || boxCount > 0;
-      const baseLabel = previewOnlyMode
-        ? "Trang " + (pd.page_modified ?? idx + 1)
-        : pd.page_original !== null && pd.page_modified !== null && pd.page_original === pd.page_modified
-          ? "Trang " + pd.page_original
-          : "G" + (pd.page_original ?? "—") + "/T" + (pd.page_modified ?? "—");
-      const subLabel = regionCount > 0 ? regionCount + " vùng" : hasDiff ? "Có đổi" : "";
+      const baseLabel = formatVisualChipLabel(pd, idx, previewOnlyMode);
+      let hasDiff = false;
+      let subLabel = "";
+      if (previewOnlyMode) {
+        const textChangeCount = getChangesForVisualPage(pd).length;
+        const pageAnomCount = getAnomaliesForVisualPage(pd, true).length;
+        hasDiff = textChangeCount > 0 || pageAnomCount > 0;
+        if (textChangeCount > 0) {
+          subLabel = textChangeCount + " thay đổi chữ";
+        } else if (pageAnomCount > 0) {
+          subLabel = pageAnomCount + " bất thường";
+        }
+      } else {
+        const boxCount = getNormalizedDiffBoxes(vp).length;
+        const changeCount = Number(pd.change_count || 0);
+        const regionCount = boxCount > 0 ? boxCount : changeCount;
+        hasDiff =
+          hasVisualDifference(vp) || (vp && vp.size_mismatch) || pd.status !== "matched" || boxCount > 0;
+        subLabel = regionCount > 0 ? regionCount + " vùng" : hasDiff ? "Có đổi" : "";
+      }
       const chip = el("button", "page-chip" + (hasDiff ? " has-diff" : "") + (idx === safeSlot ? " is-active" : ""));
       chip.type = "button";
       chip.setAttribute("aria-pressed", idx === safeSlot ? "true" : "false");
@@ -4779,7 +5375,20 @@
 
     const pageDiff = findPageDiffForVisualSlot(page);
     if (pageDiff) {
-      if (pageDiff.exact_match === true) {
+      if (previewOnlyMode) {
+        const pageTextChangesCount = getChangesForVisualPage(page).length;
+        if (pageTextChangesCount > 0) {
+          statusStrip.appendChild(
+            el("span", "page-summary-metric tabular-nums", "Văn bản: " + pageTextChangesCount + " thay đổi chữ")
+          );
+        } else if (pageDiff.exact_match === true) {
+          statusStrip.appendChild(el("span", "page-summary-metric", "Văn bản: Khớp 100%"));
+        } else if (Number(pageDiff.change_count || 0) > 0) {
+          statusStrip.appendChild(
+            el("span", "page-summary-metric", "Văn bản: Không đổi nội dung (chỉ khác khoảng trắng)")
+          );
+        }
+      } else if (pageDiff.exact_match === true) {
         statusStrip.appendChild(el("span", "page-summary-metric", "Văn bản: Khớp 100%"));
       } else if (
         Number(pageDiff.change_count || 0) > 0 ||
@@ -5076,29 +5685,31 @@
       return "—";
     }
     const sideTag = anom.document_side === "original" ? "A" : "B";
+    return sideTag + " · " + formatAnomalyPage(anom, meta);
+  }
+
+  function formatAnomalyPage(anom, meta) {
+    const kind = anom.amount_words?.location_kind;
+    if (kind === "word_text") return "Văn bản Word";
+    if (kind === "converted_pdf") return "Trang " + anom.page_num + " của bản dựng Word";
     const isWordXml = anom.document_side === "original" && meta && meta.comparison_mode === "docx_vs_pdf";
-    const pagePart = isWordXml
-      ? "XML Word (mục " + anom.page_num + ")"
-      : "Trang " + anom.page_num;
-    return sideTag + " · " + pagePart;
+    return isWordXml ? "XML Word (mục " + anom.page_num + ")" : "Trang " + anom.page_num;
   }
 
   function formatAnomalyLocationFull(anom, meta) {
     if (!anom) {
       return "";
     }
-    const sideLabel = getSideDisplayLabel(anom.document_side, meta);
-    const isWordXml = anom.document_side === "original" && meta && meta.comparison_mode === "docx_vs_pdf";
-    const pagePart = isWordXml
-      ? "XML Word (mục " + anom.page_num + ")"
-      : "Trang " + anom.page_num;
-    return sideLabel + " · " + pagePart + " · " + anom.id;
+    const sideLabel = anom.amount_words ? (anom.document_side === "original" ? "Bản A" : "Bản B") :
+      getSideDisplayLabel(anom.document_side, meta);
+    return sideLabel + " · " + formatAnomalyPage(anom, meta) + " · " + anom.id;
   }
 
   function findVisualSlotIndexForAnomaly(anom) {
     if (!anom || !hasPageNumber(anom.page_num)) {
       return -1;
     }
+    if (anom.amount_words?.location_kind === "word_text") return -1;
     if (anom.document_side === "original" && isDocxTextOnlyReport()) {
       return -1;
     }
@@ -5117,6 +5728,7 @@
       if (byOrig >= 0) {
         return byOrig;
       }
+      if (anom.amount_words) return -1;
     }
     return slots.findIndex(function (s) {
       return s && hasPageNumber(s.page_modified) && Number(s.page_modified) === pageNum;
@@ -5277,6 +5889,22 @@
     descBox.appendChild(el("span", "anomaly-section-label", "MÔ TẢ CHI TIẾT"));
     descBox.appendChild(el("p", "anomaly-desc-text", anom.description || "Phát hiện ký tự hoặc văn bản ẩn bất thường."));
     body.appendChild(descBox);
+
+    if (anom.amount_words) {
+      const amount = anom.amount_words;
+      const details = el("dl", "anomaly-amount-details");
+      [
+        ["Số tiền ghi bằng số", amount.digits_text],
+        ["Cụm từ bằng chữ", amount.words_text],
+        ["Số tiền đọc được từ chữ", formatNumberVi(amount.words_amount) + " đồng"],
+      ].forEach(function ([label, value]) {
+        const row = el("div", "anomaly-desc-box");
+        row.appendChild(el("dt", "anomaly-section-label", label));
+        row.appendChild(el("dd", "anomaly-desc-text", value));
+        details.appendChild(row);
+      });
+      body.appendChild(details);
+    }
 
     // Snippet box (16px with visible hidden-char markers)
     if (anom.snippet) {
@@ -5513,8 +6141,14 @@
     });
 
     byId("btn-detail-back").addEventListener("click", function () {
+      const wasWhitespace = state.changeDetail.evidence?.parentId === null;
+      state.changeDetail.evidence = null;
       state.changeDetail.mobileView = "list";
-      byId("changes-workspace").classList.remove("is-mobile-detail");
+      renderChangeDetailPane(state.changeDetail.currentFiltered, false);
+      const list = byId("changes-list");
+      const target = wasWhitespace ? list.querySelector(".whitespace-disclosure")?.querySelector("summary") :
+        list.querySelector(".is-active")?.querySelector(".change-item-select");
+      target?.focus();
     });
 
     byId("btn-detail-prev").addEventListener("click", function () {
@@ -5533,7 +6167,10 @@
     });
 
     byId("btn-detail-jump-visual").addEventListener("click", function () {
-      jumpToVisualForChange(getSelectedFilteredChange());
+      const selected = getSelectedFilteredChange();
+      const entry = state.changeDetail.evidence?.entry;
+      const side = entry?.member && hasPageNumber(entry.member.page_num) ? selected.document_side : undefined;
+      jumpToVisualForChange(entry?.change || selected, side);
     });
 
     byId("select-visual-page").addEventListener("change", function (event) {
@@ -5542,6 +6179,27 @@
       state.visual.errorMessage = null;
       renderVisualTab();
     });
+
+    const pageChipsStrip = byId("visual-page-chips");
+    if (pageChipsStrip) {
+      pageChipsStrip.addEventListener(
+        "wheel",
+        function (event) {
+          if (!event || !event.deltaY) {
+            return;
+          }
+          if (Math.abs(event.deltaX || 0) > Math.abs(event.deltaY)) {
+            return;
+          }
+          if (pageChipsStrip.scrollWidth <= pageChipsStrip.clientWidth) {
+            return;
+          }
+          event.preventDefault();
+          pageChipsStrip.scrollLeft += event.deltaY;
+        },
+        { passive: false }
+      );
+    }
 
     byId("btn-visual-layout-tri").addEventListener("click", function () {
       state.visual.layout = "tri";
@@ -5608,6 +6266,23 @@
 
     byId("btn-close-modal").addEventListener("click", closeImageModal);
     byId("image-modal-backdrop").addEventListener("click", closeImageModal);
+
+    const scrollTopBtn = byId("btn-scroll-top");
+    if (scrollTopBtn) {
+      scrollTopBtn.addEventListener("click", function () {
+        if (typeof window.scrollTo === "function") {
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        } else {
+          const ws = byId("report-workspace");
+          if (ws && typeof ws.scrollIntoView === "function") {
+            ws.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        }
+      });
+    }
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("scroll", updateScrollTopButton, { passive: true });
+    }
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
         closeImageModal();

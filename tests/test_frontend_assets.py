@@ -837,7 +837,7 @@ def test_ux_fixes_static_contracts(assets: dict[str, str]) -> None:
 
     # UX-1: page slot resolution handles null sides and Font Drift
     assert "resolveSlotIndexForChange" in js
-    assert "findSlotIndexForChange" in js
+    assert "findSlotIndexesForChange" in js
 
     # UX-3: visual tab badge computes on-demand count when visual_pages is empty
     assert "visualVerifiedClean" in js
@@ -1650,8 +1650,15 @@ function makeBaseReport(overrides) {
     ],
   });
   await runWithReport(tab1Report);
-  // Incomplete report auto-opens tech details drawer
-  assert.strictEqual(elementsById.get("verdict-tech-details").classList.contains("hidden"), false, "UX-SHELL: incomplete report auto-opens tech drawer");
+  // Incomplete report keeps tech details drawer CLOSED by default (WIN-UI-FIX #1), opens on user toggle
+  assert.strictEqual(elementsById.get("verdict-tech-details").classList.contains("hidden"), true, "UX-SHELL: incomplete report keeps tech drawer closed by default");
+  assert.strictEqual(elementsById.get("btn-toggle-checks-drawer").getAttribute("aria-expanded"), "false");
+  assert.strictEqual(elementsById.get("warnings-banner").open, false, "WIN-UI-FIX #1: warnings <details> is collapsed by default");
+  elementsById.get("btn-toggle-checks-drawer").click();
+  assert.strictEqual(elementsById.get("verdict-tech-details").classList.contains("hidden"), false, "UX-SHELL: tech drawer opens on user click");
+  assert.strictEqual(elementsById.get("btn-toggle-checks-drawer").getAttribute("aria-expanded"), "true");
+  elementsById.get("btn-toggle-checks-drawer").click();
+  assert.strictEqual(elementsById.get("verdict-tech-details").classList.contains("hidden"), true, "UX-SHELL: tech drawer closes on second click");
 
   // Focus Mode defaults to important (2 critical+high, hiding 2 low)
   assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 2, "Focus Mode: 2 important items visible");
@@ -1834,7 +1841,10 @@ function makeBaseReport(overrides) {
   assert.strictEqual(t2Cards.length, 5);
   const firstCardSelect = t2Cards[0].querySelector(".change-item-select");
   assert.strictEqual(firstCardSelect.querySelectorAll("button").length, 0, "T2: no nested buttons inside master select button");
-  assert.ok(firstCardSelect.querySelector(".change-item-title").textContent.includes("1. Gia tri hop dong thay doi"));
+  assert.ok(firstCardSelect.querySelector(".change-item-title").textContent.includes("500.000.000"), "WIN-UI-FIX #7: master title shows actual changed content");
+  assert.ok(firstCardSelect.querySelector(".change-item-title").textContent.includes("550.000.000"), "WIN-UI-FIX #7: master title shows actual changed content");
+  assert.strictEqual(firstCardSelect.querySelector(".change-item-reason").textContent, "Gia tri hop dong thay doi", "WIN-UI-FIX #7: risk reason moved to secondary line");
+  assert.strictEqual(elementsById.get("detail-title").textContent, "500.000.000 → 550.000.000", "WIN-UI-FIX #7: detail H2 shows actual changed content");
   assert.strictEqual(firstCardSelect.querySelector(".diff-del").textContent, "500.000.000", "T2: master preview expands mid-number boundary");
   assert.strictEqual(firstCardSelect.querySelector(".diff-ins").textContent, "550.000.000", "T2: master preview expands mid-number boundary");
 
@@ -3365,8 +3375,9 @@ function selectFiles(origFile, modFile) {
   assert.strictEqual(elementsById.get("verdict-summary").textContent, xssStr);
   assert.ok(elementsById.get("warnings-list").textContent.includes(xssStr));
 
-  // Incomplete check (ocr_complete: false) auto-opens tech drawer
-  assert.strictEqual(elementsById.get("verdict-tech-details").classList.contains("hidden"), false);
+  // Incomplete check (ocr_complete: false) still keeps tech drawer closed by default (WIN-UI-FIX #1)
+  assert.strictEqual(elementsById.get("verdict-tech-details").classList.contains("hidden"), true);
+  assert.strictEqual(elementsById.get("warnings-banner").open, false);
 
   // Risk bar extreme skew {1,1,1,1000} sums to 100 and all 4 segments >= 1%
   const skewPcts = ["critical", "high", "medium", "low"].map((k) =>
@@ -3518,6 +3529,196 @@ function selectFiles(origFile, modFile) {
   assert.strictEqual(elementsById.get("detail-nav-counter").textContent, "51 / 60");
   assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 60, "Stepping past batch boundary auto-expands list");
 
+  // === G. Grouped report, moved endpoints, whitespace evidence, and amount anomalies ===
+  const submitReport = async (report) => {
+    compareHandler = async () => ({ ok: true, status: 200, json: async () => report });
+    elementsById.get("compare-form").dispatchEvent({ type: "submit" });
+    await flush();
+  };
+  const groupPages = [[1, 1], [2, 2], [3, 7], [null, 8], [null, 9], [null, 10], [null, 11], [null, 12]];
+  const groupedSlots = groupPages.map(([original, modified], index) => ({
+    slot_index: index + 10, page_original: original, page_modified: modified,
+    status: original === null ? "added" : "modified", change_count: 1,
+  }));
+  const groupChildren = groupPages.slice(2).map(([original, modified], index) => ({
+    id: "chg-group-" + modified, page_original: original, page_modified: modified,
+    change_type: index === 0 ? "insert" : "page_added",
+    modified_text: index === 0 ? "Ký\u00A0bởi " + xssStr : "Nội dung phụ lục " + modified,
+    context_before: "Ngữ\u00A0cảnh", risk_level: index === 0 ? "critical" : "high",
+    risk_codes: ["CHILD_RISK"], risk_reasons: ["Lý do của mục con"],
+  }));
+  const movedText = "Điều\u00A0khoản được chuyển tới vị trí mới trong văn bản.";
+  const moved = {
+    id: "chg-moved", change_type: "moved", risk_level: "low",
+    page_original: 1, page_modified: 2, original_text: movedText, modified_text: movedText,
+    tokens: [{ op: "equal", text: movedText }],
+  };
+  const whitespaceChanges = Array.from({ length: 51 }, (_, index) => ({
+    id: "chg-ws-" + index, change_type: "replace", risk_level: "low", whitespace_only: true,
+    page_original: 2, page_modified: 2, original_text: "A\u00A0B", modified_text: "A B",
+    tokens: [{ op: "equal", text: "A" }, { op: "delete", text: "\u00A0" },
+      { op: "insert", text: " " }, { op: "equal", text: "B" }],
+  }));
+  const invisible = {
+    id: "chg-invisible", page_original: 2, page_modified: 2, change_type: "insert",
+    modified_text: "giữ\u00A0nguyên\u200B", risk_level: "low",
+  };
+  const amountAnomaly = {
+    id: "anom-amount", document_side: "original", page_num: 1, risk_level: "critical",
+    anomaly_type: "amount_words_mismatch", description: "Số tiền lệch",
+    amount_words: {
+      digits_text: "100.000 đồng", digits_amount: 100000, words_text: "hai trăm nghìn đồng " + xssStr,
+      words_amount: 200000, location_kind: "converted_pdf",
+    },
+  };
+  const groupedReport = makeBaseReport({
+    page_diffs: groupedSlots,
+    changes: [...groupChildren, moved, ...whitespaceChanges, invisible],
+    page_groups: [{
+      id: "group-b", risk_level: "critical", document_side: "modified",
+      members: groupChildren.map((child, index) => ({
+        page_num: child.page_modified, slot_index: index + 12, partial: index === 0,
+        page_kind: index === 0 ? "digital_signature" : index === 1 ? "appendix" : null,
+        change_ids: [child.id],
+      })),
+    }],
+    anomalies: [amountAnomaly, {
+      id: "anom-legacy", document_side: "modified", page_num: 2, risk_level: "high",
+      anomaly_type: "invisible_unicode", snippet: "A\u00A0B\u200B",
+    }],
+  });
+  await submitReport(groupedReport);
+  const changesList = elementsById.get("changes-list");
+  const detailBody = elementsById.get("change-detail-body");
+  const title = elementsById.get("detail-title");
+  assert.strictEqual(elementsById.get("stat-changes-count").textContent, "3");
+  assert.strictEqual(elementsById.get("tab-badge-changes").textContent, "3");
+  assert.strictEqual(elementsById.get("legend-count-critical").textContent, "1");
+  assert.strictEqual(elementsById.get("legend-count-high").textContent, "0");
+  assert.match(changesList.textContent, /Trang 7–12 chỉ có trong bản B/);
+  assert.match(changesList.textContent, /Trang 7 có phần nội dung trùng/);
+  assert.match(detailBody.textContent, /Trang 7 · Trang ký số/);
+  assert.match(detailBody.textContent, /Trang 8 · Phụ lục/);
+  const pageSelect = elementsById.get("filter-change-page");
+  const changeSearch = elementsById.get("filter-change-search");
+  const groupItems = () => detailBody.querySelectorAll(".change-evidence-select");
+  pageSelect.value = "3";
+  pageSelect.dispatchEvent({ type: "change" });
+  assert.match(groupItems()[0].textContent, /Trang 8 · Phụ lục/);
+  changeSearch.value = "Nội dung phụ lục 8";
+  changeSearch.dispatchEvent({ type: "input" });
+  assert.strictEqual(changesList.querySelectorAll(".change-card").length, 1);
+  groupItems()[0].click();
+  assert.strictEqual(mockDocument.activeElement, title);
+  assert.match(detailBody.textContent, /CHILD_RISK/);
+  assert.match(detailBody.textContent, /Lý do của mục con/);
+  elementsById.get("btn-detail-review").click();
+  assert.strictEqual(elementsById.get("review-progress-text").textContent, "Đã xem 1 / 1 điểm");
+  elementsById.get("btn-detail-jump-visual").click();
+  assert.strictEqual(elementsById.get("select-visual-page").value, "3");
+  elementsById.get("visual-regions-list").querySelector('[data-change-id="group-b"]').click();
+  assert.match(elementsById.get("detail-meta-location").textContent, /Trang 8 · Phụ lục/);
+
+  pageSelect.value = "2";
+  pageSelect.dispatchEvent({ type: "change" });
+  assert.match(groupItems()[0].textContent, /Ký bởi/);
+  groupItems()[0].click();
+  assert.ok(detailBody.textContent.includes(xssStr));
+  assert.ok(detailBody.textContent.includes("Ngữ cảnh"));
+  assert.strictEqual(detailBody.querySelector("script"), null);
+
+  elementsById.get("btn-clear-filters").click();
+  for (const slot of ["0", "1"]) {
+    pageSelect.value = slot;
+    pageSelect.dispatchEvent({ type: "change" });
+    assert.ok(changesList.querySelector('[data-change-id="chg-moved"]'));
+  }
+  changesList.querySelector('[data-change-id="chg-moved"]').querySelector(".change-item-select").click();
+  assert.strictEqual(title.textContent, "Đoạn di chuyển từ trang 1 sang trang 2");
+  assert.ok(detailBody.textContent.includes("Điều khoản được chuyển"));
+  assert.ok(!detailBody.textContent.includes("\u00A0"));
+  const [source, destination] = detailBody.querySelector(".detail-footer-actions").querySelectorAll("button");
+  source.click();
+  assert.strictEqual(elementsById.get("select-visual-page").value, "0");
+  destination.click();
+  assert.strictEqual(elementsById.get("select-visual-page").value, "1");
+  assert.ok(elementsById.get("visual-regions-list").querySelector('[data-change-id="chg-moved"]'));
+  elementsById.get("tab-changes").click();
+  changesList.querySelector('[data-change-id="chg-invisible"]').querySelector(".change-item-select").click();
+  assert.ok(detailBody.textContent.includes("giữ nguyên⟨U+200B⟩"));
+
+  const disclosure = changesList.querySelector("details");
+  assert.strictEqual(changesList.querySelectorAll("details").length, 1);
+  assert.strictEqual(disclosure.open, false);
+  assert.strictEqual(disclosure.querySelector("summary").textContent, "51 khác biệt chỉ do khoảng trắng — đã ẩn");
+  assert.strictEqual(disclosure.querySelectorAll(".change-evidence-select").length, 0);
+  disclosure.open = true;
+  disclosure.dispatchEvent({ type: "toggle" });
+  assert.strictEqual(disclosure.querySelectorAll(".change-evidence-select").length, 50);
+  disclosure.querySelector(".btn-secondary").click();
+  assert.strictEqual(disclosure.querySelectorAll(".change-evidence-select").length, 51);
+  disclosure.querySelector(".change-evidence-select").click();
+  assert.strictEqual(title.textContent, "Khác biệt chỉ do khoảng trắng");
+  assert.ok(!detailBody.textContent.includes("U+00A0"));
+  assert.ok(!detailBody.textContent.includes("\u00A0"));
+  assert.strictEqual(whitespaceChanges[0].original_text, "A\u00A0B");
+  assert.strictEqual(elementsById.get("btn-detail-review").disabled, true);
+  elementsById.get("btn-detail-jump-visual").click();
+  assert.strictEqual(elementsById.get("select-visual-page").value, "1");
+
+  elementsById.get("tab-anomalies").click();
+  const anomalyFilter = elementsById.get("filter-anomaly-type");
+  const anomalyBody = elementsById.get("anomaly-detail-body");
+  anomalyFilter.value = "amount_words_mismatch";
+  anomalyFilter.dispatchEvent({ type: "change" });
+  assert.strictEqual(elementsById.get("anomalies-list").querySelectorAll(".anomaly-item-btn").length, 1);
+  assert.strictEqual(elementsById.get("anomaly-detail-title").textContent, "Số tiền bằng số và bằng chữ không khớp");
+  assert.match(elementsById.get("anomaly-detail-location").textContent, /Bản A · Trang 1 của bản dựng Word/);
+  assert.ok(anomalyBody.textContent.includes(amountAnomaly.amount_words.words_text));
+  assert.ok(anomalyBody.textContent.includes("100.000 đồng"));
+  assert.ok(anomalyBody.textContent.includes("200.000 đồng"));
+  assert.strictEqual(anomalyBody.querySelector("script"), null);
+  anomalyFilter.value = "invisible_unicode";
+  anomalyFilter.dispatchEvent({ type: "change" });
+  assert.ok(anomalyBody.textContent.includes("A⟨U+00A0⟩B⟨U+200B⟩"));
+
+  await submitReport(makeBaseReport({
+    verdict: "REVIEW_REQUIRED", page_diffs: groupedSlots, page_groups: [], changes: whitespaceChanges.slice(0, 1),
+  }));
+  assert.strictEqual(elementsById.get("tab-badge-changes").textContent, "0");
+  assert.match(elementsById.get("verdict-label").textContent, /khoảng trắng theo chế độ Strict/);
+  assert.strictEqual(changesList.querySelector("details").open, false);
+  assert.strictEqual(title.textContent, "Khác biệt khoảng trắng theo chế độ Strict");
+
+  const wordBlock = {
+    id: "chg-word-block", page_original: null, page_modified: 1, change_type: "delete",
+    original_text: "Phụ lục chỉ xuất hiện trong văn bản Word", char_offset_original: 99, risk_level: "high",
+  };
+  const wordReport = makeBaseReport({
+    metadata: {
+      ...makeBaseReport({}).metadata, comparison_mode: "docx_vs_pdf", original_format: "docx",
+    },
+    page_diffs: groupedSlots.slice(0, 2).map((slot) => ({ ...slot, page_original: null })),
+    changes: [wordBlock],
+    page_groups: [{
+      id: "group-a", risk_level: "high", document_side: "original",
+      members: [{ page_num: null, slot_index: null, page_kind: "appendix", change_ids: [wordBlock.id] }],
+    }],
+    anomalies: [{
+      ...amountAnomaly, amount_words: { ...amountAnomaly.amount_words, location_kind: "word_text" },
+    }],
+  });
+  await submitReport(wordReport);
+  assert.strictEqual(changesList.querySelectorAll(".change-card").length, 1);
+  assert.strictEqual(title.textContent, "Khối văn bản chỉ có trong bản A");
+  assert.match(detailBody.textContent, /Vị trí 100 trong văn bản Word · Phụ lục/);
+  groupItems()[0].click();
+  elementsById.get("btn-detail-jump-visual").click();
+  assert.strictEqual(elementsById.get("select-visual-page").value, "0");
+  elementsById.get("tab-anomalies").click();
+  assert.match(elementsById.get("anomaly-detail-location").textContent, /Bản A · Văn bản Word/);
+  assert.strictEqual(elementsById.get("btn-anomaly-jump-visual").disabled, true);
+
   // Network error on submit
   compareHandler = async () => { throw new TypeError("Failed to fetch"); };
   elementsById.get("compare-form").dispatchEvent({ type: "submit" });
@@ -3541,4 +3742,1036 @@ function selectFiles(origFile, modFile) {
     )
     assert proc.returncode == 0, f"Comprehensive Node VM runtime tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "ALL_COMPREHENSIVE_VM_TESTS_PASSED" in proc.stdout
+
+
+def test_win_ui_fix_static_contracts(
+    assets: dict[str, str],
+    parsed_html: _HtmlInspector,
+) -> None:
+    """Verify static HTML/CSS/JS contracts for all 9 Windows 11 UI layout & copy fixes."""
+    html = assets["html"]
+    css = assets["css"]
+    js = assets["js"]
+
+    tags_by_id = {
+        attrs.get("id"): (tag, attrs) for tag, attrs in parsed_html.tags if attrs.get("id")
+    }
+
+    # 1. Collapsible <details> warnings banner + tech drawer always closed by default
+    assert tags_by_id["warnings-banner"][0] == "details", "WIN-UI-FIX #1: #warnings-banner must be a <details> element"
+    assert tags_by_id["warnings-summary"][0] == "summary", "WIN-UI-FIX #1: #warnings-summary must be a <summary> element"
+    assert ".warning-banner:not([open]) .warning-hint-open" in css
+    assert ".warning-banner[open] .warning-hint-closed" in css
+    assert "setTechDetailsExpanded(false);" in js
+    assert "setTechDetailsExpanded(incomplete)" not in js, "WIN-UI-FIX #1: tech drawer must never auto-open on incomplete"
+    assert "setTechDetailsExpanded(true)" not in js, "WIN-UI-FIX #1: tech drawer must only open via user toggle"
+
+    # 2. Warning localization helper handles [original]/[modified], hybrid OCR & PDF links
+    assert "function localizeWarningMessage(" in js
+    assert "trang kết hợp đã được bổ sung OCR" in js
+
+    # 3. Dedicated full-width scrollable visual page chip strip, wrapping controls (R2-2/R2-4), & unpin sticky bar (< 900px)
+    toolbar_top_rule = re.search(r"\.visual-toolbar-top\s*\{([^}]*)\}", css)
+    assert toolbar_top_rule is not None and "flex-direction: column;" in toolbar_top_rule.group(1)
+    toolbar_ctrl_rule = re.search(r"\.visual-toolbar-controls\s*\{([^}]*)\}", css)
+    assert toolbar_ctrl_rule is not None and "flex-wrap: wrap;" in toolbar_ctrl_rule.group(1)
+    chip_strip_rule = re.search(r"\.page-chip-strip\s*\{([^}]*)\}", css)
+    assert chip_strip_rule is not None
+    assert "flex-wrap: nowrap;" in chip_strip_rule.group(1)
+    assert "overflow-x: auto;" in chip_strip_rule.group(1)
+    assert "@media (max-height: 899px)" in css, "WIN-UI-FIX #3: must unpin sticky bar when viewport height < 900px"
+    short_vp_block = re.search(r"@media\s*\(max-height:\s*899px\)\s*\{([\s\S]*?)\n\}", css)
+    assert short_vp_block is not None
+    assert ".visual-sticky-bar" in short_vp_block.group(1)
+    assert "position: static;" in short_vp_block.group(1)
+
+    # 4. Clear single-sided page chip labels ("Trang X (chỉ ở B)" / "(chỉ ở A)"), no raw "G—/T"
+    assert "function formatVisualChipLabel(" in js
+    assert "(chỉ ở B)" in js and "(chỉ ở A)" in js
+    assert '"G" + (pd.page_original ?? "—")' not in js
+
+    # 5. Visual "Vừa khung" mode expands full column width & resets <figure> default margins
+    fit_wrap_rule = re.search(r'\.visual-stage\[data-visual-zoom="fit"\]\s+\.visual-img-wrap\s*\{([^}]*)\}', css)
+    assert fit_wrap_rule is not None and "width: 100%;" in fit_wrap_rule.group(1)
+    fit_img_rule = re.search(r'\.visual-stage\[data-visual-zoom="fit"\]\s+\.visual-img\s*\{([^}]*)\}', css)
+    assert fit_img_rule is not None
+    assert "width: 100%;" in fit_img_rule.group(1)
+    assert "max-height: none;" in fit_img_rule.group(1)
+    fit_curtain_img_rule = re.search(
+        r'\.visual-stage\[data-visual-zoom="fit"\]\s+\.curtain-stage\s+\.curtain-img-mod\s*\{([^}]*)\}', css
+    )
+    assert fit_curtain_img_rule is not None
+    assert "width: 100%;" in fit_curtain_img_rule.group(1)
+    assert "max-height: none;" in fit_curtain_img_rule.group(1)
+    single_grid_rule = re.search(r"\.visual-grid-single\s*\{([^}]*)\}", css)
+    assert single_grid_rule is not None and "max-width: 100%;" in single_grid_rule.group(1)
+    curtain_card_rule = re.search(r"\.curtain-card\s*\{([^}]*)\}", css)
+    assert curtain_card_rule is not None and "max-width: 100%;" in curtain_card_rule.group(1)
+    visual_card_rule = re.search(r"\.visual-card\s*\{([^}]*)\}", css)
+    assert visual_card_rule is not None and "margin: 0;" in visual_card_rule.group(1)
+
+    # 6 & 7. Compact full-width filter bar (outside #changes-workspace, 1-2 rows, no nested scroll, ample select/search width)
+    filter_idx = html.index('class="master-filter-block"')
+    ws_idx = html.index('id="changes-workspace"')
+    assert filter_idx < ws_idx, "WIN-UI-FIX #6: .master-filter-block must precede #changes-workspace at full panel width"
+    risk_group_rule = re.search(r"\.risk-filter-group\s*\{([^}]*)\}", css)
+    assert risk_group_rule is not None and "flex-wrap: nowrap;" in risk_group_rule.group(1)
+    filter_inputs_rule = re.search(r"\.master-filter-inputs\s*\{([^}]*)\}", css)
+    assert filter_inputs_rule is not None and "flex-wrap: nowrap;" in filter_inputs_rule.group(1)
+    changes_list_rule = re.search(r"\.changes-list,\s*\.anomalies-list\s*\{([^}]*)\}", css)
+    assert changes_list_rule is not None
+    assert "max-height: none;" in changes_list_rule.group(1)
+    assert "overflow-y: visible;" in changes_list_rule.group(1)
+    tablet_block = re.search(r"@media\s*\(max-width:\s*1024px\)\s*\{([\s\S]*?)\n\}", css)
+    assert tablet_block is not None and "max-height: 60vh;" not in tablet_block.group(1)
+    assert ".filter-page-select" in css and "min-width: 220px;" in css
+    assert ".master-filter-inputs .filter-search" in css and "max-width: none;" in css
+    search_placeholder = tags_by_id["filter-change-search"][1].get("placeholder") or ""
+    assert 0 < len(search_placeholder) <= 35
+    assert "function getChangeReasonSubtitle(" in js
+
+    # 8. Visual sidebar uses actual changed content in .reg-title and untruncated reason in .reg-note
+    assert 'contentTitle.className = "reg-title chg"' in js
+    reg_note_rule = re.search(r"\.reg-note\s*\{([^}]*)\}", css)
+    assert reg_note_rule is not None
+    assert "text-overflow" not in reg_note_rule.group(1)
+    assert "line-clamp" not in reg_note_rule.group(1)
+
+    # 9. Quick scroll-to-top button + tall-screen sticky tablist only at >= 900px height
+    assert "btn-scroll-top" in parsed_html.ids
+    assert tags_by_id["btn-scroll-top"][0] == "button"
+    assert tags_by_id["btn-scroll-top"][1].get("type") == "button"
+    assert "↑ Lên đầu" in html
+    assert "@media (min-height: 900px)" in css
+    tall_vp_block = re.search(r"@media\s*\(min-height:\s*900px\)[\s\S]*?\{([\s\S]*?)\n\}", css)
+    assert tall_vp_block is not None
+    assert ".tablist" in tall_vp_block.group(1) and "position: sticky;" in tall_vp_block.group(1)
+    assert ".visual-sticky-bar" in tall_vp_block.group(1) and "top: 114px;" in tall_vp_block.group(1)
+
+
+def test_win_ui_fix_runtime_behavior_in_node_vm(tmp_path: Path) -> None:
+    """Verify runtime behavior of WIN-UI-FIX items 1, 2, 4, 7, 8, and 9 in Node VM."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node executable not installed in environment")
+
+    node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const htmlText = fs.readFileSync(process.argv[2], "utf8");
+const jsCode = fs.readFileSync(process.argv[3], "utf8");
+
+class ClassList {
+  constructor() { this.set = new Set(); }
+  _sync(str) { this.set = new Set(String(str || "").split(/\s+/).filter(Boolean)); }
+  add(...names) { names.forEach((n) => { if (n) this.set.add(n); }); }
+  remove(...names) { names.forEach((n) => this.set.delete(n)); }
+  contains(name) { return this.set.has(name); }
+  toggle(name, force) {
+    if (force === undefined) {
+      if (this.set.has(name)) { this.set.delete(name); return false; }
+      this.set.add(name); return true;
+    }
+    if (force) { this.set.add(name); return true; }
+    this.set.delete(name); return false;
+  }
+  toString() { return Array.from(this.set).join(" "); }
+}
+
+const idMap = new Map();
+class MockNode {
+  constructor(tag) {
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.classList = new ClassList();
+    this._textContent = "";
+    this.value = "";
+    this.disabled = false;
+    this.type = "";
+    this.title = "";
+    this.files = [];
+    this.open = false;
+  }
+  get id() { return this.attributes.get("id") || ""; }
+  set id(v) { this.attributes.set("id", String(v)); if (v) idMap.set(String(v), this); }
+  get className() { return this.classList.toString(); }
+  set className(v) { this.classList._sync(v); }
+  get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join("") : this._textContent; }
+  set textContent(v) { this.children = []; this._textContent = v == null ? "" : String(v); }
+  setAttribute(k, v) {
+    this.attributes.set(String(k), String(v));
+    if (k === "id") idMap.set(String(v), this);
+    if (k === "class") this.classList._sync(String(v));
+    if (k === "value") this.value = String(v);
+  }
+  getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
+  removeAttribute(k) { this.attributes.delete(k); }
+  appendChild(c) {
+    if (c && c.isFragment) {
+      c.children.slice().forEach((x) => this.appendChild(x));
+      c.children = [];
+      return c;
+    }
+    c.parentNode = this;
+    this.children.push(c);
+    return c;
+  }
+  append(...ns) { ns.forEach((n) => this.appendChild(n)); }
+  replaceChildren(...ns) { this.children = []; this._textContent = ""; ns.forEach((n) => this.appendChild(n)); }
+  remove() { if (this.parentNode) { this.parentNode.children = this.parentNode.children.filter((x) => x !== this); this.parentNode = null; } }
+  contains(t) { return this === t || this.children.some((c) => c.contains && c.contains(t)); }
+  addEventListener(t, fn) { if (!this.listeners.has(t)) this.listeners.set(t, []); this.listeners.get(t).push(fn); }
+  dispatchEvent(e) {
+    const evt = Object.assign({ target: this, preventDefault() {}, stopPropagation() {} }, e);
+    (this.listeners.get(evt.type) || []).forEach((fn) => fn.call(this, evt));
+  }
+  click() { this.dispatchEvent({ type: "click" }); }
+  focus() { mockDocument.activeElement = this; }
+  scrollIntoView() {}
+  _matchesPart(part) {
+    if (part.startsWith("#")) return this.id === part.slice(1);
+    if (part.startsWith(".")) return this.classList.contains(part.slice(1));
+    const eq = /^\[([^=\]]+)="([^"]*)"\]$/.exec(part);
+    if (eq) return this.getAttribute(eq[1]) === eq[2];
+    const has = /^\[([^\]]+)\]$/.exec(part);
+    if (has) return this.attributes.has(has[1]);
+    return this.tagName === part.toUpperCase();
+  }
+  _matches(sel) {
+    const tokens = sel.trim().match(/(?:#[^\s.#\[]+|\.[^\s.#\[]+|\[[^\]]+\]|[a-zA-Z0-9_-]+)/g);
+    return Boolean(tokens && tokens.length && tokens.every((t) => this._matchesPart(t)));
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const visit = (n) => { for (const c of n.children) { if (c.tagName && c._matches(sel)) out.push(c); if (c.children) visit(c); } };
+    visit(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+const rootBody = new MockNode("body");
+const stack = [{ tag: "body", node: rootBody }];
+const tokenRe = /<\/?([a-zA-Z0-9-]+)([^>]*)>/g;
+let tm;
+while ((tm = tokenRe.exec(htmlText)) !== null) {
+  const full = tm[0];
+  const tag = tm[1].toLowerCase();
+  if (["html", "head", "meta", "link", "script", "title"].includes(tag)) continue;
+  if (full.startsWith("</")) {
+    if (VOID_TAGS.has(tag)) continue;
+    for (let i = stack.length - 1; i >= 1; i -= 1) {
+      if (stack[i].tag === tag) { stack.length = i; break; }
+    }
+    continue;
+  }
+  const attrStr = tm[2];
+  const selfClosing = attrStr.trim().endsWith("/") || VOID_TAGS.has(tag);
+  const node = new MockNode(tag);
+  if (tag === "svg") node.namespaceURI = "http" + "://www.w3.org/2000/svg";
+  const attrRe = /([a-zA-Z0-9_-]+)(?:\s*=\s*"([^"]*)")?/g;
+  let am;
+  while ((am = attrRe.exec(attrStr)) !== null) node.setAttribute(am[1], am[2] !== undefined ? am[2] : "");
+  if (tag === "input" && node.id === "input-ocr-lang" && !node.value) node.value = "vie+eng";
+  if (tag === "select" && !node.value) {
+    if (node.id === "select-ocr-mode") node.value = "auto";
+    if (node.id === "select-visual-scope") node.value = "changed_only";
+    if (node.id === "select-visual-dpi") node.value = "120";
+    if (node.id === "select-docx-mode") node.value = "auto";
+    if (node.id === "select-ondemand-dpi") node.value = "150";
+  }
+  stack[stack.length - 1].node.appendChild(node);
+  if (!selfClosing) stack.push({ tag, node });
+}
+
+const mockDocument = {
+  readyState: "complete",
+  activeElement: null,
+  body: rootBody,
+  getElementById: (id) => idMap.get(id) || null,
+  createElement: (t) => new MockNode(t),
+  createElementNS: (ns, t) => { const n = new MockNode(t); n.namespaceURI = ns; return n; },
+  createTextNode: (txt) => { const n = new MockNode("#text"); n.textContent = txt; return n; },
+  createDocumentFragment: () => { const f = new MockNode("#fragment"); f.isFragment = true; return f; },
+  querySelectorAll: (s) => rootBody.querySelectorAll(s),
+  querySelector: (s) => rootBody.querySelector(s),
+  addEventListener() {},
+};
+
+const winListeners = new Map();
+const scrollToCalls = [];
+const mockWindow = {
+  document: mockDocument,
+  scrollY: 0,
+  setInterval: () => 1,
+  clearInterval() {},
+  setTimeout: (fn) => { fn(); return 1; },
+  scrollTo(opts) { scrollToCalls.push(opts); },
+  addEventListener(type, fn) {
+    if (!winListeners.has(type)) winListeners.set(type, []);
+    winListeners.get(type).push(fn);
+  },
+  dispatchScroll() {
+    (winListeners.get("scroll") || []).forEach((fn) => fn());
+  },
+};
+
+const samplePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const longRuleReason = 'Thay đổi thông tin định danh/ngân hàng/mã số thuế trong ngữ cảnh "mst" và câu điều khoản thanh toán dài';
+
+const reportPayload = {
+  verdict: "HIGH_RISK_ALERT",
+  verdict_label: "CẢNH BÁO RỦI RO CAO",
+  verdict_summary: "Phát hiện thay đổi mã số thuế.",
+  metadata: {
+    compared_at: "2026-12-17T06:00:00Z",
+    original_filename: "hd_goc.pdf",
+    modified_filename: "hd_doi_tac.pdf",
+    original_page_count: 7,
+    modified_page_count: 8,
+    page_count_diff: 1,
+    ocr_mode: "auto",
+    ocr_lang: "vie+eng",
+    ocr_used_pages: [],
+    warnings: [
+      "[modified] Page 9: hybrid page supplemented with OCR from 1 embedded image region(s).",
+      "[original] Page 2: OCR is needed but was disabled.",
+      "[modified] Page 4: hybrid page contains 2 large embedded image(s) outside digital text that were not OCR'd because OCR is disabled.",
+      "Liên kết PDF tại trang –/8, vị trí 1 (0 → 2 liên kết): không có → URI mailto:legal@example.com.",
+      "[original] Liên kết PDF tại trang 5/–, vị trí 2 (1 → 0 liên kết): URI https://old.example.vn → không có.",
+      "Liên kết PDF tại trang 4/4, vị trí 1 (1 → 0 liên kết): URI mailto:a@b.vn → không có (trang đối chiếu là bản scan OCR).",
+      "Liên kết PDF tại trang 3/5, vị trí 1 (1 → 1 liên kết): URI https://a.vn → URI https://b.vn.",
+    ],
+    incomplete: true,
+    comparison_mode: "pdf_vs_pdf",
+    original_format: "pdf",
+    modified_format: "pdf",
+    docx_mode: "auto",
+    docx_converter_engine: null,
+    checks: {
+      visual_status: "completed",
+      visual_diff_applicable: true,
+      visual_exact_match: false,
+      page_sizes_match: true,
+      ocr_required: true,
+      ocr_complete: false,
+      extraction_incomplete: false,
+      diff_incomplete: false,
+      hidden_text_incomplete: false,
+      png_budget_exhausted: false,
+      link_inspection_complete: true,
+      link_changes: [],
+      unverified_interactive_content: [],
+    },
+  },
+  similarity: {
+    strict_similarity: 96.5,
+    normalized_similarity: 97.2,
+    strict_exact_match: false,
+    normalized_exact_match: false,
+    original_char_count: 5000,
+    modified_char_count: 5100,
+    total_deleted_chars: 10,
+    total_inserted_chars: 10,
+  },
+  risk_summary: { critical: 1, high: 0, medium: 0, low: 0, anomaly_count: 0, total_changes: 1 },
+  page_diffs: [
+    { slot_index: 0, page_original: 1, page_modified: 1, status: "modified", strict_similarity: 96, normalized_similarity: 97, exact_match: false, change_count: 3, deleted_chars: 10, inserted_chars: 10, inline_tokens: [] },
+    { slot_index: 1, page_original: 2, page_modified: 3, status: "modified", strict_similarity: 92, normalized_similarity: 93, exact_match: false, change_count: 0, deleted_chars: 0, inserted_chars: 0, inline_tokens: [] },
+    { slot_index: 2, page_original: 5, page_modified: null, status: "removed", strict_similarity: 0, normalized_similarity: 0, exact_match: false, change_count: 1, deleted_chars: 50, inserted_chars: 0, inline_tokens: [] },
+    { slot_index: 3, page_original: null, page_modified: 8, status: "added", strict_similarity: 0, normalized_similarity: 0, exact_match: false, change_count: 1, deleted_chars: 0, inserted_chars: 50, inline_tokens: [] },
+  ],
+  changes: [
+    {
+      id: "chg-0001", page_original: 1, page_modified: 1, change_type: "replace",
+      original_text: "0101234567", modified_text: "0109876543",
+      context_before: "MST: ", context_after: " - Chi nhanh Ha Noi",
+      deleted_chars: 10, inserted_chars: 10,
+      tokens: [{ op: "delete", text: "0101234567" }, { op: "insert", text: "0109876543" }],
+      risk_level: "critical", risk_codes: ["TAX_ID_CHANGED"], risk_reasons: [longRuleReason],
+    },
+    {
+      id: "chg-0002", page_original: 1, page_modified: 1, change_type: "insert",
+      original_text: "", modified_text: "Phạt chậm thanh toán 8%/năm",
+      context_before: "Điều 5. ", context_after: " áp dụng ngay.",
+      deleted_chars: 0, inserted_chars: 26,
+      tokens: [{ op: "insert", text: "Phạt chậm thanh toán 8%/năm" }],
+      risk_level: "high", risk_codes: ["PENALTY_ADDED"], risk_reasons: ["Bổ sung điều khoản phạt vi phạm với tỷ lệ phần trăm mới"],
+    },
+    {
+      id: "chg-0003", page_original: 1, page_modified: 1, change_type: "delete",
+      original_text: "Miễn trách nhiệm khi bất khả kháng", modified_text: "",
+      context_before: "", context_after: "",
+      deleted_chars: 34, inserted_chars: 0,
+      tokens: [{ op: "delete", text: "Miễn trách nhiệm khi bất khả kháng" }],
+      risk_level: "low", risk_codes: [], risk_reasons: [],
+    },
+  ],
+  anomalies: [],
+  visual_pages: [
+    {
+      page_original: 1, page_modified: 1, diff_pixel_ratio: 1.0, has_visual_diff: true,
+      size_mismatch: false, width: 400, height: 600, diff_boxes: [],
+      original_png_b64: samplePng, modified_png_b64: samplePng, diff_png_b64: samplePng,
+      pixel_exact_match: false,
+    },
+  ],
+};
+
+const sandbox = {
+  document: mockDocument,
+  window: mockWindow,
+  FormData: class { constructor() { this.entries = []; } append(k, v) { this.entries.push([k, v]); } },
+  AbortController: class { constructor() { this.signal = { aborted: false }; } abort() { this.signal.aborted = true; } },
+  Blob: class {},
+  URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
+  fetch: async (url) => {
+    if (url === "/api/health") {
+      return { ok: true, status: 200, json: async () => ({ version: "0.2.0", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
+    }
+    if (url === "/api/compare") {
+      return { ok: true, status: 200, json: async () => reportPayload };
+    }
+    throw new Error("Unexpected fetch: " + url);
+  },
+  console, Number, String, Array, Map, Set, Date, Math, RegExp, JSON, Boolean, Error,
+};
+
+vm.createContext(sandbox);
+vm.runInContext(jsCode, sandbox);
+
+(async () => {
+  const flush = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
+  await flush();
+
+  const origInput = idMap.get("input-original");
+  const modInput = idMap.get("input-modified");
+  origInput.files = [{ name: "hd_goc.pdf", size: 2048, type: "application/pdf" }];
+  origInput.dispatchEvent({ type: "change" });
+  modInput.files = [{ name: "hd_doi_tac.pdf", size: 2048, type: "application/pdf" }];
+  modInput.dispatchEvent({ type: "change" });
+  idMap.get("compare-form").dispatchEvent({ type: "submit" });
+  await flush();
+
+  // Item 1: Tech drawer always closed by default even when incomplete=true; warnings <details> closed by default
+  assert.strictEqual(idMap.get("verdict-tech-details").classList.contains("hidden"), true);
+  assert.strictEqual(idMap.get("btn-toggle-checks-drawer").getAttribute("aria-expanded"), "false");
+  const warningsBanner = idMap.get("warnings-banner");
+  assert.strictEqual(warningsBanner.tagName, "DETAILS");
+  assert.strictEqual(warningsBanner.open, false);
+  assert.strictEqual(warningsBanner.classList.contains("hidden"), false);
+  assert.strictEqual(idMap.get("warnings-title").textContent, "7 lưu ý về độ đầy đủ");
+
+  // User opens tech drawer manually; submitting a new incomplete report must auto-close it again
+  idMap.get("btn-toggle-checks-drawer").click();
+  assert.strictEqual(idMap.get("verdict-tech-details").classList.contains("hidden"), false);
+  assert.strictEqual(idMap.get("btn-toggle-checks-drawer").getAttribute("aria-expanded"), "true");
+
+  // Item 2: Warnings localized to natural Vietnamese without [original]/[modified] or raw "trang –/8"
+  const warnItems = idMap.get("warnings-list").querySelectorAll("li").map((n) => n.textContent);
+  assert.strictEqual(warnItems[0], "Bản B · Trang 9: trang kết hợp đã được bổ sung OCR từ 1 vùng ảnh nhúng.");
+  assert.strictEqual(warnItems[1], "Bản A · Trang 2: cần nhận dạng OCR nhưng chế độ OCR đang tắt.");
+  assert.strictEqual(warnItems[2], "Bản B · Trang 4: trang kết hợp có 2 vùng ảnh nhúng lớn chưa được OCR vì OCR đang tắt.");
+  assert.strictEqual(warnItems[3], "Trang 8 (chỉ ở B), vị trí 1: thêm 2 liên kết (mailto:legal@example.com).");
+  assert.strictEqual(warnItems[4], "Bản A · Trang 5 (chỉ ở A), vị trí 2: bị bỏ 1 liên kết (https://old.example.vn).");
+  assert.strictEqual(warnItems[5], "Trang 4, vị trí 1: bị bỏ 1 liên kết (mailto:a@b.vn) (trang đối chiếu là bản scan OCR).");
+  assert.strictEqual(warnItems[6], "Trang A3 → B5, vị trí 1: đổi liên kết (1 → 1): https://a.vn → https://b.vn.");
+  warnItems.forEach((w) => {
+    assert.ok(!w.includes("[original]") && !w.includes("[modified]"), "Raw side prefix leaked: " + w);
+    assert.ok(!w.includes("–/8") && !w.includes("5/–"), "Raw page dash leaked: " + w);
+  });
+
+  // Item 4: Visual page chips AND page dropdowns use clear "Trang 5 (chỉ ở A)" and "Trang 8 (chỉ ở B)"
+  idMap.get("tab-visual").click();
+  const chips = idMap.get("visual-page-chips").querySelectorAll(".page-chip").map((c) => c.textContent);
+  assert.ok(chips[0].includes("Trang 1"));
+  assert.ok(chips[1].includes("Trang A2 → B3"), "Expected 'Trang A2 → B3', got: " + chips[1]);
+  assert.ok(chips[2].includes("Trang 5 (chỉ ở A)"), "Expected 'Trang 5 (chỉ ở A)', got: " + chips[2]);
+  assert.ok(chips[3].includes("Trang 8 (chỉ ở B)"), "Expected 'Trang 8 (chỉ ở B)', got: " + chips[3]);
+  chips.forEach((c) => assert.ok(!c.includes("G—/T"), "Raw chip format leaked: " + c));
+
+  const visualSelectLabels = idMap.get("select-visual-page").children.map((o) => o.textContent);
+  assert.ok(visualSelectLabels[1].startsWith("Trang A2 → B3"));
+  assert.ok(visualSelectLabels[2].startsWith("Trang 5 (chỉ ở A)"));
+  assert.ok(visualSelectLabels[3].startsWith("Trang 8 (chỉ ở B)"));
+  const changePageLabels = idMap.get("filter-change-page").children.map((o) => o.textContent);
+  assert.ok(changePageLabels[3].startsWith("Trang 5 (chỉ ở A)"));
+  assert.ok(changePageLabels[4].startsWith("Trang 8 (chỉ ở B)"));
+
+  // Item 8: Visual sidebar shows actual changed content in .reg-title and full untruncated rule in .reg-note
+  const visualChangeCards = idMap.get("visual-regions-list").querySelectorAll('[data-action="visual-open-change"]');
+  assert.strictEqual(visualChangeCards.length, 3, "Visual sidebar must render all 3 text changes on page 1");
+  const regTitle = visualChangeCards[0].querySelector(".reg-title").textContent;
+  const regNote = visualChangeCards[0].querySelector(".reg-note").textContent;
+  assert.ok(regTitle.includes("0101234567") && regTitle.includes("0109876543"), "Visual sidebar title must show actual changed content: " + regTitle);
+  assert.strictEqual(regNote, longRuleReason, "Visual sidebar note must show complete rule without truncation");
+  assert.ok(visualChangeCards[1].querySelector(".reg-title").textContent.includes("Phạt chậm thanh toán 8%"));
+  assert.ok(!visualChangeCards[1].querySelector(".reg-title").textContent.includes("Bổ sung điều khoản"));
+  assert.strictEqual(visualChangeCards[1].querySelector(".reg-note").textContent, "Bổ sung điều khoản phạt vi phạm với tỷ lệ phần trăm mới");
+  assert.ok(visualChangeCards[2].querySelector(".reg-title").textContent.includes("Miễn trách nhiệm khi"));
+  assert.strictEqual(visualChangeCards[2].querySelector(".reg-note"), null, "No empty .reg-note rendered when risk_reasons is empty");
+
+  // Item 7: Master list & Detail H2 show actual changed content; long rule shown in secondary line, never repeated in H2
+  idMap.get("tab-changes").click();
+  // Focus mode hides low-risk card initially when both important & low changes exist
+  assert.strictEqual(idMap.get("changes-list").querySelectorAll(".change-card").length, 2);
+  assert.strictEqual(idMap.get("changes-focus-banner").classList.contains("hidden"), false);
+  idMap.get("btn-show-all-from-focus").click();
+  const cards = idMap.get("changes-list").querySelectorAll(".change-card");
+  assert.strictEqual(cards.length, 3);
+  const firstCard = cards[0];
+  const cardTitle = firstCard.querySelector(".change-item-title").textContent;
+  const cardReason = firstCard.querySelector(".change-item-reason").textContent;
+  assert.ok(cardTitle.includes("0101234567") && cardTitle.includes("0109876543"), "Master card title must show actual changed content");
+  assert.ok(!cardTitle.includes("ngữ cảnh"), "Master card title must not repeat long rule description");
+  assert.strictEqual(cardReason, longRuleReason);
+  assert.strictEqual(idMap.get("detail-title").textContent, "0101234567 → 0109876543");
+  assert.ok(idMap.get("change-detail-body").textContent.includes(longRuleReason));
+
+  // Verify insert & delete changes also keep changed content in #detail-title rather than repeating rule text
+  cards[1].querySelector(".change-item-select").click();
+  assert.strictEqual(idMap.get("detail-title").textContent, "Thêm: Phạt chậm thanh toán 8%/năm");
+  assert.strictEqual(cards[1].querySelector(".change-item-reason").textContent, "Bổ sung điều khoản phạt vi phạm với tỷ lệ phần trăm mới");
+  cards[2].querySelector(".change-item-select").click();
+  assert.strictEqual(idMap.get("detail-title").textContent, "Xoá: Miễn trách nhiệm khi bất khả kháng");
+  assert.strictEqual(cards[2].querySelector(".change-item-reason"), null);
+
+  // Item 9: Quick scroll-to-top button toggles on scrollY (> 240 vs <= 240) and scrolls smoothly to top on click
+  const scrollBtn = idMap.get("btn-scroll-top");
+  assert.strictEqual(scrollBtn.classList.contains("hidden"), true, "Scroll-top button hidden at scrollY=0");
+  mockWindow.scrollY = 420;
+  mockWindow.dispatchScroll();
+  assert.strictEqual(scrollBtn.classList.contains("hidden"), false, "Scroll-top button visible when scrolled down");
+  scrollBtn.click();
+  assert.strictEqual(scrollToCalls.length, 1);
+  assert.strictEqual(scrollToCalls[0].top, 0);
+  mockWindow.scrollY = 120;
+  mockWindow.dispatchScroll();
+  assert.strictEqual(scrollBtn.classList.contains("hidden"), true, "Scroll-top button hides again when scrollY <= 240");
+
+  // Re-submit an incomplete report with zero warnings -> tech drawer must reset to closed & fallback <details> stays closed
+  reportPayload.metadata.warnings = [];
+  reportPayload.metadata.checks.ocr_complete = false;
+  idMap.get("compare-form").dispatchEvent({ type: "submit" });
+  await flush();
+  assert.strictEqual(idMap.get("verdict-tech-details").classList.contains("hidden"), true, "Tech drawer must re-close on next incomplete report");
+  assert.strictEqual(idMap.get("btn-toggle-checks-drawer").getAttribute("aria-expanded"), "false");
+  assert.strictEqual(warningsBanner.open, false);
+  assert.strictEqual(warningsBanner.classList.contains("hidden"), false);
+  assert.strictEqual(idMap.get("warnings-title").textContent, "Kết quả kiểm tra chưa đầy đủ");
+  assert.strictEqual(idMap.get("warnings-list").querySelectorAll("li").length, 1);
+
+  // Expanding upload bar or resetting hides scroll-top button even while scrollY > 240
+  mockWindow.scrollY = 480;
+  mockWindow.dispatchScroll();
+  assert.strictEqual(scrollBtn.classList.contains("hidden"), false);
+  idMap.get("btn-expand-upload").click();
+  assert.strictEqual(scrollBtn.classList.contains("hidden"), true);
+  idMap.get("btn-collapse-upload").click();
+  assert.strictEqual(scrollBtn.classList.contains("hidden"), false);
+  idMap.get("btn-reset").click();
+  assert.strictEqual(scrollBtn.classList.contains("hidden"), true);
+
+  console.log("ALL_WIN_UI_FIX_VM_TESTS_PASSED");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    runner_script = tmp_path / "win_ui_fix_vm_runner.cjs"
+    runner_script.write_text(node_script, encoding="utf-8")
+    proc = subprocess.run(
+        [node_bin, str(runner_script), str(INDEX_HTML), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"WIN-UI-FIX Node VM tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "ALL_WIN_UI_FIX_VM_TESTS_PASSED" in proc.stdout
+
+
+def test_ui_r2_static_contracts(
+    assets: dict[str, str],
+    parsed_html: _HtmlInspector,
+) -> None:
+    """Verify static HTML/CSS/JS contracts for Windows UI Round 2 fixes (R2-1..R2-5)."""
+    html = assets["html"]
+    css = assets["css"]
+    js = assets["js"]
+
+    # R2-1: Single-row filter layout >= 1200px, slim inline focus note inside .master-filter-block, slim .master-status-bar
+    filter_start = html.index('class="master-filter-block"')
+    focus_idx = html.index('id="changes-focus-banner"')
+    ws_idx = html.index('id="changes-workspace"')
+    assert filter_start < focus_idx < ws_idx, "R2-1: #changes-focus-banner must be a slim line inside .master-filter-block"
+    assert 'class="master-filter-row"' in html
+    assert 'class="master-status-bar"' in html
+    assert 'id="btn-clear-filters" class="btn btn-ghost btn-sm hidden"' in html
+    assert 'id="changes-filter-summary" class="results-count hidden"' in html
+
+    filter_row_rule = re.search(r"\.master-filter-row\s*\{([^}]*)\}", css)
+    assert filter_row_rule is not None and "flex-wrap: nowrap;" in filter_row_rule.group(1)
+    status_bar_rule = re.search(r"\.master-status-bar\s*\{([^}]*)\}", css)
+    assert status_bar_rule is not None and "display: flex;" in status_bar_rule.group(1)
+    review_wrap_rule = re.search(r"\.review-progress-wrap\s*\{([^}]*)\}", css)
+    assert review_wrap_rule is not None and "flex-direction: row;" in review_wrap_rule.group(1)
+    assert 'modeInfoBanner.classList.remove("hidden")' not in js, "R2-1: Word mode box must never unhide standalone banner"
+
+    # R2-2: Dedicated full-width page chip strip row above tools row + wheel-to-horizontal handler
+    pages_row_match = re.search(r'<div class="visual-toolbar-pages">(.*?)</div>\s*<div class="visual-toolbar-controls">', html, re.DOTALL)
+    assert pages_row_match is not None
+    assert 'id="visual-page-chips"' in pages_row_match.group(1)
+    assert 'id="select-visual-page"' not in pages_row_match.group(1), "R2-2: select-visual-page belongs in tools row so chip strip spans full width"
+    controls_row_match = re.search(r'<div class="visual-toolbar-controls">(.*?)</div>\s*</div>\s*</div>\s*<div id="visual-page-status"', html, re.DOTALL)
+    assert controls_row_match is not None and 'id="select-visual-page"' in controls_row_match.group(1)
+    chip_strip_rule = re.search(r"\.page-chip-strip\s*\{([^}]*)\}", css)
+    assert chip_strip_rule is not None and "width: 100%;" in chip_strip_rule.group(1)
+    assert '"wheel"' in js and "{ passive: false }" in js
+
+    # R2-4: 768px Windows Snap responsiveness (< 900px compact header, wrapping controls & filter chips, no verdict gap)
+    snap_media = re.search(r"@media\s*\(max-width:\s*899px\)\s*\{([\s\S]*?)\n\}", css)
+    assert snap_media is not None, "R2-4: must define @media (max-width: 899px) for 768px Windows Snap"
+    snap_css = snap_media.group(1)
+    assert ".header-report-pair" in snap_css and "display: none;" in snap_css
+    assert ".btn-label-full" in snap_css and ".btn-label-short" in snap_css
+    assert 'class="btn-label-short"' in html
+
+    wrap_media = re.search(r"@media\s*\(max-width:\s*1199px\)\s*\{([\s\S]*?)\n\}", css)
+    assert wrap_media is not None and ".risk-filter-group" in wrap_media.group(1) and "flex-wrap: wrap;" in wrap_media.group(1)
+
+    compact_top_rule = re.search(r"\.verdict-banner\.is-compact\s+\.verdict-top\s*\{([^}]*)\}", css)
+    assert compact_top_rule is not None and "min-width: 0;" in compact_top_rule.group(1)
+
+    # R2-5: Master card block flow prevents lonely "1." line break
+    title_chg_rule = re.search(r"\.change-item-title\.chg\s*\{([^}]*)\}", css)
+    assert title_chg_rule is not None and "display: block;" in title_chg_rule.group(1)
+
+
+def test_ui_r2_runtime_behavior_in_node_vm(tmp_path: Path) -> None:
+    """Verify UI-R2 runtime behavior (R2-1, R2-2, R2-3, R2-5) in Node VM."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node executable not installed in environment")
+
+    node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const htmlText = fs.readFileSync(process.argv[2], "utf8");
+const jsCode = fs.readFileSync(process.argv[3], "utf8");
+
+class ClassList {
+  constructor() { this.set = new Set(); }
+  _sync(str) { this.set = new Set(String(str || "").split(/\s+/).filter(Boolean)); }
+  add(...names) { names.forEach((n) => { if (n) this.set.add(n); }); }
+  remove(...names) { names.forEach((n) => this.set.delete(n)); }
+  contains(name) { return this.set.has(name); }
+  toggle(name, force) {
+    if (force === undefined) {
+      if (this.set.has(name)) { this.set.delete(name); return false; }
+      this.set.add(name); return true;
+    }
+    if (force) { this.set.add(name); return true; }
+    this.set.delete(name); return false;
+  }
+  toString() { return Array.from(this.set).join(" "); }
+}
+
+const idMap = new Map();
+class MockNode {
+  constructor(tag) {
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.listenerOpts = new Map();
+    this.classList = new ClassList();
+    this._textContent = "";
+    this.value = "";
+    this.disabled = false;
+    this.type = "";
+    this.title = "";
+    this.files = [];
+    this.open = false;
+    this.scrollWidth = 0;
+    this.clientWidth = 0;
+    this.scrollLeft = 0;
+  }
+  get id() { return this.attributes.get("id") || ""; }
+  set id(v) { this.attributes.set("id", String(v)); if (v) idMap.set(String(v), this); }
+  get className() { return this.classList.toString(); }
+  set className(v) { this.classList._sync(v); }
+  get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join("") : this._textContent; }
+  set textContent(v) { this.children = []; this._textContent = v == null ? "" : String(v); }
+  setAttribute(k, v) {
+    this.attributes.set(String(k), String(v));
+    if (k === "id") idMap.set(String(v), this);
+    if (k === "class") this.classList._sync(String(v));
+    if (k === "value") this.value = String(v);
+  }
+  getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
+  removeAttribute(k) { this.attributes.delete(k); }
+  appendChild(c) {
+    if (c && c.isFragment) {
+      c.children.slice().forEach((x) => this.appendChild(x));
+      c.children = [];
+      return c;
+    }
+    c.parentNode = this;
+    this.children.push(c);
+    return c;
+  }
+  append(...ns) { ns.forEach((n) => this.appendChild(n)); }
+  replaceChildren(...ns) { this.children = []; this._textContent = ""; ns.forEach((n) => this.appendChild(n)); }
+  remove() { if (this.parentNode) { this.parentNode.children = this.parentNode.children.filter((x) => x !== this); this.parentNode = null; } }
+  contains(t) { return this === t || this.children.some((c) => c.contains && c.contains(t)); }
+  addEventListener(t, fn, opts) {
+    if (!this.listeners.has(t)) this.listeners.set(t, []);
+    this.listeners.get(t).push(fn);
+    this.listenerOpts.set(t, opts);
+  }
+  dispatchEvent(e) {
+    let prevented = false;
+    const evt = Object.assign({ target: this, preventDefault() { prevented = true; }, stopPropagation() {} }, e);
+    (this.listeners.get(evt.type) || []).forEach((fn) => fn.call(this, evt));
+    return prevented;
+  }
+  click() { this.dispatchEvent({ type: "click" }); }
+  focus() { mockDocument.activeElement = this; }
+  scrollIntoView() {}
+  _matchesPart(part) {
+    if (part.startsWith("#")) return this.id === part.slice(1);
+    if (part.startsWith(".")) return this.classList.contains(part.slice(1));
+    const eq = /^\[([^=\]]+)="([^"]*)"\]$/.exec(part);
+    if (eq) return this.getAttribute(eq[1]) === eq[2];
+    const has = /^\[([^\]]+)\]$/.exec(part);
+    if (has) return this.attributes.has(has[1]);
+    return this.tagName === part.toUpperCase();
+  }
+  _matches(sel) {
+    const tokens = sel.trim().match(/(?:#[^\s.#\[]+|\.[^\s.#\[]+|\[[^\]]+\]|[a-zA-Z0-9_-]+)/g);
+    return Boolean(tokens && tokens.length && tokens.every((t) => this._matchesPart(t)));
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const visit = (n) => { for (const c of n.children) { if (c.tagName && c._matches(sel)) out.push(c); if (c.children) visit(c); } };
+    visit(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+const rootBody = new MockNode("body");
+const stack = [{ tag: "body", node: rootBody }];
+const tokenRe = /<\/?([a-zA-Z0-9-]+)([^>]*)>/g;
+let tm;
+while ((tm = tokenRe.exec(htmlText)) !== null) {
+  const full = tm[0];
+  const tag = tm[1].toLowerCase();
+  if (["html", "head", "meta", "link", "script", "title"].includes(tag)) continue;
+  if (full.startsWith("</")) {
+    if (VOID_TAGS.has(tag)) continue;
+    for (let i = stack.length - 1; i >= 1; i -= 1) {
+      if (stack[i].tag === tag) { stack.length = i; break; }
+    }
+    continue;
+  }
+  const attrStr = tm[2];
+  const selfClosing = attrStr.trim().endsWith("/") || VOID_TAGS.has(tag);
+  const node = new MockNode(tag);
+  if (tag === "svg") node.namespaceURI = "http" + "://www.w3.org/2000/svg";
+  const attrRe = /([a-zA-Z0-9_-]+)(?:\s*=\s*"([^"]*)")?/g;
+  let am;
+  while ((am = attrRe.exec(attrStr)) !== null) node.setAttribute(am[1], am[2] !== undefined ? am[2] : "");
+  if (tag === "input" && node.id === "input-ocr-lang" && !node.value) node.value = "vie+eng";
+  if (tag === "select" && !node.value) {
+    if (node.id === "select-ocr-mode") node.value = "auto";
+    if (node.id === "select-visual-scope") node.value = "changed_only";
+    if (node.id === "select-visual-dpi") node.value = "120";
+    if (node.id === "select-docx-mode") node.value = "auto";
+    if (node.id === "select-ondemand-dpi") node.value = "150";
+  }
+  stack[stack.length - 1].node.appendChild(node);
+  if (!selfClosing) stack.push({ tag, node });
+}
+
+const mockDocument = {
+  readyState: "complete",
+  activeElement: null,
+  body: rootBody,
+  getElementById: (id) => idMap.get(id) || null,
+  createElement: (t) => new MockNode(t),
+  createElementNS: (ns, t) => { const n = new MockNode(t); n.namespaceURI = ns; return n; },
+  createTextNode: (txt) => { const n = new MockNode("#text"); n.textContent = txt; return n; },
+  createDocumentFragment: () => { const f = new MockNode("#fragment"); f.isFragment = true; return f; },
+  querySelectorAll: (s) => rootBody.querySelectorAll(s),
+  querySelector: (s) => rootBody.querySelector(s),
+  addEventListener() {},
+};
+
+const mockWindow = {
+  document: mockDocument,
+  scrollY: 0,
+  setInterval: () => 1,
+  clearInterval() {},
+  setTimeout: (fn) => { fn(); return 1; },
+  scrollTo() {},
+  addEventListener() {},
+};
+
+const samplePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+let activeReport = null;
+
+const sandbox = {
+  document: mockDocument,
+  window: mockWindow,
+  FormData: class { constructor() { this.entries = []; } append(k, v) { this.entries.push([k, v]); } },
+  AbortController: class { constructor() { this.signal = { aborted: false }; } abort() { this.signal.aborted = true; } },
+  Blob: class {},
+  URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
+  fetch: async (url) => {
+    if (url === "/api/health") {
+      return { ok: true, status: 200, json: async () => ({ version: "0.2.0", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
+    }
+    if (url === "/api/compare") {
+      return { ok: true, status: 200, json: async () => activeReport };
+    }
+    throw new Error("Unexpected fetch: " + url);
+  },
+  console, Number, String, Array, Map, Set, Date, Math, RegExp, JSON, Boolean, Error,
+};
+
+vm.createContext(sandbox);
+vm.runInContext(jsCode, sandbox);
+
+(async () => {
+  const flush = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
+  await flush();
+
+  const submitPair = async (report, origName) => {
+    activeReport = report;
+    const origInput = idMap.get("input-original");
+    const modInput = idMap.get("input-modified");
+    origInput.files = [{ name: origName, size: 2048, type: origName.endsWith(".docx") ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document" : "application/pdf" }];
+    origInput.dispatchEvent({ type: "change" });
+    modInput.files = [{ name: "4.pdf", size: 2048, type: "application/pdf" }];
+    modInput.dispatchEvent({ type: "change" });
+    idMap.get("compare-form").dispatchEvent({ type: "submit" });
+    await flush();
+  };
+
+  // --- Scenario A: PDF<->PDF unfiltered -> clear button & filter summary hidden until filtering ---
+  await submitPair({
+    verdict: "HIGH_RISK_ALERT",
+    verdict_label: "CẢNH BÁO RỦI RO CAO",
+    verdict_summary: "Có 2 thay đổi.",
+    metadata: {
+      compared_at: "2026-12-17T06:00:00Z", original_filename: "4.pdf", modified_filename: "B.pdf",
+      original_page_count: 2, modified_page_count: 2, page_count_diff: 0,
+      ocr_mode: "auto", ocr_lang: "vie+eng", ocr_used_pages: [], warnings: [], incomplete: false,
+      comparison_mode: "pdf_vs_pdf", original_format: "pdf", modified_format: "pdf",
+      docx_mode: "auto", docx_converter_engine: null,
+      checks: {
+        visual_status: "completed", visual_diff_applicable: true, visual_exact_match: false,
+        page_sizes_match: true, ocr_required: false, ocr_complete: true,
+        extraction_incomplete: false, diff_incomplete: false, hidden_text_incomplete: false,
+        png_budget_exhausted: false, link_inspection_complete: true, link_changes: [], unverified_interactive_content: [],
+      },
+    },
+    similarity: { strict_similarity: 99, normalized_similarity: 99.5, strict_exact_match: false, normalized_exact_match: false, original_char_count: 1000, modified_char_count: 1000, total_deleted_chars: 5, total_inserted_chars: 5 },
+    risk_summary: { critical: 2, high: 0, medium: 0, low: 0, anomaly_count: 0, total_changes: 2 },
+    page_diffs: [
+      { slot_index: 0, page_original: 1, page_modified: 1, status: "modified", strict_similarity: 99, normalized_similarity: 99, exact_match: false, change_count: 2, deleted_chars: 5, inserted_chars: 5, inline_tokens: [] },
+      { slot_index: 1, page_original: 2, page_modified: 2, status: "matched", strict_similarity: 100, normalized_similarity: 100, exact_match: true, change_count: 0, deleted_chars: 0, inserted_chars: 0, inline_tokens: [] },
+    ],
+    changes: [
+      { id: "chg-0001", page_original: 1, page_modified: 1, change_type: "replace", original_text: "100", modified_text: "200", context_before: "Gia ", context_after: " VND", deleted_chars: 3, inserted_chars: 3, tokens: [{ op: "delete", text: "100" }, { op: "insert", text: "200" }], risk_level: "critical", risk_codes: [], risk_reasons: [] },
+      { id: "chg-0002", page_original: 1, page_modified: 1, change_type: "replace", original_text: "10%", modified_text: "15%", context_before: "VAT ", context_after: "", deleted_chars: 3, inserted_chars: 3, tokens: [{ op: "delete", text: "10%" }, { op: "insert", text: "15%" }], risk_level: "critical", risk_codes: [], risk_reasons: [] },
+    ],
+    anomalies: [],
+    visual_pages: [],
+  }, "4.pdf");
+
+  // R2-1: Unfiltered -> #btn-clear-filters and #changes-filter-summary are both hidden
+  assert.strictEqual(idMap.get("btn-clear-filters").classList.contains("hidden"), true, "R2-1: clear button hidden when unfiltered");
+  assert.strictEqual(idMap.get("changes-filter-summary").classList.contains("hidden"), true, "R2-1: filter summary hidden when unfiltered");
+
+  // Filtering reveals both #btn-clear-filters and #changes-filter-summary
+  const searchInput = idMap.get("filter-change-search");
+  searchInput.value = "VAT";
+  searchInput.dispatchEvent({ type: "input" });
+  assert.strictEqual(idMap.get("btn-clear-filters").classList.contains("hidden"), false, "R2-1: clear button shown while searching");
+  assert.strictEqual(idMap.get("changes-filter-summary").classList.contains("hidden"), false, "R2-1: filter summary shown while searching");
+  assert.strictEqual(idMap.get("changes-filter-summary").textContent, "Đang hiển thị 1 / 2 điểm thay đổi.");
+
+  idMap.get("btn-clear-filters").click();
+  assert.strictEqual(idMap.get("btn-clear-filters").classList.contains("hidden"), true, "R2-1: clear button hides after clearing");
+  assert.strictEqual(idMap.get("changes-filter-summary").classList.contains("hidden"), true, "R2-1: filter summary hides after clearing");
+
+  // --- Scenario B: Word<->PDF (docx_vs_pdf) covering R2-1c, R2-2, R2-3, R2-5 ---
+  const wsOnlyChanges = Array.from({ length: 42 }, (_, idx) => ({
+    id: "chg-ws-" + (idx + 1),
+    page_original: null,
+    page_modified: 1,
+    change_type: "replace",
+    original_text: " ",
+    modified_text: "\n",
+    context_before: "a",
+    context_after: "b",
+    deleted_chars: 1,
+    inserted_chars: 1,
+    tokens: [{ op: "delete", text: " " }, { op: "insert", text: "\n" }],
+    risk_level: "low",
+    risk_codes: [],
+    risk_reasons: [],
+    whitespace_only: true,
+  }));
+
+  await submitPair({
+    verdict: "HIGH_RISK_ALERT",
+    verdict_label: "CẢNH BÁO RỦI RO CAO",
+    verdict_summary: "Có khác biệt giữa Word và PDF.",
+    metadata: {
+      compared_at: "2026-12-17T06:00:00Z", original_filename: "2.docx", modified_filename: "4.pdf",
+      original_page_count: 0, modified_page_count: 2, page_count_diff: 0,
+      ocr_mode: "auto", ocr_lang: "vie+eng", ocr_used_pages: [],
+      warnings: [
+        "Đang sử dụng chế độ đối chiếu văn bản thuần (text_only) cho bản gốc Word (.docx); chưa có đối chiếu pixel 1:1 với bản Word gốc.",
+        "[modified] Page 2: hybrid page supplemented with OCR from 1 embedded image region(s).",
+      ],
+      incomplete: false,
+      comparison_mode: "docx_vs_pdf", original_format: "docx", modified_format: "pdf",
+      docx_mode: "text_only", docx_converter_engine: null,
+      checks: {
+        visual_status: "skipped_docx_source", visual_diff_applicable: false, visual_exact_match: null,
+        page_sizes_match: null, ocr_required: false, ocr_complete: true,
+        extraction_incomplete: false, diff_incomplete: false, hidden_text_incomplete: false,
+        png_budget_exhausted: false, link_inspection_complete: true, link_changes: [], unverified_interactive_content: [],
+      },
+    },
+    similarity: { strict_similarity: 90, normalized_similarity: 95, strict_exact_match: false, normalized_exact_match: false, original_char_count: 2000, modified_char_count: 2500, total_deleted_chars: 2, total_inserted_chars: 435 },
+    risk_summary: { critical: 1, high: 0, medium: 0, low: 1, anomaly_count: 0, total_changes: 2 },
+    page_diffs: [
+      { slot_index: 0, page_original: null, page_modified: 1, status: "modified", strict_similarity: 99, normalized_similarity: 100, exact_match: false, change_count: 42, deleted_chars: 42, inserted_chars: 42, inline_tokens: [] },
+      { slot_index: 1, page_original: null, page_modified: 7, status: "modified", strict_similarity: 85, normalized_similarity: 88, exact_match: false, change_count: 16, deleted_chars: 0, inserted_chars: 435, inline_tokens: [] },
+    ],
+    changes: [
+      ...wsOnlyChanges,
+      {
+        id: "chg-0278", page_original: null, page_modified: 7, change_type: "insert",
+        original_text: "", modified_text: " \nDigitally signed by CÔNG TY CỔ PHẦN ĐẦU TƯ THƯƠNG MẠI",
+        context_before: "ĐẠI DIỆN BÊN A", context_after: "Ông/ TRẦN TRÍ QUỐC",
+        deleted_chars: 0, inserted_chars: 54,
+        tokens: [{ op: "insert", text: " \nDigitally signed by CÔNG TY CỔ PHẦN ĐẦU TƯ THƯƠNG MẠI" }],
+        risk_level: "critical", risk_codes: ["PARTY_OR_BANK_CHANGED"],
+        risk_reasons: ['Thay đổi thông tin định danh/ngân hàng/mã số thuế trong ngữ cảnh "mst".'],
+        whitespace_only: false,
+      },
+      {
+        id: "chg-0208", page_original: null, page_modified: 7, change_type: "delete",
+        original_text: "− ", modified_text: "",
+        context_before: "Hợp đồng;\n", context_after: "Bên A",
+        deleted_chars: 2, inserted_chars: 0,
+        tokens: [{ op: "delete", text: "− " }],
+        risk_level: "low", risk_codes: ["FORMATTING_OR_WHITESPACE"], risk_reasons: [],
+        whitespace_only: false,
+      },
+    ],
+    anomalies: [],
+    visual_pages: [
+      { page_original: null, page_modified: 1, diff_pixel_ratio: 0, has_visual_diff: false, size_mismatch: false, width: 400, height: 600, diff_boxes: [], original_png_b64: null, modified_png_b64: samplePng, diff_png_b64: null, pixel_exact_match: null },
+      { page_original: null, page_modified: 7, diff_pixel_ratio: 0, has_visual_diff: false, size_mismatch: false, width: 400, height: 600, diff_boxes: [], original_png_b64: null, modified_png_b64: samplePng, diff_png_b64: null, pixel_exact_match: null },
+    ],
+  }, "2.docx");
+
+  // R2-1c: Standalone blue Word mode banner stays hidden; moved into closed <details id="warnings-banner">
+  assert.strictEqual(idMap.get("mode-info-banner").classList.contains("hidden"), true, "R2-1c: standalone mode-info-banner must stay hidden");
+  const warningsBanner = idMap.get("warnings-banner");
+  assert.strictEqual(warningsBanner.open, false, "R2-1c: warnings <details> closed by default");
+  assert.strictEqual(warningsBanner.classList.contains("hidden"), false);
+  const warnTexts = idMap.get("warnings-list").querySelectorAll("li").map((n) => n.textContent);
+  assert.ok(warnTexts.some((t) => t.includes("Chế độ đối chiếu Word (.docx) ↔ PDF văn bản thuần (Tầng 2)")), "R2-1c: Word mode info included in warnings list");
+  assert.strictEqual(warnTexts.length, 2, "R2-1c: replaces duplicate terse text_only warning without duplicating");
+
+  // R2-5: Master list item title for Word<->PDF insert matches detail title ("1. Thêm: Digitally signed by CÔNG TY...")
+  const firstCardTitle = idMap.get("changes-list").querySelector(".change-card").querySelector(".change-item-title").textContent;
+  const detailTitle = idMap.get("detail-title").textContent;
+  assert.ok(firstCardTitle.startsWith("1. Thêm: Digitally signed by CÔNG TY"), "R2-5: master card must show full insert title, got: " + firstCardTitle);
+  assert.strictEqual(firstCardTitle, "1. " + detailTitle, "R2-5: master card title must match detail pane title");
+
+  // R2-3: Visual tab in Word<->PDF counts non-whitespace changes ("N thay đổi chữ"), never "42 vùng" or "0 vùng"
+  idMap.get("tab-visual").click();
+  // Automatically selects page with non-whitespace changes (slot 1 -> Page 7)
+  assert.strictEqual(idMap.get("select-visual-page").value, "1", "R2-3: Word visual tab opens on page with actual text changes");
+  const chipButtons = idMap.get("visual-page-chips").querySelectorAll(".page-chip");
+  assert.strictEqual(chipButtons.length, 2);
+  assert.strictEqual(chipButtons[0].textContent, "Trang 1", "R2-3: whitespace-only page chip must not display '42 vùng'");
+  assert.strictEqual(chipButtons[0].classList.contains("has-diff"), false);
+  assert.ok(chipButtons[1].textContent.includes("Trang 7") && chipButtons[1].textContent.includes("2 thay đổi chữ"), "R2-3: page chip shows non-whitespace text change count, got: " + chipButtons[1].textContent);
+  assert.ok(idMap.get("visual-regions-title").textContent.includes("2 thay đổi chữ"), "R2-3: sidebar header shows text change count, got: " + idMap.get("visual-regions-title").textContent);
+  assert.strictEqual(idMap.get("visual-regions-list").querySelectorAll('[data-action="visual-open-change"]').length, 2, "R2-3: sidebar lists actual text changes on page 7");
+
+  // Switching to page 1 (whitespace-only) shows clear empty message without "0 vùng khác biệt"
+  chipButtons[0].click();
+  assert.ok(!idMap.get("visual-regions-title").textContent.includes("0 vùng"), "R2-3: Word sidebar must not say '0 vùng'");
+  assert.ok(idMap.get("visual-regions-title").textContent.includes("Không có thay đổi chữ"));
+  assert.ok(idMap.get("visual-regions-list").textContent.includes("khoảng trắng"));
+
+  // R2-2: Wheel listener scrolls #visual-page-chips horizontally only when deltaY != 0 and overflowing
+  const chipStrip = idMap.get("visual-page-chips");
+  assert.strictEqual(chipStrip.listenerOpts.get("wheel") && chipStrip.listenerOpts.get("wheel").passive, false, "R2-2: wheel listener must register with passive:false");
+
+  // Case 1: Overflowing strip + vertical wheel -> preventDefault & scrollLeft += deltaY
+  chipStrip.scrollWidth = 1342;
+  chipStrip.clientWidth = 800;
+  chipStrip.scrollLeft = 0;
+  const prevented1 = chipStrip.dispatchEvent({ type: "wheel", deltaY: 120, deltaX: 0 });
+  assert.strictEqual(prevented1, true, "R2-2: wheel prevents default when overflowing and deltaY != 0");
+  assert.strictEqual(chipStrip.scrollLeft, 120, "R2-2: wheel converts vertical deltaY into horizontal scrollLeft");
+
+  // Case 2: No overflow -> no preventDefault, no scroll
+  chipStrip.scrollWidth = 500;
+  chipStrip.clientWidth = 800;
+  chipStrip.scrollLeft = 0;
+  const prevented2 = chipStrip.dispatchEvent({ type: "wheel", deltaY: 120, deltaX: 0 });
+  assert.strictEqual(prevented2, false, "R2-2: wheel does not preventDefault when strip does not overflow");
+  assert.strictEqual(chipStrip.scrollLeft, 0);
+
+  // Case 3: Overflowing strip but deltaY == 0 -> no preventDefault
+  chipStrip.scrollWidth = 1342;
+  chipStrip.clientWidth = 800;
+  chipStrip.scrollLeft = 50;
+  const prevented3 = chipStrip.dispatchEvent({ type: "wheel", deltaY: 0, deltaX: 40 });
+  assert.strictEqual(prevented3, false, "R2-2: wheel does not preventDefault when deltaY == 0");
+  assert.strictEqual(chipStrip.scrollLeft, 50);
+
+  console.log("ALL_UI_R2_VM_TESTS_PASSED");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    runner_script = tmp_path / "ui_r2_vm_runner.cjs"
+    runner_script.write_text(node_script, encoding="utf-8")
+    proc = subprocess.run(
+        [node_bin, str(runner_script), str(INDEX_HTML), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"UI-R2 Node VM tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "ALL_UI_R2_VM_TESTS_PASSED" in proc.stdout
+
+
 

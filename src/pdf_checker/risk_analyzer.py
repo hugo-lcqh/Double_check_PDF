@@ -19,6 +19,7 @@ from pdf_checker.models import (
     ComparisonMode,
     DiffChange,
     HiddenTextAnomaly,
+    PageGroup,
     RiskLevel,
     RiskSummary,
     SimilarityMetrics,
@@ -563,10 +564,10 @@ def _extract_financial_units(text: str) -> Counter[str]:
 
 
 def _join_window_padded(ctx_before: str, middle: str, ctx_after: str, other: str) -> str:
-    """Join context and middle text without gluing adjacent words across an empty side."""
+    """Preserve boundaries around removed text while exposing whitespace-only edits."""
     if (
         not middle
-        and other
+        and other.strip()
         and (other[0].isspace() or other[-1].isspace())
         and bool(ctx_before)
         and ctx_before[-1].isalnum()
@@ -590,7 +591,7 @@ def _is_formatting_only(
 ) -> bool:
     """Return True if edit only alters whitespace, line-wrap, or non-semantic punctuation."""
     if orig.strip() == "" and mod.strip() == "":
-        return True
+        return before_numbers == after_numbers
     cmp_orig = orig if raw_orig is None else raw_orig
     cmp_mod = mod if raw_mod is None else raw_mod
     if cmp_orig.split() == cmp_mod.split():
@@ -991,6 +992,10 @@ def classify_change(change: DiffChange) -> DiffChange:
     triggered rule codes and Vietnamese rationales are recorded in descending
     severity order.
     """
+    if change.change_type is ChangeType.MOVED:
+        # Move detection has already classified the actual edits within the block.
+        return change.model_copy()
+
     if change.change_type is ChangeType.PAGE_ADDED:
         page_desc = f" trang {change.page_modified}" if change.page_modified is not None else ""
         return change.model_copy(
@@ -1180,10 +1185,10 @@ def analyze_changes(changes: Sequence[DiffChange]) -> list[DiffChange]:
 
 
 def summarize_risks(
-    changes: Sequence[DiffChange],
+    changes: Sequence[DiffChange | PageGroup],
     anomalies: Sequence[HiddenTextAnomaly] = (),
 ) -> RiskSummary:
-    """Aggregate change counts by risk severity along with total anomalies."""
+    """Aggregate the severity of each supplied item and count anomalies separately."""
     counts = Counter(change.risk_level for change in changes)
     return RiskSummary(
         critical=counts[RiskLevel.CRITICAL],
@@ -1206,7 +1211,7 @@ def _extract_visual_diff_pages(visual_pages: Sequence[VisualPageResult]) -> list
 
 
 def compute_verdict(
-    changes: Sequence[DiffChange],
+    changes: Sequence[DiffChange | PageGroup],
     anomalies: Sequence[HiddenTextAnomaly],
     similarity: SimilarityMetrics,
     original_page_count: int = 1,
@@ -1218,12 +1223,13 @@ def compute_verdict(
     comparison_mode: ComparisonMode = "pdf_vs_pdf",
     font_drift_paginated: bool = False,
     ocr_lost_links: Sequence[str] | None = None,
+    has_whitespace_changes: bool = False,
 ) -> tuple[Verdict, str, str]:
-    """Compute overall ``(verdict, verdict_label, verdict_summary)`` for a comparison."""
-    critical_changes = sum(1 for c in changes if c.risk_level is RiskLevel.CRITICAL)
-    high_changes = sum(1 for c in changes if c.risk_level is RiskLevel.HIGH)
-    medium_changes = sum(1 for c in changes if c.risk_level is RiskLevel.MEDIUM)
-    low_changes = sum(1 for c in changes if c.risk_level is RiskLevel.LOW)
+    """Compute the verdict, accounting for any whitespace excluded from the supplied items."""
+    counts = summarize_risks(changes, anomalies)
+    critical_changes, high_changes = counts.critical, counts.high
+    medium_changes, low_changes = counts.medium, counts.low
+    strict_exact_match = similarity.strict_exact_match and not has_whitespace_changes
 
     critical_anomalies = sum(1 for a in anomalies if a.risk_level is RiskLevel.CRITICAL)
     high_anomalies = sum(1 for a in anomalies if a.risk_level is RiskLevel.HIGH)
@@ -1330,7 +1336,7 @@ def compute_verdict(
             and not anomalies
             and not verification_notes
         ):
-            if similarity.strict_exact_match and not changes:
+            if strict_exact_match and not changes:
                 summary = (
                     "Nội dung văn bản khớp 100%, nhưng bản gốc là Word (.docx) ở chế độ đối chiếu văn bản "
                     "nên chưa có đối chiếu pixel hình ảnh/chữ ký — vui lòng xem nhanh ảnh PDF trả về "
@@ -1405,7 +1411,7 @@ def compute_verdict(
     if (
         len(changes) > 0
         or len(anomalies) > 0
-        or not similarity.strict_exact_match
+        or not strict_exact_match
         or not similarity.normalized_exact_match
         or has_visual_diff
         or has_ocr
@@ -1415,7 +1421,8 @@ def compute_verdict(
 
         # Exact text match + visual diff: always prioritize signature/stamp guidance
         if (
-            (similarity.strict_exact_match or similarity.strict_similarity == 100.0)
+            (strict_exact_match or similarity.strict_similarity == 100.0)
+            and not has_whitespace_changes
             and not changes
             and visual_diff_pages
         ):
@@ -1446,11 +1453,13 @@ def compute_verdict(
             reasons.append(f"{len(changes)} thay đổi văn bản ({', '.join(change_parts)})")
         if len(anomalies) > 0:
             reasons.append(f"{len(anomalies)} dấu hiệu văn bản ẩn mức Trung bình/Thấp")
-        if not similarity.strict_exact_match and len(changes) == 0:
+        if has_whitespace_changes and not changes:
+            reasons.append("có khác biệt khoảng trắng trong đối chiếu chặt chẽ")
+        elif not strict_exact_match and not changes:
             reasons.append(
                 f"độ tương đồng chặt chẽ đạt {similarity.strict_similarity:.2f}% (chưa khớp tuyệt đối 100%)"
             )
-        if similarity.strict_exact_match and not similarity.normalized_exact_match:
+        if strict_exact_match and not similarity.normalized_exact_match:
             reasons.append("kết quả đối chiếu văn bản chuẩn hóa chưa khớp")
         if has_visual_diff:
             pages_label = ", ".join(str(p) for p in visual_diff_pages) if visual_diff_pages else "không xác định"

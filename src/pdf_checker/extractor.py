@@ -10,10 +10,12 @@ import shutil
 import subprocess
 import sys
 import unicodedata
-from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Collection, Iterator, Sequence
+from dataclasses import dataclass, replace
 from functools import wraps
 from hashlib import sha256
+from itertools import groupby
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
@@ -63,6 +65,8 @@ HYBRID_SCAN_PAGE_WORK_LIMIT: int = 200_000
 HYBRID_SCAN_TASK_WORK_LIMIT: int = 1_000_000
 TRACE_PAGE_WORK_LIMIT = 1_000_000
 TRACE_TASK_WORK_LIMIT = 10_000_000
+SPLICE_PAGE_WORK_LIMIT: int = 1_000_000
+SPLICE_TASK_WORK_LIMIT: int = 10_000_000
 INTERACTION_WORK_LIMIT = 1_000_000
 
 _OPTIONAL_CONTENT = "Optional content layers (/OCProperties, /OCGs or /OCMD)"
@@ -606,6 +610,7 @@ class _SpanFragment:
     size: float
     font: str
     line_id: int
+    chars: Sequence[dict[str, Any]] = ()
 
 
 @dataclass(slots=True)
@@ -872,7 +877,11 @@ def _has_leader_boundary(left_text: str, right_text: str) -> bool:
     if _is_leader_fragment_text(left_text) or _is_leader_fragment_text(right_text):
         return True
     trailing = 0
-    for ch in reversed(left_text.rstrip()):
+    seen_non_ws = False
+    for ch in reversed(left_text):
+        if not seen_non_ws and ch.isspace():
+            continue
+        seen_non_ws = True
         if ch in _LEADER_CHARS:
             trailing += 1
             if trailing >= 3:
@@ -880,7 +889,11 @@ def _has_leader_boundary(left_text: str, right_text: str) -> bool:
         else:
             break
     leading = 0
-    for ch in right_text.lstrip():
+    seen_non_ws = False
+    for ch in right_text:
+        if not seen_non_ws and ch.isspace():
+            continue
+        seen_non_ws = True
         if ch in _LEADER_CHARS:
             leading += 1
             if leading >= 3:
@@ -890,63 +903,690 @@ def _has_leader_boundary(left_text: str, right_text: str) -> bool:
     return False
 
 
+_PATCH_EDGE_TOLERANCE = 0.05  # Points of rounding drift / sidebearing overlap between adjacent glyphs.
+_TableCell = tuple[int, int, tuple[float, float, float, float]]
+
+
+@dataclass(slots=True)
+class _IndexedChars:
+    """Precomputed x-bounds and non-whitespace prefix sums for O(log N) span splitting."""
+
+    chars: Sequence[dict[str, Any]]
+    x0s: list[float]
+    x1s: list[float]
+    non_ws_prefix: list[int]
+    is_monotonic: bool
+
+
+@dataclass(slots=True)
+class _HostPiece:
+    """Lightweight fragment slice inside a host line during batch patch splicing."""
+
+    frag: _SpanFragment
+    fx0: float
+    fx1: float
+    has_text: bool
+    indexed: _IndexedChars | None = None
+    start: int = 0
+    end: int = 0
+
+
+def _build_indexed_chars(chars: Sequence[dict[str, Any]]) -> _IndexedChars:
+    """Build x-bound arrays and non-whitespace prefix sums in a single O(N) pass."""
+    x0s: list[float] = []
+    x1s: list[float] = []
+    non_ws_prefix: list[int] = [0]
+    is_monotonic = True
+    prev_x0 = -math.inf
+    prev_x1 = -math.inf
+    non_ws_count = 0
+
+    for char in chars:
+        bbox = char["bbox"]
+        cx0 = bbox[0]
+        cx1 = bbox[2]
+        if not (math.isfinite(cx0) and math.isfinite(cx1)) or cx0 < prev_x0 or cx1 < prev_x1:
+            is_monotonic = False
+        prev_x0 = cx0
+        prev_x1 = cx1
+        x0s.append(cx0)
+        x1s.append(cx1)
+        if not char["c"].isspace():
+            non_ws_count += 1
+        non_ws_prefix.append(non_ws_count)
+
+    return _IndexedChars(
+        chars=chars,
+        x0s=x0s,
+        x1s=x1s,
+        non_ws_prefix=non_ws_prefix,
+        is_monotonic=is_monotonic,
+    )
+
+
+def _make_host_piece(frag: _SpanFragment) -> _HostPiece:
+    if frag.chars:
+        indexed = _build_indexed_chars(frag.chars)
+        return _HostPiece(
+            frag=frag,
+            fx0=frag.bbox[0],
+            fx1=frag.bbox[2],
+            has_text=indexed.non_ws_prefix[-1] > 0,
+            indexed=indexed,
+            start=0,
+            end=len(frag.chars),
+        )
+    return _HostPiece(
+        frag=frag,
+        fx0=frag.bbox[0],
+        fx1=frag.bbox[2],
+        has_text=bool(frag.text.strip()),
+    )
+
+
+def _materialize_piece(piece: _HostPiece) -> _SpanFragment:
+    indexed = piece.indexed
+    if indexed is None or (piece.start == 0 and piece.end == len(indexed.chars)):
+        return piece.frag
+    chars = indexed.chars[piece.start : piece.end]
+    _, fy0, _, fy1 = piece.frag.bbox
+    fx0 = indexed.x0s[piece.start] if indexed.is_monotonic else min(char["bbox"][0] for char in chars)
+    fx1 = indexed.x1s[piece.end - 1] if indexed.is_monotonic else max(char["bbox"][2] for char in chars)
+    return replace(
+        piece.frag,
+        text="".join(char["c"] for char in chars),
+        bbox=(fx0, fy0, fx1, fy1),
+        chars=chars,
+    )
+
+
+def _anchor_cell(
+    frag: _SpanFragment,
+    *,
+    from_end: bool,
+    cells: Sequence[_TableCell],
+) -> tuple[int, int]:
+    """Return the table cell containing the glyph edge of frag nearest the patch."""
+    if frag.chars:
+        iterable = reversed(frag.chars) if from_end else frag.chars
+        for char in iterable:
+            if not char["c"].isspace():
+                cx = (char["bbox"][0] + char["bbox"][2]) * 0.5
+                cy = (char["bbox"][1] + char["bbox"][3]) * 0.5
+                return _find_best_table_cell(cx, cy, cells)
+    cx = max(frag.bbox[0], frag.bbox[2] - 0.5) if from_end else min(frag.bbox[2], frag.bbox[0] + 0.5)
+    cy = (frag.bbox[1] + frag.bbox[3]) * 0.5
+    return _find_best_table_cell(cx, cy, cells)
+
+
+def _anchor_cell_piece(
+    piece: _HostPiece,
+    *,
+    from_end: bool,
+    cells: Sequence[_TableCell],
+) -> tuple[int, int]:
+    """Return the table cell containing the glyph edge of piece nearest the patch."""
+    indexed = piece.indexed
+    if indexed is not None and piece.start < piece.end:
+        prefix = indexed.non_ws_prefix
+        start, end = piece.start, piece.end
+        if prefix[end] > prefix[start]:
+            target = prefix[end] if from_end else prefix[start] + 1
+            idx = bisect_left(prefix, target, start + 1, end + 1) - 1
+            char = indexed.chars[idx]
+            cx = (char["bbox"][0] + char["bbox"][2]) * 0.5
+            cy = (char["bbox"][1] + char["bbox"][3]) * 0.5
+            return _find_best_table_cell(cx, cy, cells)
+    elif piece.frag.chars:
+        return _anchor_cell(piece.frag, from_end=from_end, cells=cells)
+
+    frag = piece.frag
+    cx = max(piece.fx0, piece.fx1 - 0.5) if from_end else min(piece.fx1, piece.fx0 + 0.5)
+    cy = (frag.bbox[1] + frag.bbox[3]) * 0.5
+    return _find_best_table_cell(cx, cy, cells)
+
+
+def _span_pieces_at_patch(frag: _SpanFragment, x0: float, x1: float) -> Iterator[_SpanFragment]:
+    """Expose glyph advances when MuPDF folds the redacted gap into a larger span."""
+    fx0, fy0, fx1, fy1 = frag.bbox
+    if not frag.chars or not frag.text.strip() or fx1 <= x0 or fx0 >= x1:
+        yield frag
+        return
+
+    chars = frag.chars
+    left_bound = x0 + _PATCH_EDGE_TOLERANCE
+    right_bound = x1 - _PATCH_EDGE_TOLERANCE
+
+    is_monotonic = True
+    prev_x0 = -math.inf
+    prev_x1 = -math.inf
+    for char in chars:
+        bbox = char["bbox"]
+        cx0, cx1 = bbox[0], bbox[2]
+        if not (math.isfinite(cx0) and math.isfinite(cx1)) or cx0 < prev_x0 or cx1 < prev_x1:
+            is_monotonic = False
+            break
+        prev_x0, prev_x1 = cx0, cx1
+
+    if is_monotonic:
+        mid_left = bisect_right(chars, left_bound, key=lambda char: char["bbox"][2])
+        mid_right = bisect_left(chars, right_bound, lo=mid_left, key=lambda char: char["bbox"][0])
+        for s, e in ((0, mid_left), (mid_left, mid_right), (mid_right, len(chars))):
+            if e <= s:
+                continue
+            sub = chars[s:e]
+            yield replace(
+                frag,
+                text="".join(char["c"] for char in sub),
+                bbox=(sub[0]["bbox"][0], fy0, sub[-1]["bbox"][2], fy1),
+                chars=sub,
+            )
+        return
+
+    def side(char: dict[str, Any]) -> int:
+        if char["bbox"][2] <= left_bound:
+            return -1
+        if char["bbox"][0] >= right_bound:
+            return 1
+        return 0
+
+    for _, group in groupby(chars, side):
+        group_chars = list(group)
+        yield replace(
+            frag,
+            text="".join(char["c"] for char in group_chars),
+            bbox=(min(char["bbox"][0] for char in group_chars), fy0, max(char["bbox"][2] for char in group_chars), fy1),
+            chars=group_chars,
+        )
+
+
+def _split_piece_at_patch(
+    piece: _HostPiece,
+    x0: float,
+    x1: float,
+    budget: WorkBudget,
+) -> list[_HostPiece] | None:
+    """Split a host piece around [x0, x1] using bisect on monotonic char bounds."""
+    indexed = piece.indexed
+    if indexed is None or not piece.has_text or piece.fx1 <= x0 or piece.fx0 >= x1 or piece.start >= piece.end:
+        return [piece]
+
+    start, end = piece.start, piece.end
+    left_bound = x0 + _PATCH_EDGE_TOLERANCE
+    right_bound = x1 - _PATCH_EDGE_TOLERANCE
+
+    if indexed.is_monotonic:
+        x0s = indexed.x0s
+        x1s = indexed.x1s
+        prefix = indexed.non_ws_prefix
+        mid_left = bisect_right(x1s, left_bound, start, end)
+        mid_right = bisect_left(x0s, right_bound, mid_left, end)
+
+        if (mid_left == start and mid_right == end) or mid_left == end or mid_right == start:
+            return [piece]
+
+        pieces: list[_HostPiece] = []
+        for s, e in ((start, mid_left), (mid_left, mid_right), (mid_right, end)):
+            if e <= s:
+                continue
+            pieces.append(
+                _HostPiece(
+                    frag=piece.frag,
+                    fx0=x0s[s],
+                    fx1=x1s[e - 1],
+                    has_text=(prefix[e] - prefix[s]) > 0,
+                    indexed=indexed,
+                    start=s,
+                    end=e,
+                )
+            )
+        return pieces
+
+    if not budget.consume(end - start):
+        return None
+    x0s = indexed.x0s
+    x1s = indexed.x1s
+    prefix = indexed.non_ws_prefix
+
+    def _side(idx: int) -> int:
+        if x1s[idx] <= left_bound:
+            return -1
+        if x0s[idx] >= right_bound:
+            return 1
+        return 0
+
+    pieces = []
+    for _, group in groupby(range(start, end), _side):
+        idxs = list(group)
+        s = idxs[0]
+        e = idxs[-1] + 1
+        pieces.append(
+            _HostPiece(
+                frag=piece.frag,
+                fx0=min(x0s[i] for i in range(s, e)),
+                fx1=max(x1s[i] for i in range(s, e)),
+                has_text=(prefix[e] - prefix[s]) > 0,
+                indexed=indexed,
+                start=s,
+                end=e,
+            )
+        )
+    return pieces
+
+
+def _can_splice_pair_geometry(host: _ExtractedLine, patch: _ExtractedLine) -> bool:
+    min_size = min(host.size, patch.size)
+    return (
+        max(host.size, patch.size) <= 1.8 * min_size
+        and abs(host.origin_y - patch.origin_y) <= max(1.5, 0.22 * min_size)
+        and bool(host.fragments)
+        and bool(patch.fragments)
+    )
+
+
+class _HostSpliceState:
+    """Incremental splice state for a single host line across left-to-right candidate patches."""
+
+    def __init__(self, host: _ExtractedLine, budget: WorkBudget) -> None:
+        self.host = host
+        self.budget = budget
+        self.valid = False
+        self.modified = False
+        self.hy0 = host.bbox[1]
+        self.hy1 = host.bbox[3]
+        self.settled: list[_HostPiece] = []
+        self.settled_left_edge = host.bbox[0]
+        self.settled_left_piece: _HostPiece | None = None
+        self.window: list[_HostPiece] = []
+        self.pending: list[_HostPiece] = []
+        self.pending_idx = 0
+        self.non_ws_idx = 0
+
+        if not host.fragments:
+            return
+        total_chars = sum(len(frag.chars) for frag in host.fragments)
+        if not budget.consume(1 + len(host.fragments) + total_chars):
+            return
+        # The Vietnamese fallback pass can reconstruct text that differs from its source spans.
+        if "".join(frag.text for frag in host.fragments) != host.text:
+            return
+
+        pieces = [_make_host_piece(frag) for frag in host.fragments]
+        pieces.sort(key=lambda piece: (piece.fx0, piece.fx1))
+        self.pending = pieces
+        self._advance_non_ws_idx()
+        self.valid = True
+
+    def _advance_non_ws_idx(self) -> None:
+        if self.non_ws_idx < self.pending_idx:
+            self.non_ws_idx = self.pending_idx
+        n = len(self.pending)
+        while self.non_ws_idx < n and not self.pending[self.non_ws_idx].has_text:
+            self.non_ws_idx += 1
+
+    def try_splice(
+        self,
+        patch: _ExtractedLine,
+        cells: Sequence[_TableCell] | None,
+    ) -> bool:
+        if not self.valid or self.budget.incomplete:
+            return False
+        if not _can_splice_pair_geometry(self.host, patch):
+            return False
+
+        patch_chars = sum(len(frag.chars) for frag in patch.fragments)
+        if not self.budget.consume(1 + len(patch.fragments) + patch_chars):
+            return False
+        if "".join(frag.text for frag in patch.fragments) != patch.text:
+            return False
+
+        host = self.host
+        min_size = min(host.size, patch.size)
+        x0, y0, x1, y1 = patch.bbox
+
+        n_pending = len(self.pending)
+        while self.pending_idx < n_pending and self.pending[self.pending_idx].fx0 < x1:
+            self.window.append(self.pending[self.pending_idx])
+            self.pending_idx += 1
+        self._advance_non_ws_idx()
+
+        if self.window:
+            remaining_window: list[_HostPiece] = []
+            for piece in self.window:
+                if piece.fx1 < x0 and piece.fx0 < x0:
+                    self.settled.append(piece)
+                    if piece.has_text and piece.fx1 >= self.settled_left_edge:
+                        self.settled_left_edge = piece.fx1
+                        self.settled_left_piece = piece
+                else:
+                    remaining_window.append(piece)
+            self.window = remaining_window
+
+        if not self.budget.consume(max(1, len(self.window))):
+            return False
+
+        new_window: list[_HostPiece] = []
+        left_edge = self.settled_left_edge
+        right_edge = host.bbox[2]
+        left_piece: _HostPiece | None = self.settled_left_piece
+        right_piece: _HostPiece | None = None
+
+        for orig_piece in self.window:
+            split_pieces = _split_piece_at_patch(orig_piece, x0, x1, self.budget)
+            if split_pieces is None:
+                return False
+            for piece in split_pieces:
+                fx0, fx1 = piece.fx0, piece.fx1
+                overlap = min(x1, fx1) - max(x0, fx0)
+                if piece.has_text:
+                    if overlap > _PATCH_EDGE_TOLERANCE:
+                        return False
+                    if fx0 < x0:
+                        if fx1 >= left_edge:
+                            left_edge = fx1
+                            left_piece = piece
+                    else:
+                        if fx0 <= right_edge:
+                            right_edge = fx0
+                            right_piece = piece
+                elif overlap > 0.0 and overlap >= 0.5 * (fx1 - fx0):
+                    continue
+                new_window.append(piece)
+
+        if self.non_ws_idx < n_pending:
+            cand = self.pending[self.non_ws_idx]
+            if cand.fx0 <= right_edge:
+                right_edge = cand.fx0
+                right_piece = cand
+                k = self.non_ws_idx + 1
+                while k < n_pending and self.pending[k].fx0 == right_edge:
+                    if self.pending[k].has_text:
+                        right_piece = self.pending[k]
+                    k += 1
+
+        # A gap as wide as a column gutter is not a missing glyph slot.
+        if right_edge - left_edge >= max(24.0, 2.0 * min_size):
+            return False
+
+        if cells is not None:
+            patch_cell = _find_best_table_cell((x0 + x1) * 0.5, (y0 + y1) * 0.5, cells)
+            if left_piece is not None and _anchor_cell_piece(left_piece, from_end=True, cells=cells) != patch_cell:
+                return False
+            if right_piece is not None and _anchor_cell_piece(right_piece, from_end=False, cells=cells) != patch_cell:
+                return False
+
+        for patch_frag in patch.fragments:
+            new_window.append(_make_host_piece(patch_frag))
+        new_window.sort(key=lambda piece: (piece.fx0, piece.fx1))
+        self.window = new_window
+        if y0 < self.hy0:
+            self.hy0 = y0
+        if y1 > self.hy1:
+            self.hy1 = y1
+        self.modified = True
+        return True
+
+    def finalize(self) -> _ExtractedLine:
+        if not self.modified:
+            return self.host
+        all_pieces = [*self.settled, *self.window, *self.pending[self.pending_idx :]]
+        fragments = [_materialize_piece(piece) for piece in all_pieces]
+        fragments.sort(key=lambda frag: (frag.bbox[0], frag.bbox[2]))
+        hx0, _, hx1, _ = self.host.bbox
+        return replace(
+            self.host,
+            text="".join(frag.text for frag in fragments),
+            bbox=(hx0, self.hy0, hx1, self.hy1),
+            fragments=fragments,
+        )
+
+
+def _splice_line_patch(
+    host: _ExtractedLine,
+    patch: _ExtractedLine,
+    *,
+    cells: Sequence[_TableCell] | None = None,
+) -> _ExtractedLine | None:
+    if (
+        not _can_splice_pair_geometry(host, patch)
+        # The Vietnamese fallback pass can reconstruct text that differs from its source spans.
+        or any("".join(frag.text for frag in line.fragments) != line.text for line in (host, patch))
+    ):
+        return None
+
+    x0, y0, x1, y1 = patch.bbox
+    min_size = min(host.size, patch.size)
+    fragments: list[_SpanFragment] = []
+    left_edge, right_edge = host.bbox[0], host.bbox[2]
+    left_frag: _SpanFragment | None = None
+    right_frag: _SpanFragment | None = None
+    for frag in (piece for frag in host.fragments for piece in _span_pieces_at_patch(frag, x0, x1)):
+        fx0, _, fx1, _ = frag.bbox
+        overlap = min(x1, fx1) - max(x0, fx0)
+        if frag.text.strip():
+            if overlap > _PATCH_EDGE_TOLERANCE:
+                return None
+            if fx0 < x0:
+                if fx1 >= left_edge:
+                    left_edge = fx1
+                    left_frag = frag
+            else:
+                if fx0 <= right_edge:
+                    right_edge = fx0
+                    right_frag = frag
+        elif overlap > 0.0 and overlap >= 0.5 * (fx1 - fx0):
+            continue
+        fragments.append(frag)
+
+    # A gap as wide as a column gutter is not a missing glyph slot.
+    if right_edge - left_edge >= max(24.0, 2.0 * min_size):
+        return None
+    if cells is not None:
+        patch_cell = _find_best_table_cell((x0 + x1) * 0.5, (y0 + y1) * 0.5, cells)
+        if left_frag is not None and _anchor_cell(left_frag, from_end=True, cells=cells) != patch_cell:
+            return None
+        if right_frag is not None and _anchor_cell(right_frag, from_end=False, cells=cells) != patch_cell:
+            return None
+    fragments.extend(patch.fragments)
+    fragments.sort(key=lambda frag: (frag.bbox[0], frag.bbox[2]))
+    hx0, hy0, hx1, hy1 = host.bbox
+    return replace(
+        host,
+        text="".join(frag.text for frag in fragments),
+        bbox=(hx0, min(hy0, y0), hx1, max(hy1, y1)),
+        fragments=fragments,
+    )
+
+
+def _splice_cluster_patches_with_map(
+    cluster: list[_ExtractedLine],
+    two_column_ids: set[int],
+    *,
+    cells: Sequence[_TableCell] | None = None,
+    budget: WorkBudget | None = None,
+) -> tuple[list[_ExtractedLine], dict[int, _ExtractedLine], set[int]]:
+    ordered = sorted(cluster, key=lambda item: (item.bbox[0], -item.bbox[2], item.order_index))
+    work_budget = budget if budget is not None else WorkBudget(SPLICE_PAGE_WORK_LIMIT)
+    if len(ordered) < 2 or work_budget.incomplete or not work_budget.consume(len(ordered)):
+        return ordered, {}, set()
+
+    rebuilt: list[_ExtractedLine] = []
+    rebuilt_orig_ids: list[int] = []
+    replacements: dict[int, _ExtractedLine] = {}
+    consumed: set[int] = set()
+    host_idx = 0
+    host_state: _HostSpliceState | None = None
+
+    def _flush_host() -> None:
+        nonlocal host_state
+        if host_state is not None and host_state.modified:
+            finalized = host_state.finalize()
+            rebuilt[host_idx] = finalized
+            replacements[rebuilt_orig_ids[host_idx]] = finalized
+        host_state = None
+
+    # A left-to-right sweep keeps the host that extends farthest to the right.
+    for line in ordered:
+        x0, _, x1, _ = line.bbox
+        width = x1 - x0
+        if rebuilt and not work_budget.incomplete:
+            host = rebuilt[host_idx]
+            if (
+                0.0 < width < host.bbox[2] - host.bbox[0]
+                and x1 <= host.bbox[2]
+                and (len(line.text.strip()) <= 4 or width <= 1.5 * line.size)
+                and id(line) not in two_column_ids
+                and _can_splice_pair_geometry(host, line)
+            ):
+                if not work_budget.consume(1):
+                    _flush_host()
+                else:
+                    if host_state is None:
+                        host_state = _HostSpliceState(host, work_budget)
+                    if host_state.try_splice(line, cells):
+                        consumed.add(id(line))
+                        continue
+        if not rebuilt or x1 > rebuilt[host_idx].bbox[2]:
+            _flush_host()
+            host_idx = len(rebuilt)
+        rebuilt.append(line)
+        rebuilt_orig_ids.append(id(line))
+
+    _flush_host()
+    return rebuilt, replacements, consumed
+
+
+def _splice_cluster_patches(
+    cluster: list[_ExtractedLine],
+    two_column_ids: set[int],
+    *,
+    budget: WorkBudget | None = None,
+) -> list[_ExtractedLine]:
+    rebuilt, _, _ = _splice_cluster_patches_with_map(cluster, two_column_ids, budget=budget)
+    return rebuilt
+
+
+def _is_baseline_merge_eligible(line: _ExtractedLine, page_width: float, page_height: float) -> bool:
+    return (
+        bool(line.text.strip())
+        and all(math.isfinite(c) for c in line.bbox)
+        and math.isfinite(line.origin_y)
+        and (page_width <= 0.0 or (line.bbox[2] > 0.0 and line.bbox[0] < page_width))
+        and (page_height <= 0.0 or (line.bbox[3] > 0.0 and line.bbox[1] < page_height))
+        and line.size >= 4.0
+    )
+
+
+def _cluster_lines_by_baseline(lines: Sequence[_ExtractedLine]) -> list[list[_ExtractedLine]]:
+    """Group eligible lines sharing the same horizontal baseline within font-size tolerance."""
+    ordered = sorted(lines, key=lambda line: (line.origin_y, line.bbox[0], line.order_index))
+    clusters: list[list[_ExtractedLine]] = []
+    for line in ordered:
+        if not clusters:
+            clusters.append([line])
+            continue
+        anchor = clusters[-1][0]
+        tol = max(1.5, 0.22 * min(anchor.size, line.size))
+        if abs(line.origin_y - anchor.origin_y) <= tol:
+            clusters[-1].append(line)
+        else:
+            clusters.append([line])
+    return clusters
+
+
+def _splice_table_cell_patches(
+    cell_map: dict[tuple[int, int], list[_ExtractedLine]],
+    cells: Sequence[_TableCell],
+    page_width: float,
+    page_height: float,
+    *,
+    budget: WorkBudget | None = None,
+) -> None:
+    """Splice same-baseline glyph patches into host lines when patch and flanking glyphs share a cell."""
+    eligible = [
+        line
+        for cell_lines in cell_map.values()
+        for line in cell_lines
+        if _is_baseline_merge_eligible(line, page_width, page_height)
+    ]
+    if len(eligible) < 2:
+        return
+
+    work_budget = budget if budget is not None else WorkBudget(SPLICE_PAGE_WORK_LIMIT)
+    if work_budget.incomplete:
+        return
+
+    replacements: dict[int, _ExtractedLine] = {}
+    consumed: set[int] = set()
+    for cluster in _cluster_lines_by_baseline(eligible):
+        if len(cluster) < 2:
+            continue
+        if work_budget.incomplete:
+            break
+        _, cluster_replacements, cluster_consumed = _splice_cluster_patches_with_map(
+            cluster, set(), cells=cells, budget=work_budget,
+        )
+        replacements.update(cluster_replacements)
+        consumed.update(cluster_consumed)
+
+    if not replacements and not consumed:
+        return
+
+    for cell_key in list(cell_map):
+        updated = [
+            replacements.get(id(line), line)
+            for line in cell_map[cell_key]
+            if id(line) not in consumed
+        ]
+        if updated:
+            cell_map[cell_key] = updated
+        else:
+            del cell_map[cell_key]
+
+
 def _merge_same_baseline_form_lines(
     lines: list[_ExtractedLine],
     page_width: float,
     page_height: float,
+    *,
+    budget: WorkBudget | None = None,
 ) -> list[_ExtractedLine]:
     """Re-merge same-baseline form line fragments (including dot/dash leaders) in L->R order."""
     if len(lines) < 2:
         return lines
 
-    eligible_indices: list[int] = []
+    eligible_lines: list[_ExtractedLine] = []
     passthrough_lines: list[_ExtractedLine] = []
 
-    for idx, line in enumerate(lines):
-        is_non_empty = bool(line.text.strip())
-        is_finite = all(math.isfinite(c) for c in line.bbox) and math.isfinite(line.origin_y)
-        in_x = page_width <= 0.0 or (line.bbox[2] > 0.0 and line.bbox[0] < page_width)
-        in_y = page_height <= 0.0 or (line.bbox[3] > 0.0 and line.bbox[1] < page_height)
-        is_normal_size = line.size >= 4.0
-        if is_non_empty and is_finite and in_x and in_y and is_normal_size:
-            eligible_indices.append(idx)
+    for line in lines:
+        if _is_baseline_merge_eligible(line, page_width, page_height):
+            eligible_lines.append(line)
         else:
             passthrough_lines.append(line)
 
-    if len(eligible_indices) < 2:
+    if len(eligible_lines) < 2:
         return lines
 
-    sorted_indices = sorted(
-        eligible_indices,
-        key=lambda idx: (lines[idx].origin_y, lines[idx].bbox[0], lines[idx].order_index, idx),
-    )
-
-    clusters: list[list[int]] = []
-    for idx in sorted_indices:
-        line = lines[idx]
-        if not clusters:
-            clusters.append([idx])
-            continue
-        anchor = lines[clusters[-1][0]]
-        min_size = min(anchor.size, line.size)
-        tol = max(1.5, 0.22 * min_size)
-        if abs(line.origin_y - anchor.origin_y) <= tol:
-            clusters[-1].append(idx)
-        else:
-            clusters.append([idx])
+    clusters = _cluster_lines_by_baseline(eligible_lines)
 
     rebuilt: list[_ExtractedLine] = list(passthrough_lines)
     changed = False
+    two_column_ids = {
+        id(line)
+        for band in _line_layout_slices(lines, page_width)
+        if _try_order_two_column_slice(band, page_width, page_height) is not None
+        for line in band
+    }
+    splice_budget = budget if budget is not None else WorkBudget(SPLICE_PAGE_WORK_LIMIT)
 
     for cluster in clusters:
         if len(cluster) < 2:
-            rebuilt.append(lines[cluster[0]])
+            rebuilt.append(cluster[0])
             continue
 
-        cluster_lines = sorted(
-            (lines[idx] for idx in cluster),
-            key=lambda item: (item.bbox[0], item.bbox[2], item.order_index),
-        )
+        cluster_lines = _splice_cluster_patches(cluster, two_column_ids, budget=splice_budget)
+        spliced = len(cluster_lines) < len(cluster)
+        cluster_lines.sort(key=lambda item: (item.bbox[0], item.bbox[2], item.order_index))
 
         runs: list[list[_ExtractedLine]] = []
         run_max_x1 = 0.0
@@ -961,17 +1601,18 @@ def _merge_same_baseline_form_lines(
             max_s = max(prev.size, curr.size)
             gap = curr.bbox[0] - run_max_x1
 
-            is_leader_edge = _has_leader_boundary(prev.text, curr.text)
-            leader_max_gap = min(max(24.0, 2.0 * min_s), max(28.0, 0.045 * page_width))
-            non_leader_max_gap = max(8.0, 0.7 * min_s)
-            max_gap = leader_max_gap if is_leader_edge else non_leader_max_gap
-
-            can_merge = (
+            can_merge = False
+            if (
                 min_s > 0.0
                 and (max_s / min_s) <= 1.8
+                and curr.bbox[2] > run_max_x1
                 and gap >= -max(2.0, 0.25 * min_s)
-                and gap <= max_gap
-            )
+            ):
+                is_leader_edge = _has_leader_boundary(prev.text, curr.text)
+                leader_max_gap = min(max(24.0, 2.0 * min_s), max(28.0, 0.045 * page_width))
+                non_leader_max_gap = max(8.0, 0.7 * min_s)
+                max_gap = leader_max_gap if is_leader_edge else non_leader_max_gap
+                can_merge = gap <= max_gap
             if can_merge:
                 runs[-1].append(curr)
                 run_max_x1 = max(run_max_x1, curr.bbox[2])
@@ -979,8 +1620,8 @@ def _merge_same_baseline_form_lines(
                 runs.append([curr])
                 run_max_x1 = curr.bbox[2]
 
-        if not any(len(run) > 1 for run in runs):
-            rebuilt.extend(lines[idx] for idx in sorted(cluster))
+        if not spliced and not any(len(run) > 1 for run in runs):
+            rebuilt.extend(sorted(cluster, key=lambda item: item.order_index))
             continue
 
         changed = True
@@ -1040,8 +1681,6 @@ def _merge_same_baseline_form_lines(
         return lines
 
     rebuilt.sort(key=lambda item: (item.order_index, round(item.origin_y, 1), item.bbox[0]))
-    for new_idx, line in enumerate(rebuilt):
-        line.order_index = new_idx
     return rebuilt
 
 
@@ -1224,6 +1863,28 @@ def _try_order_two_column_slice(
     return [*before_all, *left_all, *right_all, *after_all, *off_page_all]
 
 
+def _line_layout_slices(lines: list[_ExtractedLine], page_width: float) -> Iterator[list[_ExtractedLine]]:
+    """Yield bands delimited by full-width lines, including each separator on its own."""
+    current_slice: list[_ExtractedLine] = []
+    for line in lines:
+        is_full_width_separator = (
+            bool(line.text.strip())
+            and line.bbox[0] < 0.45 * page_width
+            and line.bbox[2] > 0.55 * page_width
+            and line.bbox[0] >= 0.0
+            and line.bbox[2] <= page_width + 5.0
+        )
+        if is_full_width_separator:
+            if current_slice:
+                yield current_slice
+                current_slice = []
+            yield [line]
+        else:
+            current_slice.append(line)
+    if current_slice:
+        yield current_slice
+
+
 def _order_non_table_lines_with_columns(
     lines: list[_ExtractedLine],
     page_width: float,
@@ -1234,37 +1895,16 @@ def _order_non_table_lines_with_columns(
         return lines
 
     ordered_out: list[_ExtractedLine] = []
-    current_slice: list[_ExtractedLine] = []
-
-    def _flush_slice() -> None:
-        nonlocal current_slice
-        if not current_slice:
-            return
-        reordered = _try_order_two_column_slice(current_slice, page_width, page_height)
-        ordered_out.extend(reordered if reordered is not None else current_slice)
-        current_slice = []
-
-    for line in lines:
-        is_full_width_separator = (
-            bool(line.text.strip())
-            and line.bbox[0] < 0.45 * page_width
-            and line.bbox[2] > 0.55 * page_width
-            and line.bbox[0] >= 0.0
-            and line.bbox[2] <= page_width + 5.0
-        )
-        if is_full_width_separator:
-            _flush_slice()
-            ordered_out.append(line)
-        else:
-            current_slice.append(line)
-
-    _flush_slice()
+    for band in _line_layout_slices(lines, page_width):
+        ordered_out.extend(_try_order_two_column_slice(band, page_width, page_height) or band)
     return ordered_out
 
 
 def _order_extracted_lines(
     page: pymupdf.Page,
     lines: list[_ExtractedLine],
+    *,
+    splice_budget: WorkBudget | None = None,
 ) -> list[str]:
     """Order extracted lines using bordered-table cell order and two-column band awareness."""
     if not lines:
@@ -1273,9 +1913,12 @@ def _order_extracted_lines(
     page_width = max(0.0, float(page.rect.width))
     page_height = max(0.0, float(page.rect.height))
     tables = _extract_page_tables(page)
+    eff_splice_budget = splice_budget if splice_budget is not None else WorkBudget(SPLICE_PAGE_WORK_LIMIT)
 
     if not tables:
-        merged = _merge_same_baseline_form_lines(lines, page_width, page_height)
+        merged = _merge_same_baseline_form_lines(
+            lines, page_width, page_height, budget=eff_splice_budget,
+        )
         ordered = _order_non_table_lines_with_columns(merged, page_width, page_height)
         return [line.text for line in ordered]
 
@@ -1335,12 +1978,14 @@ def _order_extracted_lines(
                 )
 
     # Interleave non-table segments (with 2-column awareness) and table segments vertically.
-    non_table_lines = _merge_same_baseline_form_lines(non_table_lines, page_width, page_height)
+    non_table_lines = _merge_same_baseline_form_lines(
+        non_table_lines, page_width, page_height, budget=eff_splice_budget,
+    )
     non_table_lines.sort(key=lambda item: (round(item.origin_y, 1), item.bbox[0], item.order_index))
 
     output_lines: list[str] = []
     nt_cursor = 0
-    for t_idx, (tb, _) in enumerate(tables):
+    for t_idx, (tb, cells) in enumerate(tables):
         table_top = tb[1]
         before_segment: list[_ExtractedLine] = []
         while nt_cursor < len(non_table_lines) and non_table_lines[nt_cursor].bbox[1] < table_top:
@@ -1351,8 +1996,13 @@ def _order_extracted_lines(
             output_lines.extend(item.text for item in ordered_before)
 
         cell_map = table_cell_buckets[t_idx]
+        _splice_table_cell_patches(
+            cell_map, cells, page_width, page_height, budget=eff_splice_budget,
+        )
         for cell_key in sorted(cell_map):
-            cell_lines = _merge_same_baseline_form_lines(cell_map[cell_key], page_width, page_height)
+            cell_lines = _merge_same_baseline_form_lines(
+                cell_map[cell_key], page_width, page_height, budget=eff_splice_budget,
+            )
             cell_lines.sort(key=lambda item: (round(item.origin_y, 1), item.bbox[0], item.order_index))
             output_lines.extend(item.text for item in cell_lines)
 
@@ -1364,16 +2014,78 @@ def _order_extracted_lines(
     return output_lines
 
 
+def _count_dict_chars_within_limit(
+    text_dict: dict[str, Any],
+    page_num: int,
+    max_chars_per_page: int,
+) -> int:
+    """Count characters in a PyMuPDF text dict and abort early if max_chars_per_page is exceeded."""
+    char_count = 0
+    has_lines = False
+    for block in text_dict.get("blocks", ()):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", ()):
+            for raw_span in line.get("spans", ()):
+                span_len = (
+                    len(raw_span["text"])
+                    if "text" in raw_span
+                    else len(raw_span.get("chars", ()))
+                )
+                char_count += span_len
+                if char_count > max_chars_per_page:
+                    raise PdfSecurityError(
+                        f"Page {page_num} exceeds maximum text limit of {max_chars_per_page} characters.",
+                        error_code="TEXT_LIMIT_EXCEEDED",
+                        status_code=413,
+                    )
+            if has_lines:
+                char_count += 1
+                if char_count > max_chars_per_page:
+                    raise PdfSecurityError(
+                        f"Page {page_num} exceeds maximum text limit of {max_chars_per_page} characters.",
+                        error_code="TEXT_LIMIT_EXCEEDED",
+                        status_code=413,
+                    )
+            has_lines = True
+    return char_count
+
+
 def _extract_digital_page(
     page: pymupdf.Page,
     page_num: int,
     max_chars_per_page: int,
     trace_budget: WorkBudget,
+    splice_budget: WorkBudget | None = None,
 ) -> tuple[str, list[TextSpan], int]:
     """Extract reading-ordered digital text, span metadata, and image count for one page."""
+    # Bound page text size before rawdict allocates per-character dicts across the whole page.
+    probe_text = page.get_text(
+        "text",
+        sort=False,
+        flags=pymupdf.TEXT_PRESERVE_WHITESPACE,
+        clip=pymupdf.INFINITE_RECT(),
+    )
+    if isinstance(probe_text, str) and len(probe_text) > max_chars_per_page:
+        if len(probe_text) > max_chars_per_page * 2 + 1024:
+            raise PdfSecurityError(
+                f"Page {page_num} exceeds maximum text limit of {max_chars_per_page} characters.",
+                error_code="TEXT_LIMIT_EXCEEDED",
+                status_code=413,
+            )
+        probe_dict = page.get_text(
+            "dict",
+            sort=False,
+            flags=pymupdf.TEXT_PRESERVE_WHITESPACE,
+            clip=pymupdf.INFINITE_RECT(),
+        )
+        _count_dict_chars_within_limit(probe_dict, page_num, max_chars_per_page)
+        del probe_dict
+    del probe_text
+
     # Use INFINITE_RECT so off-page/clipped forensic spans remain visible to hidden_text.py.
     text_dict = page.get_text(
-        "dict",
+        "rawdict",
         sort=True,
         flags=pymupdf.TEXT_PRESERVE_WHITESPACE,
         clip=pymupdf.INFINITE_RECT(),
@@ -1396,7 +2108,8 @@ def _extract_digital_page(
             line_max_size = 0.0
 
             for raw_span in line.get("spans", ()):
-                span_text = str(raw_span.get("text", ""))
+                chars = raw_span.get("chars", ())
+                span_text = "".join(char["c"] for char in chars)
                 char_count += len(span_text)
                 if char_count > max_chars_per_page:
                     raise PdfSecurityError(
@@ -1447,6 +2160,7 @@ def _extract_digital_page(
                         size=size,
                         font=font,
                         line_id=line_id,
+                        chars=chars,
                     )
                 )
                 line_parts.append(span_text)
@@ -1493,7 +2207,7 @@ def _extract_digital_page(
             )
 
     healed_lines = _remerge_split_vietnamese_lines(extracted_lines)
-    ordered_lines = _order_extracted_lines(page, healed_lines)
+    ordered_lines = _order_extracted_lines(page, healed_lines, splice_budget=splice_budget)
     raw_text = normalize_strict_text("\n".join(ordered_lines))
     image_count = _count_page_images(page)
     return raw_text, spans, image_count
@@ -2265,6 +2979,7 @@ def extract_from_open_document(
     max_total_chars: int | None = None,
     ocr_dpi: int = DEFAULT_OCR_DPI,
     _trace_task_budget: WorkBudget | None = None,
+    _splice_task_budget: WorkBudget | None = None,
 ) -> ExtractedDocument:
     """Extract all pages from an already-validated open PyMuPDF document handle."""
     safe_name = sanitize_filename(filename)
@@ -2290,6 +3005,7 @@ def extract_from_open_document(
     tesseract_missing = False
     trace_task_budget = _trace_task_budget or WorkBudget(TRACE_TASK_WORK_LIMIT)
     hybrid_task_budget = WorkBudget(HYBRID_SCAN_TASK_WORK_LIMIT)
+    splice_task_budget = _splice_task_budget or WorkBudget(SPLICE_TASK_WORK_LIMIT)
 
     for page_idx in range(doc.page_count):
         page_num = page_idx + 1
@@ -2297,17 +3013,24 @@ def extract_from_open_document(
         page_warnings: list[str] = []
         trace_budget = WorkBudget(TRACE_PAGE_WORK_LIMIT, trace_task_budget)
         hybrid_budget = WorkBudget(HYBRID_SCAN_PAGE_WORK_LIMIT, hybrid_task_budget)
+        splice_budget = WorkBudget(SPLICE_PAGE_WORK_LIMIT, splice_task_budget)
 
         digital_raw, spans, image_count = _extract_digital_page(
             page,
             page_num=page_num,
             max_chars_per_page=eff_max_chars_per_page,
             trace_budget=trace_budget,
+            splice_budget=splice_budget,
         )
         if trace_budget.incomplete:
             page_warnings.append(
                 f"Page {page_num}: text render-mode inspection incomplete "
                 "(work budget exceeded or trace unavailable). Digital text was retained."
+            )
+        if splice_budget.incomplete:
+            page_warnings.append(
+                f"Page {page_num}: line patch splicing incomplete "
+                "(work budget exceeded). Unmerged text was retained."
             )
 
         needs_ocr = mode == OcrMode.FORCE or _should_trigger_auto_ocr(page, digital_raw, image_count)
@@ -2488,7 +3211,7 @@ def extract_from_open_document(
                 spans=spans,
                 image_count=image_count,
                 warnings=page_warnings,
-                incomplete=trace_budget.incomplete or hybrid_budget.incomplete,
+                incomplete=trace_budget.incomplete or hybrid_budget.incomplete or splice_budget.incomplete,
                 ocr_status=ocr_status,
                 links=inspector.read_page(page),
             )

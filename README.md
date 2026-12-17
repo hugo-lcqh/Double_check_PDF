@@ -18,6 +18,7 @@
   <a href="#giao-dien">🖼️ Ảnh giao diện</a> ·
   <a href="#tai-windows">⬇️ Tải Windows .exe</a> ·
   <a href="#kien-truc">🏗️ Kiến trúc</a> ·
+  <a href="#doc-bao-cao">📋 Đọc báo cáo &amp; Selftest</a> ·
   <a href="#cai-dat-cli">⚡ Cài đặt &amp; CLI</a> ·
   <a href="#bao-mat">🛡️ Bảo mật</a>
 </p>
@@ -50,11 +51,11 @@ Khi đối tác gửi lại bản PDF đã ký hoặc đóng dấu, chỉ một 
   <tr>
     <td width="50%" valign="top">
       <h3>⚖️ Chấm điểm rủi ro pháp lý Việt / Anh</h3>
-      Phân loại xác định theo 10 quy tắc từ <code>critical</code> đến <code>low</code>: phát hiện đảo vai trò (<code>Bên A → Bên B</code>), đảo phủ định (<code>không / miễn trừ / unless</code>), đổi số tiền/tỷ lệ/tài khoản ngân hàng/MST/CCCD, hay thêm/xóa trang.
+      Phân loại xác định theo 10 quy tắc từ <code>critical</code> đến <code>low</code>: phát hiện đảo vai trò (<code>Bên A → Bên B</code>), đảo phủ định (<code>không / miễn trừ / unless</code>), đổi số tiền/tỷ lệ/tài khoản ngân hàng/MST/CCCD, gom nhóm trang một phía và nhận diện đoạn di chuyển.
     </td>
     <td width="50%" valign="top">
-      <h3>🕵️ Quét chữ ẩn, bẫy Unicode &amp; Track Changes</h3>
-      Bắt chữ trắng hoặc trùng màu nền, cỡ chữ siêu nhỏ (<code>&lt; 4 pt</code>), chữ ngoài trang, ký tự vô hình (<code>U+200B</code>), BiDi override, homoglyph, cùng bẫy XML trong <code>.docx</code> như <code>w:vanish</code>, Track Changes (<code>w:ins</code>/<code>w:del</code>) và <code>comments.xml</code>.
+      <h3>🕵️ Quét chữ ẩn, lệch tiền bằng chữ &amp; Track Changes</h3>
+      Bắt chữ trắng hoặc trùng màu nền, cỡ chữ siêu nhỏ (<code>&lt; 4 pt</code>), chữ ngoài trang, ký tự vô hình (<code>U+200B</code>), BiDi override, homoglyph, lệch số tiền bằng số và <code>Bằng chữ:</code> trong từng bản, cùng bẫy XML <code>.docx</code> (<code>w:vanish</code>, Track Changes, <code>comments.xml</code>).
     </td>
   </tr>
   <tr>
@@ -192,10 +193,58 @@ Mã nguồn hiện có đúng **3 verdict**: `SAFE_EXACT_MATCH`, `REVIEW_REQUIRE
 
 ---
 
+<a id="doc-bao-cao"></a>
+## 📋 Cách đọc báo cáo mới & Tự kiểm tra (`pdfcheck selftest`)
+
+### 1. Cách đọc các mục gộp, đoạn di chuyển & bất thường số tiền
+
+Trên Web UI (3 tab **Điểm khác biệt** · **Hình ảnh trang** · **Chữ ẩn & ký tự lạ**), báo cáo HTML offline và tóm tắt CLI, các thay đổi nguyên tử được gom thông minh để nổi bật rủi ro thực chất mà không làm mất bằng chứng gốc:
+
+| Hạng mục trên báo cáo | Cách hiển thị & ý nghĩa khi rà soát |
+| --- | --- |
+| **Dòng gộp khác biệt khoảng trắng**<br>`N khác biệt chỉ do khoảng trắng — đã ẩn` | Chỉ gom các thay đổi văn bản mức `low` mà chuỗi từ/số sau khi tách khoảng trắng (gồm dấu cách, NBSP `U+00A0`, tab, xuống dòng) hoàn toàn không đổi kể cả ở biên ngữ cảnh — không áp dụng nếu đổi hoa/thường, dấu, ký hiệu (như dấu trừ `U+2212`), ranh giới từ/số hoặc ký tự vô hình/BiDi. Thu gọn thành một mục đóng mặc định ở cuối danh sách (CLI ghi `N khác biệt chỉ do khoảng trắng`; bấm mở để xem từng dòng và nhảy về trang; trong trích đoạn diff, NBSP hiển thị như dấu cách thường, còn ký tự ẩn vẫn hiện `⟨U+…⟩`). Không cộng vào `risk_summary.total_changes`, nhưng vẫn giữ trong mảng JSON `changes` (`"whitespace_only": true`), vẫn làm `Strict < 100%` (`REVIEW_REQUIRED`) và vẫn trả mã thoát `1` với `--fail-on any`. |
+| **Nhóm trang / khối một phía**<br>`Trang X–Y chỉ có trong bản B` *(hoặc `bản A`)* | Gộp dải trang liền nhau chỉ có ở một phía (hoặc khối thêm/xóa thuần `>= 40` ký tự sau thu gọn khoảng trắng gắn liền biên dải; với Bản A là Word `text_only` không có số trang thì hiện **`Khối văn bản chỉ có trong bản A`**). Mỗi nhóm trong `page_groups` được đếm **1 lần** trong `risk_summary` theo mức rủi ro cao nhất của các mục con. Nếu trang ở biên dải chỉ thêm/xóa một phần, nhóm ghi rõ **`Trang X có phần nội dung trùng`** (các sửa đổi khác ngoài khối trên trang đó vẫn tách riêng). Khi mở nhóm, từng trang/khối được gắn nhãn nhận diện theo văn bản nếu khớp mẫu:<br>• **`Trang ký số`** (`digital_signature`, ưu tiên): có `Digitally signed by` hoặc `Ký bởi`.<br>• **`Phụ lục`** (`appendix`): có dòng tiêu đề `PHỤ LỤC` hoặc đủ 4 tiêu đề cột `STT` / `HẠNG MỤC` / `ĐƠN VỊ` / `SỐ LƯỢNG` trong phạm vi `160` ký tự. |
+| **Đoạn di chuyển**<br>`Đoạn di chuyển từ trang X sang trang Y` | Ghép cặp một-một bảo thủ giữa một khối xóa thuần và một khối thêm thuần (ngoài mục khoảng trắng và nhóm một phía) có độ dài sau thu gọn khoảng trắng `>= 40` ký tự, độ tương đồng ký tự `>= 0,90` trong ngân sách `WorkBudget` hữu hạn và thực sự đổi vị trí (nếu Bản A là Word `text_only` thì ghi vị trí ký tự trong văn bản Word), hỗ trợ nhảy tới cả trang nguồn (A) lẫn trang đích (B). Đoạn di chuyển giữ nguyên nội dung mang mức `low`; nếu vừa đổi chỗ vừa sửa chữ/số bên trong, báo cáo tô đậm phần sửa và chấm `risk_level` / `risk_codes` theo vùng chỉnh sửa thực tế. Các đoạn lặp lại, hòa điểm hoặc chạm trần ngân sách giữ nguyên ở dạng xóa/thêm. |
+| **Bất thường tiền bằng số & bằng chữ**<br>`Số tiền bằng số và bằng chữ không khớp` | Rà soát nội bộ **từng tài liệu độc lập** (cả Bản A và Bản B — bắt được ngay cả khi hai bản giống hệt nhau nhưng tự mâu thuẫn giữa số và chữ), hiển thị trong tab **`Chữ ẩn & ký tự lạ`** với mã `amount_words_mismatch` và mức **`critical`** (`HIGH_RISK_ALERT`, tính vào `anomaly_count`). Hỗ trợ số nguyên đồng không âm `0..999.999.999.999.999` kèm `đồng` / `VNĐ` / `VND` đi với mốc `Bằng chữ:` hoặc `(Bằng chữ: …)` gần phía sau (tối đa `240` ký tự và `3` lần xuống dòng, không qua dòng trống hay khoản tiền khác; nhận biến thể `nghìn`/`ngàn`, `tỷ`/`tỉ`, `linh`/`lẻ`, `mươi`/`mười`, `mốt`/`tư`/`lăm`, hậu tố `đồng`/`đồng chẵn`, kể cả cụm vắt qua 2 trang PDF liền kề; bỏ qua cặp mơ hồ hoặc không đọc được). Báo cáo nêu rõ `Bản A`/`Bản B`, vị trí (`Trang X`, `Văn bản Word` hoặc `Trang X của bản dựng Word`), số ghi, cụm bằng chữ và số tiền đọc được từ chữ. |
+
+> **Tương thích ngược JSON:** Các trường mới (`DiffChange.whitespace_only` mặc định `false`, `ComparisonReport.page_groups` mặc định `[]`, `HiddenTextAnomaly.amount_words` mặc định `null`, `change_type="moved"`, `anomaly_type="amount_words_mismatch"`) đều tương thích với JSON báo cáo từ phiên bản cũ khi nạp lại hoặc gửi tới `POST /api/report/html`.
+
+### 2. Tự kiểm tra độ nhạy phát hiện với `pdfcheck selftest`
+
+Lệnh `selftest` tạo bản sao đột biến có kiểm soát từ một tệp PDF số hóa bất kỳ trong thư mục tạm cô lập (`PdfWorker`), chạy đối chiếu thật (`ocr_mode=off`, `visual_scope=none`) rồi chấm điểm trên từng phát hiện chi tiết. **Tệp PDF nguồn không bị sửa đổi và không có tệp tạm nào sinh cạnh tệp nguồn.**
+
+```bash
+# Cú pháp: pdfcheck selftest <file.pdf> [--seed N] [--output-json]
+pdfcheck selftest "hop-dong-mau.pdf"
+pdfcheck selftest "hop-dong-mau.pdf" --seed 42
+pdfcheck selftest "hop-dong-mau.pdf" --seed 0 --output-json
+```
+
+- **7 loại đột biến thử nghiệm (tối đa 1 ca/loại, vùng sửa tách biệt, tất định theo `--seed`, mặc định `0`):**
+  1. **`Số tiền`** (`money`) — đổi 1 chữ số trong khoản tiền → kỳ vọng `FINANCIAL_OR_PERCENT_CHANGED` (`critical`).
+  2. **`Ngày tháng`** (`date`) — đổi chữ số ngày sang một ngày lịch hợp lệ khác → kỳ vọng `NUMBER_OR_DATE_CHANGED` (`high`).
+  3. **`Tỷ lệ phần trăm`** (`percent`) — đổi 1 chữ số trước `%` → kỳ vọng `FINANCIAL_OR_PERCENT_CHANGED` (`critical`).
+  4. **`Từ phủ định`** (`negation`) — xóa từ nguyên vẹn `không` (trừ từ ghép loại trừ như `hàng không`) → kỳ vọng `NEGATION_FLIP` (`critical`).
+  5. **`Vai trò Bên A/B`** (`party_role`) — đổi `Bên A` ↔ `Bên B` → kỳ vọng `PARTY_ROLE_SWAP` (`critical`).
+  6. **`Chữ trắng`** (`white_text`) — chèn marker chữ trắng `10 pt` vào vùng trống trên nền sáng → kỳ vọng `white_or_camouflaged_text` (`critical`).
+  7. **`Chữ siêu nhỏ`** (`tiny_text`) — chèn marker cỡ `2 pt` vào vùng trống an toàn → kỳ vọng `tiny_font_text` (`medium`).
+- **Ý nghĩa bảng kết quả (`Đột biến | Trang | Kết quả | Chi tiết`) & dòng tổng kết:**
+  - **`Bắt được`**: Đột biến đã áp dụng và được bắt đúng trang, đúng trích đoạn/ngữ cảnh glyph (hoặc bbox + marker với chữ ẩn), đạt từ mức rủi ro kỳ vọng trở lên và khớp đúng mã kỳ vọng (`status: "detected"`, `code_mismatch: false`).
+  - **`Bắt được (mã khác: …)`**: Đột biến vẫn được bắt đúng vị trí và đạt **từ mức rủi ro kỳ vọng trở lên** (vẫn tính vào số ca bắt được), nhưng bộ phân loại gắn mã rủi ro khác phù hợp ngữ cảnh mạnh hơn (ví dụ sửa ngày nằm cạnh số tài khoản ngân hàng được gắn `PARTY_OR_BANK_CHANGED` mức `critical` thay vì `NUMBER_OR_DATE_CHANGED` mức `high`; trong JSON là `status: "detected"`, `code_mismatch: true`, `matched_codes: [...]`). Nếu mức rủi ro thực tế thấp hơn mức kỳ vọng thì bị chấm là **`Bỏ sót`**.
+  - **`Bỏ sót`**: Đột biến đã áp dụng nhưng không tìm thấy phát hiện chi tiết thỏa bằng chứng hoặc mức rủi ro thấp hơn kỳ vọng (`status: "missed"`).
+  - **`Bỏ qua`**: Tài liệu không có mẫu văn bản số phù hợp (ví dụ PDF scan thuần ảnh hoặc không có mẫu đó) hay không có vùng glyph/vùng trống an toàn (`status: "skipped"`, cột `Chi tiết` nêu rõ lý do; không tính vào mẫu số `applied`). Nếu cả 7 loại đều bỏ qua (`applied = 0`), lệnh in **`Không có đột biến áp dụng được. Tỷ lệ phát hiện không xác định.`** (`detection_rate: null` trong JSON).
+- **Cờ `--output-json`:** In đúng một tài liệu JSON ra `stdout` gồm `seed`, `mutations`, `applied`, `detected`, `missed`, `skipped` và `detection_rate` (`0.0..1.0` hoặc `null`); thông báo lỗi ghi ra `stderr`.
+- **Mã thoát (`Exit Code`) của `pdfcheck selftest`:**
+  - `0`: Mọi đột biến áp dụng được đều bắt được (`missed == 0`, gồm cả `Bắt được (mã khác: …)` và trường hợp `applied == 0`), hoặc gọi `--help`.
+  - `1`: Bỏ sót ít nhất một đột biến đã áp dụng (`missed >= 1`).
+  - `2`: Lỗi đối số/đầu vào, tệp PDF không tồn tại/hỏng/khóa mật khẩu/vượt giới hạn tài nguyên, lỗi tạo hoặc hậu kiểm đột biến (`PDF_MUTATION_ERROR`), hoặc lỗi worker/timeout.
+
+---
+
 ## 📚 Tài liệu tham chiếu chuyên sâu
 
 <details>
-<summary><strong>⌨️ 1. Hướng dẫn CLI đầy đủ (<code>pdfcheck compare</code>, <code>pdfcheck serve</code>, <code>DoubleCheckPDF.exe</code>) &amp; Exit Code <code>0 / 1 / 2</code></strong></summary>
+<summary><strong>⌨️ 1. Hướng dẫn CLI đầy đủ (<code>pdfcheck compare</code>, <code>pdfcheck selftest</code>, <code>pdfcheck serve</code>, <code>DoubleCheckPDF.exe</code>) &amp; Exit Code <code>0 / 1 / 2</code></strong></summary>
 
 <br />
 
@@ -214,6 +263,10 @@ pdfcheck compare "hop-dong-goc.docx" "hop-dong-gui-lai.pdf" \
 # Chỉ trả về mã thoát 1 khi phát hiện thay đổi/bất thường từ mức high trở lên
 pdfcheck compare "hop-dong-goc.pdf" "hop-dong-gui-lai.pdf" \
   --fail-on high --quiet --output-json "bao-cao.json"
+
+# Tự kiểm tra khả năng phát hiện 7 loại đột biến trên một tệp PDF
+pdfcheck selftest "hop-dong-goc.pdf" --seed 0
+pdfcheck selftest "hop-dong-goc.pdf" --seed 0 --output-json
 
 # Chạy qua module; tắt visual khiến kết quả chưa được xác minh đầy đủ
 python -m pdf_checker compare "hop-dong-goc.pdf" "hop-dong-gui-lai.pdf" \
@@ -239,6 +292,15 @@ Hai đối số vị trí bắt buộc của `compare` theo đúng thứ tự: `
 
 Cờ toàn cục: `pdfcheck --help`, `pdfcheck --version`.
 
+#### Bảng đối số &amp; cờ `pdfcheck selftest`
+
+| Đối số / cờ `selftest` | Mặc định | Giá trị / hành vi |
+| --- | --- | --- |
+| `pdf` *(vị trí, `<file.pdf>`)* | *(bắt buộc)* | Đường dẫn tới tệp PDF nguồn (chỉ đọc, không sửa tệp gốc) |
+| `--seed SEED` | `0` | Số nguyên khởi tạo bộ sinh ngẫu nhiên cục bộ cho các đột biến |
+| `--output-json` | Tắt | In đúng một tài liệu JSON kết quả ra `stdout` thay cho bảng tiếng Việt |
+| `-h`, `--help` | — | Hiện trợ giúp |
+
 #### Bảng cờ `pdfcheck serve` &amp; `DoubleCheckPDF.exe`
 
 | Cờ `pdfcheck serve` | Mặc định / hành vi |
@@ -257,18 +319,18 @@ Cờ toàn cục: `pdfcheck --help`, `pdfcheck --version`.
 | `--headless` | Chạy không mở cửa sổ trạng thái Tkinter |
 | `--version`, `-h`, `--help` | Hiện phiên bản hoặc trợ giúp |
 
-> `DoubleCheckPDF.exe` cũng chuyển tiếp `compare` / `serve` về CLI khi truyền trực tiếp làm tham số đầu tiên, nhưng nên gọi `pdfcheck.exe` cho tác vụ dòng lệnh. Ngay cả khi bật `--allow-non-loopback`, API vẫn kiểm tra `Host` theo `localhost`, `127.0.0.1`, `[::1]`, `testserver` (có thể kèm cổng hợp lệ); POST phải cùng origin nếu có `Origin` và không có `Sec-Fetch-Site: same-site/cross-site`.
+> `DoubleCheckPDF.exe` cũng chuyển tiếp `compare` / `serve` về CLI khi truyền trực tiếp làm tham số đầu tiên, nhưng nên gọi `pdfcheck.exe` cho tác vụ dòng lệnh (bắt buộc dùng `pdfcheck.exe` hoặc `python -m pdf_checker` cho `selftest`). Ngay cả khi bật `--allow-non-loopback`, API vẫn kiểm tra `Host` theo `localhost`, `127.0.0.1`, `[::1]`, `testserver` (có thể kèm cổng hợp lệ); POST phải cùng origin nếu có `Origin` và không có `Sec-Fetch-Site: same-site/cross-site`.
 
 #### Mã thoát (`Exit Code`) của CLI
 
-| Exit code | Ý nghĩa |
-| --- | --- |
-| `0` | Không chạm ngưỡng `--fail-on`; `--help` / `--version` cũng trả `0` |
-| `1` | Báo cáo chạm điều kiện thất bại của `--fail-on` |
-| `2` | Lỗi đối số/đầu vào, tệp PDF/Word không hợp lệ (`.doc`, `.docm`, mã hóa, ZIP bomb/XXE), lỗi worker/timeout hoặc lỗi ghi file được CLI xử lý |
+| Exit code | Ý nghĩa ở `compare` | Ý nghĩa ở `selftest` |
+| --- | --- | --- |
+| `0` | Không chạm ngưỡng `--fail-on`; `--help` / `--version` cũng trả `0` | Mọi đột biến áp dụng được đều bắt được (`missed == 0`, kể cả khi `applied == 0`), hoặc `--help` |
+| `1` | Báo cáo chạm điều kiện thất bại của `--fail-on` | Bỏ sót ít nhất một đột biến đã áp dụng (`missed >= 1`) |
+| `2` | Lỗi đối số/đầu vào, tệp PDF/Word không hợp lệ (`.doc`, `.docm`, mã hóa, ZIP bomb/XXE), lỗi worker/timeout hoặc lỗi ghi file được CLI xử lý | Lỗi đối số/đầu vào, tệp PDF không hợp lệ/mã hóa/vượt trần bảo mật, lỗi sinh/xác minh đột biến hoặc lỗi worker/timeout |
 
-- **`--fail-on any` chỉ trả `0` khi verdict là `SAFE_EXACT_MATCH` và kiểm tra đầy đủ**: Strict/Normalized khớp 100%, không có thay đổi văn bản, bất thường, lệch số trang/kích thước, thay đổi liên kết hay khác biệt hình ảnh; không có `metadata.incomplete` hoặc `metadata.checks.incomplete`. Do đó `--no-visual`, trang cần OCR và Tầng 2 (`docx_vs_pdf`) không vượt qua ngưỡng mặc định này.
-- Với **`medium` / `high` / `critical`**: mã `1` kích hoạt khi mức cao nhất của từng thay đổi hoặc bất thường đạt/vượt ngưỡng. Lệch số trang luôn trả `1` ở `pdf_vs_pdf` và `docx_via_pdf` thông thường, nhưng **không** kích hoạt mã `1` ở `docx_vs_pdf` hay trường hợp **Font Drift Guard** của `docx_via_pdf` (khi không có `page_added`/`page_removed`); thay đổi liên kết trả `1` với `medium`/`high`, còn `critical` không thất bại chỉ vì liên kết. Kiểm tra chưa đầy đủ hoặc chỉ khác hình ảnh không tự làm các ngưỡng tùy chỉnh này thất bại: **mã `0` ở ngưỡng tùy chỉnh không đồng nghĩa an toàn**.
+- **`--fail-on any` (ở `compare`) chỉ trả `0` khi verdict là `SAFE_EXACT_MATCH` và kiểm tra đầy đủ**: Strict/Normalized khớp 100%, không có thay đổi văn bản (kể cả thay đổi chỉ do khoảng trắng `whitespace_only`), không có bất thường, lệch số trang/kích thước, thay đổi liên kết hay khác biệt hình ảnh; không có `metadata.incomplete` hoặc `metadata.checks.incomplete`. Do đó trường hợp chỉ khác khoảng trắng, `--no-visual`, trang cần OCR và Tầng 2 (`docx_vs_pdf`) đều trả mã `1` ở ngưỡng mặc định này.
+- Với **`medium` / `high` / `critical` (ở `compare`)**: mã `1` kích hoạt khi mức cao nhất của từng thay đổi trong `changes` (bao gồm các mục con của `page_groups` và mục `moved`) hoặc từng bất thường trong `anomalies` (bao gồm `amount_words_mismatch` mức `critical`) đạt/vượt ngưỡng. Lệch số trang luôn trả `1` ở `pdf_vs_pdf` và `docx_via_pdf` thông thường, nhưng **không** kích hoạt mã `1` ở `docx_vs_pdf` hay trường hợp **Font Drift Guard** của `docx_via_pdf` (khi không có `page_added`/`page_removed`); thay đổi liên kết trả `1` với `medium`/`high`, còn `critical` không thất bại chỉ vì liên kết. Kiểm tra chưa đầy đủ hoặc chỉ khác hình ảnh không tự làm các ngưỡng tùy chỉnh này thất bại: **mã `0` ở ngưỡng tùy chỉnh không đồng nghĩa an toàn**.
 
 </details>
 
@@ -332,7 +394,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/report/html \
 
 #### 10 quy tắc phân loại rủi ro (Việt / Anh)
 
-Đây là bộ quy tắc xác định dựa trên từ khóa Việt/Anh và ngữ cảnh trước/sau thay đổi (không phải mô hình xác suất). Một thay đổi có thể khớp nhiều mã và **mức cao nhất** quyết định `risk_level`. Bộ đếm `critical`/`high`/`medium`/`low` trong `risk_summary` đếm thay đổi; bất thường được đếm riêng trong `anomaly_count`.
+Đây là bộ quy tắc xác định dựa trên từ khóa Việt/Anh và ngữ cảnh trước/sau thay đổi (không phải mô hình xác suất). Một thay đổi có thể khớp nhiều mã và **mức cao nhất** quyết định `risk_level`. Trong `risk_summary`, các bộ đếm `critical`/`high`/`medium`/`low` và `total_changes` đếm **các mục chính** (mỗi thay đổi thường hoặc `moved` tính 1 mục, mỗi nhóm `page_groups` tính 1 mục theo mức cao nhất của mục con, bỏ qua các dòng `whitespace_only=true`); bất thường được đếm riêng trong `anomaly_count`.
 
 | Mức | Mã / quy tắc |
 | --- | --- |
@@ -347,10 +409,11 @@ curl --fail-with-body http://127.0.0.1:8000/api/report/html \
 | `medium` | `TEXT_CONTENT_CHANGED`: thay đổi từ/chữ/hoa thường chưa trúng quy tắc cao hơn |
 | `low` | `FORMATTING_OR_WHITESPACE`: chỉ khoảng trắng/xuống dòng/dấu câu, không đổi từ/số hay ký hiệu tiền/% |
 
-#### Quét chữ ẩn, liên kết &amp; nội dung tương tác chưa xác minh
+#### Quét chữ ẩn, bất thường số tiền, liên kết &amp; nội dung tương tác chưa xác minh
 
 - **Trên PDF:** chữ trắng/gần trắng trên nền sáng và BiDi mức `critical`; chữ ngoài trang, render vô hình, Unicode vô hình và homoglyph trong ngữ cảnh Latin/chữ số mức `high`; font `0 < size < 2 pt` mức `high`, `2 <= size < 4 pt` mức `medium`. Lớp OCR render ẩn được tách xử lý riêng để không báo nhầm PDF scan là gian lận.
 - **Trên Word (`.docx` XML — áp dụng cho cả Tầng 1 và Tầng 2):** chữ ẩn `w:vanish` / `w:webHidden` (kế thừa từ `styles.xml`, loại trừ paragraph mark `<w:pPr>/<w:rPr>/<w:vanish/>`) tạo `docx_vanished_text` (`critical`) và bị tách khỏi văn bản hiển thị; chữ trắng/trùng màu nền (`w:color` trên nền sáng `luminance >= 128`, hoặc khớp `w:shd`/`w:highlight` trong dung sai `±15` mỗi kênh RGB) tạo `white_or_camouflaged_text` (`critical`); cỡ chữ `w:sz`/`w:szCs` `< 2 pt` mức `high` và `2..4 pt` mức `medium` (`tiny_font_text`); Track Changes chưa chốt (`w:ins`/`w:moveTo` giữ vào luồng hiệu lực khớp xuất PDF, `w:del`/`w:moveFrom` tách khỏi văn bản chính) tạo `docx_track_changes` (`high`); bình luận trong `word/comments.xml` tạo `docx_hidden_comment` (`medium`); đồng thời quét Unicode vô hình, BiDi override và homoglyph trên thân bài, header/footer, footnote/endnote, comment và văn bản `w:vanish`.
+- **Đối chiếu tiền bằng số và bằng chữ (`amount_words_mismatch` — cả Bản A và Bản B):** kiểm tra độc lập từng tài liệu đã trích xuất (trên PDF theo trang, kể cả văn bản OCR nếu được bật; trên `.docx` theo luồng văn bản hiệu lực XML và định vị sang trang PDF chuyển đổi khi khớp duy nhất), phát hiện số nguyên `0..999.999.999.999.999` kèm `đồng`/`VNĐ`/`VND` lệch với cụm sau `Bằng chữ:` gần kề ở mức `critical`.
 - **Liên kết:** so fingerprint của đích/hành động/vị trí và thuộc tính liên quan (hoặc đối chiếu External URI từ `.rels` và field `HYPERLINK` của `.docx` với liên kết/hành động ngoài trên PDF trả về). Thay đổi đẩy verdict lên `HIGH_RISK_ALERT`, ghi vào `metadata.checks.link_changes`, không mở URL hay thực thi hành động PDF/Word.
 - **Nội dung chưa xác minh (`interactive_content`):** bookmark **`/Outlines`**, lớp tùy chọn **`/OCProperties`**, ảnh thay thế khi in **`/Alternates`**, appearance của liên kết **`/Link /AP`**, JavaScript, action khi mở, biểu mẫu, tệp nhúng, annotation khác trên PDF; và OLE nhúng (`word/embeddings/`), ActiveX (`word/activex/`), `attachedTemplate` ngoài, trường động (`INCLUDETEXT`/`INCLUDEPICTURE`/`DDE`/`DDEAUTO`/`LINK`/`IMPORT`) trên `.docx`. Khi xuất hiện sẽ ghi cảnh báo và chặn `SAFE_EXACT_MATCH`. `/AP` của đồ họa/annotation còn được kiểm tra trong preflight tài nguyên.
 
@@ -418,8 +481,10 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1
 uv pip install --python .venv/bin/python -e '.[dev]'
 pdfcheck --help
 pdfcheck compare --help
+pdfcheck selftest --help
 pdfcheck serve --help
 python -m pdf_checker compare --help
+python -m pdf_checker selftest --help
 python -m pytest
 ```
 

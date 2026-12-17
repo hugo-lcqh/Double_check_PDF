@@ -52,6 +52,7 @@ def test_enum_values_match_spec() -> None:
         "replace",
         "page_added",
         "page_removed",
+        "moved",
     ]
     assert [e.value for e in DiffTokenOp] == ["equal", "insert", "delete"]
     assert [e.value for e in AnomalyType] == [
@@ -65,6 +66,7 @@ def test_enum_values_match_spec() -> None:
         "docx_vanished_text",
         "docx_track_changes",
         "docx_hidden_comment",
+        "amount_words_mismatch",
     ]
     assert [e.value for e in Verdict] == [
         "SAFE_EXACT_MATCH",
@@ -323,8 +325,9 @@ def test_extracted_document_and_alignment_json_round_trip() -> None:
     assert reloaded_alignment == alignment
 
 
-def test_comparison_report_full_json_round_trip() -> None:
-    report = ComparisonReport(
+@pytest.fixture
+def sample_report() -> ComparisonReport:
+    return ComparisonReport(
         verdict=Verdict.HIGH_RISK_ALERT,
         verdict_label=Verdict.HIGH_RISK_ALERT.label,
         verdict_summary="Phát hiện thay đổi rủi ro cao tại Điều 5 và văn bản ẩn.",
@@ -448,6 +451,9 @@ def test_comparison_report_full_json_round_trip() -> None:
         ],
     )
 
+
+def test_comparison_report_full_json_round_trip(sample_report: ComparisonReport) -> None:
+    report = sample_report
     serialized = report.model_dump_json()
     parsed_dict = json.loads(serialized)
     assert parsed_dict["verdict"] == "HIGH_RISK_ALERT"
@@ -458,6 +464,253 @@ def test_comparison_report_full_json_round_trip() -> None:
     restored = ComparisonReport.model_validate_json(serialized)
     assert restored == report
     assert ComparisonReport.model_validate(report.model_dump(mode="json")) == report
+
+    del parsed_dict["page_groups"]
+    del parsed_dict["changes"][0]["whitespace_only"]
+    del parsed_dict["anomalies"][0]["amount_words"]
+    assert ComparisonReport.model_validate_json(json.dumps(parsed_dict)) == report
+
+
+@pytest.mark.parametrize(
+    ("original", "modified", "before", "after", "change_type", "risk_level", "valid"),
+    [
+        ("Bên\xa0A", "Bên A", "", "", "replace", "low", True),
+        ("x\t\nY", "x\r\nY", "", "", "replace", "low", True),
+        ("\t", "", "Bên ", "A", "delete", "low", True),
+        ("", " \n ", "Ông/ NGUYỄN HỮU KHOA", "", "insert", "low", True),
+        ("", " \n ", "", "Điều 1. Phạm vi", "insert", "low", True),
+        (" \n ", "", "Ông/ NGUYỄN HỮU KHOA", "", "delete", "low", True),
+        ("", " ", "1", "000 đồng", "insert", "low", False),
+        ("a ", "a", "", "b", "delete", "low", False),
+        ("a", "a", "", "", "replace", "low", False),
+        ("− 1", "- 1", "", "", "replace", "low", False),
+        ("a ", "A", "", "", "replace", "low", False),
+        ("1 ", "2", "", "", "replace", "low", False),
+        ("a\u200b", "a ", "", "", "replace", "low", False),
+        ("a\u202e", "a ", "", "", "replace", "low", False),
+        ("a\xad", "a ", "", "", "replace", "low", False),
+        ("a ", "a", "", "", "replace", "high", False),
+        ("a ", "a", "", "", "moved", "low", False),
+        ("", " ", "", "", "page_added", "low", False),
+    ],
+)
+def test_whitespace_only_requires_low_text_diff_with_equal_tokens(
+    sample_report: ComparisonReport, original: str, modified: str, before: str, after: str,
+    change_type: str, risk_level: str, valid: bool,
+) -> None:
+    payload = sample_report.changes[0].model_dump(mode="json")
+    payload.update(
+        original_text=original, modified_text=modified, context_before=before,
+        context_after=after, change_type=change_type, risk_level=risk_level, whitespace_only=True,
+    )
+    if valid:
+        change = DiffChange.model_validate_json(json.dumps(payload))
+        assert change.whitespace_only is True
+        assert change.original_text == original and change.modified_text == modified
+    else:
+        with pytest.raises(ValidationError, match="whitespace_only"):
+            DiffChange.model_validate_json(json.dumps(payload))
+
+
+def test_boundary_whitespace_edits_at_original_edges_do_not_pull_modified_context() -> None:
+    from pdf_checker.diff_engine import compute_diff
+
+    doc_a = ExtractedDocument(
+        filename="a.docx",
+        page_count=1,
+        source_format="docx",
+        pages=[
+            ExtractedPage(
+                page_num=1,
+                width=595.0,
+                height=842.0,
+                raw_text="Điều 1. Nội dung\nÔng/ NGUYỄN HỮU KHOA",
+                normalized_text="Điều 1. Nội dung Ông/ NGUYỄN HỮU KHOA",
+                extraction_method=ExtractionMethod.DIGITAL,
+            )
+        ],
+    )
+    doc_b = ExtractedDocument(
+        filename="b.pdf",
+        page_count=3,
+        source_format="pdf",
+        pages=[
+            ExtractedPage(
+                page_num=1,
+                width=595.0,
+                height=842.0,
+                raw_text="Trang bìa\n",
+                normalized_text="Trang bìa",
+                extraction_method=ExtractionMethod.DIGITAL,
+            ),
+            ExtractedPage(
+                page_num=2,
+                width=595.0,
+                height=842.0,
+                raw_text=" \nĐiều 1. Nội dung\nÔng/ NGUYỄN HỮU KHOA \n   \n",
+                normalized_text="Điều 1. Nội dung Ông/ NGUYỄN HỮU KHOA",
+                extraction_method=ExtractionMethod.DIGITAL,
+            ),
+            ExtractedPage(
+                page_num=3,
+                width=595.0,
+                height=842.0,
+                raw_text="Công Ty:\nCÔNG TY CP ABC",
+                normalized_text="Công Ty: CÔNG TY CP ABC",
+                extraction_method=ExtractionMethod.DIGITAL,
+            ),
+        ],
+    )
+    result = compute_diff(doc_a, doc_b)
+    ws_inserts = [
+        c for c in result.changes
+        if c.original_text == "" and not c.modified_text.strip()
+    ]
+    assert ws_inserts
+    for chg in ws_inserts:
+        assert chg.is_whitespace_only() is True
+    # Trailing whitespace on page 2 must not receive page 3 text as context_after.
+    trailing = ws_inserts[-1]
+    assert trailing.context_after == ""
+    assert trailing.context_before.endswith("KHOA")
+
+
+@pytest.fixture
+def grouped_payload(sample_report: ComparisonReport) -> dict:
+    payload = sample_report.model_dump(mode="json")
+    partial = sample_report.changes[0].model_dump(mode="json")
+    partial.update(id="partial", change_type="insert", original_text="", deleted_chars=0)
+    added = dict(partial, id="added", change_type="page_added", page_original=None,
+                 page_modified=3, original_text="", modified_text="", risk_level="high")
+    payload["changes"].extend([partial, added])
+    payload["risk_summary"].update(critical=2, high=0, total_changes=2)
+    payload["page_groups"] = [{
+        "id": "group-modified-partial", "document_side": "modified", "risk_level": "critical",
+        "members": [
+            {"page_num": 1, "slot_index": 0, "page_kind": "digital_signature",
+             "partial": True, "change_ids": ["partial"]},
+            {"page_num": 3, "page_kind": "appendix", "change_ids": ["added"]},
+        ],
+    }]
+    return payload
+
+
+@pytest.mark.parametrize("page_num", [None, 1])
+def test_new_report_fields_round_trip(grouped_payload: dict, page_num: int | None) -> None:
+    grouped_payload["changes"][0].update(change_type="moved", page_modified=2)
+    grouped_payload["page_groups"][0]["members"][0]["page_num"] = page_num
+    report = ComparisonReport.model_validate_json(json.dumps(grouped_payload))
+    assert report.changes[0].change_type.value == "moved"
+    assert (report.changes[0].page_original, report.changes[0].page_modified) == (1, 2)
+    group = report.page_groups[0]
+    assert group.risk_level is RiskLevel.CRITICAL
+    assert [(member.page_num, member.page_kind) for member in group.members] == [
+        (page_num, "digital_signature"), (3, "appendix"),
+    ]
+    assert group.members[0].partial is True and group.members[1].partial is False
+    assert ComparisonReport.model_validate_json(report.model_dump_json()) == report
+
+
+@pytest.mark.parametrize("slot_index", [None, 0])
+def test_original_word_group_can_use_offsets_without_a_page(
+    grouped_payload: dict, slot_index: int | None,
+) -> None:
+    grouped_payload["metadata"]["comparison_mode"] = "docx_vs_pdf"
+    grouped_payload["metadata"]["original_format"] = "docx"
+    grouped_payload["page_diffs"][0]["page_original"] = None
+    grouped_payload["changes"][1].update(
+        change_type="delete", page_original=None, original_text="Văn bản Word", modified_text="",
+    )
+    group = grouped_payload["page_groups"][0]
+    group.update(document_side="original", members=[{"slot_index": slot_index, "change_ids": ["partial"]}])
+    report = ComparisonReport.model_validate_json(json.dumps(grouped_payload))
+    assert report.page_groups[0].members[0].page_num is None
+    assert report.page_groups[0].members[0].slot_index == slot_index
+
+
+@pytest.mark.parametrize(
+    ("target", "updates", "message"),
+    [
+        ("group", {"members": []}, "members"),
+        ("group", {"document_side": "original"}, "side"),
+        ("group", {"risk_level": "high"}, "risk_level"),
+        ("member", {"change_ids": []}, "change_ids"),
+        ("member", {"change_ids": ["missing"]}, "unknown change"),
+        ("member", {"change_ids": ["partial", "partial"]}, "more than once"),
+        ("member", {"change_ids": ["chg-0001"]}, "side"),
+        ("member", {"page_num": 2, "slot_index": None}, "page"),
+        ("member", {"page_num": None, "slot_index": 1}, "page"),
+        ("member", {"slot_index": 99}, "slot"),
+        ("slot", {"slot_index": 1}, "unique slot indices"),
+        ("member", {"page_kind": "signature"}, "page_kind"),
+        ("change", {"change_type": "moved"}, "side"),
+        ("change", {"id": "added"}, "unique change IDs"),
+        ("change", {"original_text": "", "modified_text": " ", "risk_level": "low",
+                    "whitespace_only": True}, "whitespace_only"),
+    ],
+)
+def test_report_rejects_invalid_group_relations(
+    grouped_payload: dict, target: str, updates: dict, message: str,
+) -> None:
+    group = grouped_payload["page_groups"][0]
+    targets = {
+        "group": group,
+        "member": group["members"][0],
+        "change": grouped_payload["changes"][1],
+        "slot": grouped_payload["page_diffs"][0],
+    }
+    targets[target].update(updates)
+    with pytest.raises(ValidationError, match=message):
+        ComparisonReport.model_validate_json(json.dumps(grouped_payload))
+
+
+@pytest.mark.parametrize(("second_group_id", "message"), [("other", "more than once"),
+                                                         ("group-modified-partial", "unique group IDs")])
+def test_report_rejects_duplicate_group_ownership(
+    grouped_payload: dict, second_group_id: str, message: str,
+) -> None:
+    groups = grouped_payload["page_groups"]
+    groups.append(dict(groups[0], id=second_group_id))
+    with pytest.raises(ValidationError, match=message):
+        ComparisonReport.model_validate_json(json.dumps(grouped_payload))
+
+
+@pytest.mark.parametrize(
+    ("anomaly_updates", "amount_updates", "message"),
+    [
+        ({}, {}, None),
+        ({}, {"location_kind": "converted_pdf", "words_amount": 999_999_999_999_999}, None),
+        ({"page_num": 1}, {"location_kind": "word_text", "digits_amount": 0}, None),
+        ({"amount_words": None}, {}, "amount_words"),
+        ({"anomaly_type": "tiny_font_text"}, {}, "amount_words"),
+        ({"risk_level": "high"}, {}, "critical"),
+        ({}, {"words_amount": 1_000}, "differ"),
+        ({}, {"words_amount": 1_000_000_000_000_000}, "words_amount"),
+        ({}, {"digits_amount": -1}, "digits_amount"),
+        ({}, {"digits_amount": True}, "digits_amount"),
+        ({}, {"digits_amount": 1.5}, "digits_amount"),
+        ({}, {"location_kind": "docx"}, "location_kind"),
+        ({}, {"location_kind": "word_text"}, "page_num"),
+    ],
+)
+def test_typed_amount_mismatch_payload(
+    sample_report: ComparisonReport, anomaly_updates: dict, amount_updates: dict, message: str | None,
+) -> None:
+    payload = sample_report.anomalies[0].model_dump(mode="json")
+    payload.update(
+        anomaly_type="amount_words_mismatch", risk_level="critical",
+        amount_words=dict(digits_text="1.000 đồng", digits_amount=1_000, words_text="hai nghìn đồng",
+                          words_amount=2_000, location_kind="pdf") | amount_updates,
+    )
+    payload.update(anomaly_updates)
+    if message is None:
+        anomaly = HiddenTextAnomaly.model_validate_json(json.dumps(payload))
+        assert anomaly.amount_words is not None
+        assert anomaly.amount_words.model_dump(mode="json") == payload["amount_words"]
+        assert HiddenTextAnomaly.model_validate_json(anomaly.model_dump_json()) == anomaly
+    else:
+        with pytest.raises(ValidationError, match=message):
+            HiddenTextAnomaly.model_validate_json(json.dumps(payload))
 
 
 def test_docx_model_fields_defaults_checks_and_validation() -> None:

@@ -582,6 +582,7 @@ def test_cli_compare_identical_exit_0_and_summary(
 
 def test_cli_compare_fail_on_thresholds_all_levels(
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
     make_digital_pdf: Any,
     sample_hidden_text_pdf_bytes: bytes,
 ) -> None:
@@ -591,7 +592,11 @@ def test_cli_compare_fail_on_thresholds_all_levels(
     make_digital_pdf(["Điều 1. Nội dung hợp đồng chuẩn mực."], dest=low_a)
     make_digital_pdf(["Điều 1. Nội dung  hợp đồng chuẩn mực."], dest=low_b)
 
-    assert main(["compare", str(low_a), str(low_b), "--quiet", "--fail-on", "any"]) == EXIT_THRESHOLD_EXCEEDED
+    assert main(["compare", str(low_a), str(low_b), "--fail-on", "any"]) == EXIT_THRESHOLD_EXCEEDED
+    summary = capsys.readouterr().out
+    assert "Critical=0 | High=0 | Medium=0 | Low=0" in summary
+    assert "1 khác biệt chỉ do khoảng trắng" in summary
+    assert "Thay đổi nổi bật" not in summary
     assert main(["compare", str(low_a), str(low_b), "--quiet", "--fail-on", "medium"]) == EXIT_OK
     assert main(["compare", str(low_a), str(low_b), "--quiet", "--fail-on", "high"]) == EXIT_OK
     assert main(["compare", str(low_a), str(low_b), "--quiet", "--fail-on", "critical"]) == EXIT_OK
@@ -620,6 +625,19 @@ def test_cli_compare_fail_on_thresholds_all_levels(
     hid = tmp_path / "hidden.pdf"
     hid.write_bytes(sample_hidden_text_pdf_bytes)
     assert main(["compare", str(hid), str(hid), "--quiet", "--fail-on", "critical"]) == EXIT_THRESHOLD_EXCEEDED
+
+
+def test_cli_compare_identical_pdfs_with_amount_mismatch_fail_critical(
+    tmp_path: Path, make_digital_pdf: Any, capsys: pytest.CaptureFixture[str],
+) -> None:
+    pdf = tmp_path / "amount.pdf"
+    make_digital_pdf(["1.000 VNĐ (Bằng chữ: Hai nghìn đồng chẵn)"], dest=pdf)
+
+    assert main(["compare", str(pdf), str(pdf), "--fail-on", "critical"]) == EXIT_THRESHOLD_EXCEEDED
+    summary = capsys.readouterr().out
+    assert "Văn bản ẩn / Bất thường (2" in summary
+    assert "amount_words_mismatch" in summary
+    assert "Thay đổi nổi bật" not in summary
 
 
 def test_cli_compare_exports_json_and_html_and_visual_flags(
@@ -1583,6 +1601,47 @@ def _build_cli_docx(
             for path, payload in extra_parts.items():
                 zf.writestr(path, payload)
     return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("detail", "severity", "critical_exit"),
+    [
+        ("The technical inspection was recorded on 25/04/2026 at the project office.", RiskLevel.HIGH, EXIT_OK),
+        ("Tổng giá trị hợp đồng là 500.000.000 VNĐ cho toàn bộ hạng mục.", RiskLevel.CRITICAL, EXIT_THRESHOLD_EXCEEDED),
+    ],
+)
+def test_cli_compare_summarizes_each_page_range_once(
+    tmp_path: Path, make_digital_pdf: Any, capsys: pytest.CaptureFixture[str],
+    detail: str, severity: RiskLevel, critical_exit: int,
+) -> None:
+    opening = "Opening conditions fix delivery and acceptance for this agreement."
+    closing = "Jurisdiction remains with the appointed tribunal in case of disputes."
+    docx, pdf, output = (tmp_path / name for name in ("original.docx", "modified.pdf", "report.json"))
+    docx.write_bytes(_build_cli_docx([opening, closing]))
+    make_digital_pdf([
+        opening,
+        "Independent laboratory staff verify all installed equipment before accepting delivery.",
+        detail,
+        closing,
+        "Records must be made available to authorized personnel on request.",
+    ], dest=pdf)
+
+    assert main([
+        "compare", str(docx), str(pdf), "--docx-mode", "text_only", "--ocr", "off",
+        "--no-visual", "--fail-on", "critical", "--output-json", str(output),
+    ]) == critical_exit
+    report = ComparisonReport.model_validate_json(output.read_bytes())
+    assert should_fail_report(report, "high")
+    # Two page ranges; the trailing-newline change at the end of A is whitespace-only and hidden.
+    assert report.risk_summary.total_changes == 2
+    assert len(report.changes) == 4
+    assert sum(change.whitespace_only for change in report.changes) == 1
+    group, _ = report.page_groups
+    assert group.risk_level is severity
+    summary = capsys.readouterr().out
+    assert "Thay đổi nổi bật (2 — hiển thị tối đa 2)" in summary
+    assert f"[{severity.value.upper()}] {group.id} — Trang 2–3 chỉ có trong bản B" in summary
+    assert "Trang 5 chỉ có trong bản B" in summary
 
 
 def test_cli_compare_docx_mode_text_only_summary_and_fail_thresholds(

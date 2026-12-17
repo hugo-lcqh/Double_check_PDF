@@ -7,10 +7,13 @@ import binascii
 import html
 import re
 import zlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from itertools import pairwise
 from struct import Struct
 
+from pdf_checker.hidden_text import BIDI_OVERRIDE_CHARS, INVISIBLE_UNICODE_CHARS, format_codepoint
 from pdf_checker.models import (
+    AmountWordsMismatch,
     AnomalyType,
     ChangeType,
     ComparisonMode,
@@ -19,16 +22,21 @@ from pdf_checker.models import (
     DiffToken,
     DiffTokenOp,
     DocumentFormat,
+    DocumentSide,
     DocxConverterEngine,
     DocxMode,
     ExtractionMethod,
     HiddenTextAnomaly,
     OcrMode,
     PageDiffSummary,
+    PageGroup,
+    PageKind,
     RiskLevel,
     Verdict,
     VisualPageResult,
 )
+from pdf_checker.report_items import ReportItem, project_report_items
+from pdf_checker.risk_analyzer import summarize_risks
 from pdf_checker.security import MAX_RENDER_AXIS_PX, PdfSecurityError
 
 PNG_MAGIC: bytes = b"\x89PNG\r\n\x1a\n"
@@ -52,6 +60,11 @@ _PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
 _ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
           (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
 _UNSUPPORTED_CHUNKS = {b"acTL", b"fcTL", b"fdAT", b"iCCP", b"zTXt"}
+_DIFF_TEXT_TRANSLATION = str.maketrans({
+    **{ch: f"⟨{format_codepoint(ch)}⟩" for ch in BIDI_OVERRIDE_CHARS | INVISIBLE_UNICODE_CHARS},
+    "\u00a0": " ",
+})
+_PageLinks = Mapping[tuple[DocumentSide, int], str]
 
 
 class ReportImageBudget:
@@ -94,6 +107,12 @@ _CHANGE_TYPE_LABELS: dict[ChangeType, str] = {
     ChangeType.REPLACE: "Thay đổi nội dung",
     ChangeType.PAGE_ADDED: "Thêm trang mới",
     ChangeType.PAGE_REMOVED: "Xoá trang",
+    ChangeType.MOVED: "Đoạn di chuyển",
+}
+
+_PAGE_KIND_LABELS: dict[PageKind, str] = {
+    "digital_signature": "Trang ký số",
+    "appendix": "Phụ lục",
 }
 
 _PAGE_STATUS_LABELS: dict[str, str] = {
@@ -133,6 +152,7 @@ _ANOMALY_TYPE_LABELS: dict[AnomalyType, str] = {
     AnomalyType.DOCX_VANISHED_TEXT: "Chữ ẩn trong Word (w:vanish / webHidden)",
     AnomalyType.DOCX_TRACK_CHANGES: "Theo dõi chỉnh sửa Word (Track Changes)",
     AnomalyType.DOCX_HIDDEN_COMMENT: "Ghi chú ẩn trong Word (Comment)",
+    AnomalyType.AMOUNT_WORDS_MISMATCH: "Số tiền bằng số và bằng chữ không khớp",
 }
 
 _COMPARISON_MODE_LABELS: dict[str, str] = {
@@ -155,6 +175,7 @@ _SIDE_LABELS: dict[str, str] = {
     "original": "PDF Gốc",
     "modified": "PDF Đối chiếu",
 }
+_VERSION_LETTERS: dict[DocumentSide, str] = {"original": "A", "modified": "B"}
 
 _REPORT_CSS: str = """
 :root {
@@ -406,20 +427,24 @@ ins.tok-ins {
   font-size: 11px;
   margin: 0 4px 4px 0;
 }
-details.page-tokens {
+details.page-tokens, details.change-disclosure {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 12px;
   margin-bottom: 10px;
   background: #fafcff;
 }
-details.page-tokens summary {
+details.page-tokens summary, details.change-disclosure summary {
   cursor: pointer;
   font-weight: 600;
 }
 details.page-tokens .diff-inline {
   margin-top: 10px;
 }
+.group-note { display: block; color: var(--text-muted); }
+.group-member { margin-top: 14px; }
+.page-links { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.page-links a { color: #1e40af; }
 .visual-card {
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -538,15 +563,13 @@ class _BoundedHtmlBuilder:
         self._charge(chunk)
         self._chunks.append(chunk)
 
-    def append_escaped(self, value: object, *, chunk_chars: int = 65_536) -> None:
+    def append_escaped(self, value: object, *, chunk_chars: int = 65_536, diff_text: bool = False) -> None:
         text = str(value)
-        if not text:
-            return
-        if len(text) <= chunk_chars:
-            self.append(html.escape(text, quote=True))
-            return
         for start in range(0, len(text), chunk_chars):
-            self.append(html.escape(text[start:start + chunk_chars], quote=True))
+            chunk = text[start:start + chunk_chars]
+            if diff_text:
+                chunk = chunk.translate(_DIFF_TEXT_TRANSLATION)
+            self.append(html.escape(chunk, quote=True))
 
     def reserve_slot(self) -> int:
         index = len(self._chunks)
@@ -716,16 +739,15 @@ def _write_tokens(out: _BoundedHtmlBuilder, tokens: Sequence[DiffToken]) -> None
     for token in tokens:
         if token.op == DiffTokenOp.DELETE:
             out.append('<del class="tok-del"><bdi>')
-            out.append_escaped(token.text)
-            out.append("</bdi></del>")
+            closing_tag = "</bdi></del>"
         elif token.op == DiffTokenOp.INSERT:
             out.append('<ins class="tok-ins"><bdi>')
-            out.append_escaped(token.text)
-            out.append("</bdi></ins>")
+            closing_tag = "</bdi></ins>"
         else:
             out.append('<span class="tok-eq"><bdi>')
-            out.append_escaped(token.text)
-            out.append("</bdi></span>")
+            closing_tag = "</bdi></span>"
+        out.append_escaped(token.text, diff_text=True)
+        out.append(closing_tag)
 
 
 def _write_warnings(out: _BoundedHtmlBuilder, warnings: Sequence[str], *, leading_newline: bool = False) -> None:
@@ -765,7 +787,7 @@ def _write_page_diffs_table(
         "<th>Trích xuất (Gốc/Đối chiếu)</th>"
         "</tr></thead><tbody>"
     )
-    for page in page_diffs:
+    for index, page in enumerate(page_diffs, start=1):
         status_label = _PAGE_STATUS_LABELS.get(page.status, page.status)
         status_css = _PAGE_STATUS_CSS.get(page.status, "status-modified")
         if page.page_original is not None:
@@ -786,7 +808,7 @@ def _write_page_diffs_table(
             else "—"
         )
         out.append(
-            f"<tr><td>{page.slot_index + 1}</td><td>{_esc(orig_p)}</td><td>{_esc(mod_p)}</td>"
+            f'<tr id="page-diff-{index}"><td>{page.slot_index + 1}</td><td>{_esc(orig_p)}</td><td>{_esc(mod_p)}</td>'
             f'<td><span class="badge {status_css}">{_esc(status_label)}</span></td>'
             f"<td>{page.strict_similarity:.2f}%</td><td>{page.normalized_similarity:.2f}%</td>"
             f"<td>{page.change_count}</td>"
@@ -794,6 +816,29 @@ def _write_page_diffs_table(
             f"<td>{_esc(m_orig)} / {_esc(m_mod)}</td></tr>"
         )
     out.append("</tbody></table></div>")
+
+
+def _index_page_links(
+    page_diffs: Sequence[PageDiffSummary], visual_pages: Sequence[VisualPageResult],
+) -> _PageLinks:
+    links: dict[tuple[DocumentSide, int], str] = {}
+    for prefix, pages in (("page-diff", page_diffs), ("visual-page", visual_pages)):
+        for index, page in enumerate(pages, start=1):
+            if page.page_original is not None:
+                links.setdefault(("original", page.page_original), f"{prefix}-{index}")
+            if page.page_modified is not None:
+                links.setdefault(("modified", page.page_modified), f"{prefix}-{index}")
+    return links
+
+
+def _write_amount_words(out: _BoundedHtmlBuilder, amount: AmountWordsMismatch) -> None:
+    digits_amount = f"{amount.digits_amount:,}".replace(",", ".")
+    words_amount = f"{amount.words_amount:,}".replace(",", ".")
+    out.append('<dl><dt>Số ghi</dt><dd><bdi>')
+    out.append_escaped(amount.digits_text)
+    out.append(f"</bdi> ({_esc(digits_amount)} đồng)</dd><dt>Bằng chữ</dt><dd><bdi>")
+    out.append_escaped(amount.words_text)
+    out.append(f"</bdi></dd><dt>Số đọc được</dt><dd>{_esc(words_amount)} đồng</dd></dl>")
 
 
 def _write_anomalies_section(
@@ -804,7 +849,8 @@ def _write_anomalies_section(
     original_format: DocumentFormat = "pdf",
 ) -> None:
     if not anomalies:
-        out.append('<div class="empty-state">Không phát hiện văn bản ẩn, chữ siêu nhỏ hoặc ký tự đánh lừa.</div>')
+        out.append('<div class="empty-state">Không phát hiện văn bản ẩn, chữ siêu nhỏ, ký tự đánh lừa '
+                   'hoặc số tiền bằng số và bằng chữ không khớp.</div>')
         return
 
     is_docx_original = original_format == "docx" or comparison_mode in ("docx_via_pdf", "docx_vs_pdf")
@@ -829,6 +875,14 @@ def _write_anomalies_section(
         else:
             side_label = _SIDE_LABELS.get(anom.document_side, anom.document_side)
             location_label = f"Trang {anom.page_num}"
+        if anom.amount_words is not None:
+            side_label = f"Bản {_VERSION_LETTERS[anom.document_side]}"
+            if anom.amount_words.location_kind == "word_text":
+                location_label = "Văn bản Word"
+            elif anom.amount_words.location_kind == "converted_pdf":
+                location_label = f"Trang {anom.page_num} của bản dựng Word"
+            else:
+                location_label = f"Trang {anom.page_num}"
         anom_label = _ANOMALY_TYPE_LABELS.get(anom.anomaly_type, anom.anomaly_type.value)
         risk_css = _RISK_CSS_CLASS.get(anom.risk_level, "risk-low")
         risk_label = _RISK_LABELS.get(anom.risk_level, anom.risk_level.value)
@@ -840,7 +894,10 @@ def _write_anomalies_section(
         out.append_escaped(anom.description)
         out.append('</bdi></td><td class="mono"><bdi>')
         out.append_escaped(anom.snippet)
-        out.append("</bdi></td><td>")
+        out.append("</bdi>")
+        if anom.amount_words is not None:
+            _write_amount_words(out, anom.amount_words)
+        out.append("</td><td>")
         if anom.codepoints:
             for cp in anom.codepoints:
                 out.append('<span class="code-pill mono">')
@@ -862,6 +919,7 @@ def _write_change_card(
     change: DiffChange,
     *,
     comparison_mode: ComparisonMode = "pdf_vs_pdf",
+    page_links: _PageLinks,
 ) -> None:
     risk_css = _RISK_CSS_CLASS.get(change.risk_level, "risk-low")
     risk_label = _RISK_LABELS.get(change.risk_level, change.risk_level.value)
@@ -869,6 +927,14 @@ def _write_change_card(
     page_label = _format_page_pair(
         change.page_original, change.page_modified, comparison_mode=comparison_mode
     )
+    if change.change_type == ChangeType.MOVED:
+        source_document = "văn bản Word" if comparison_mode == "docx_vs_pdf" else "bản A"
+        source = (f"trang {change.page_original}" if change.page_original is not None
+                  else f"vị trí {change.char_offset_original} trong {source_document}")
+        target = (f"trang {change.page_modified}" if change.page_modified is not None
+                  else f"vị trí {change.char_offset_modified} trong bản B")
+        change_type_label = f"{change_type_label} từ {source} sang {target}"
+        page_label = ""
     orig_box_title = "Bản gốc (Word .docx)" if comparison_mode in ("docx_via_pdf", "docx_vs_pdf") else "Bản gốc"
     mod_box_title = "Bản đối chiếu (PDF)" if comparison_mode in ("docx_via_pdf", "docx_vs_pdf") else "Bản đối chiếu"
 
@@ -879,43 +945,47 @@ def _write_change_card(
         '<span class="code-pill mono"><bdi>'
     )
     out.append_escaped(change.id)
+    out.append(f"</bdi></span><strong>{_esc(change_type_label)}</strong>")
+    if page_label:
+        out.append(f"<span>• {_esc(page_label)}</span>")
     out.append(
-        f"</bdi></span><strong>{_esc(change_type_label)}</strong><span>• {_esc(page_label)}</span></div>"
-        f'<div class="mono">-{change.deleted_chars} / +{change.inserted_chars} ký tự '
+        f'</div><div class="mono">-{change.deleted_chars} / +{change.inserted_chars} ký tự '
         f"(vị trí {change.char_offset_original} → {change.char_offset_modified})</div></div>"
-        '<div class="diff-inline mono">'
     )
+    if change.change_type == ChangeType.MOVED or change.whitespace_only:
+        _write_change_page_links(out, change, page_links)
+    out.append('<div class="diff-inline mono">')
     if change.context_before:
         out.append('<span class="ctx"><bdi>')
-        out.append_escaped(change.context_before)
+        out.append_escaped(change.context_before, diff_text=True)
         out.append("</bdi></span>")
     if change.tokens:
         _write_tokens(out, change.tokens)
     else:
         if change.original_text:
             out.append('<del class="tok-del"><bdi>')
-            out.append_escaped(change.original_text)
+            out.append_escaped(change.original_text, diff_text=True)
             out.append("</bdi></del>")
         if change.modified_text:
             out.append('<ins class="tok-ins"><bdi>')
-            out.append_escaped(change.modified_text)
+            out.append_escaped(change.modified_text, diff_text=True)
             out.append("</bdi></ins>")
     if change.context_after:
         out.append('<span class="ctx"><bdi>')
-        out.append_escaped(change.context_after)
+        out.append_escaped(change.context_after, diff_text=True)
         out.append("</bdi></span>")
     out.append(
         f'</div><div class="side-grid"><div class="side-box"><div class="side-box-title">{_esc(orig_box_title)}</div><div class="mono"><bdi>'
     )
     if change.original_text:
-        out.append_escaped(change.original_text)
+        out.append_escaped(change.original_text, diff_text=True)
     else:
         out.append("<em>(Trống)</em>")
     out.append(
         f'</bdi></div></div><div class="side-box"><div class="side-box-title">{_esc(mod_box_title)}</div><div class="mono"><bdi>'
     )
     if change.modified_text:
-        out.append_escaped(change.modified_text)
+        out.append_escaped(change.modified_text, diff_text=True)
     else:
         out.append("<em>(Trống)</em>")
     out.append("</bdi></div></div></div>")
@@ -936,17 +1006,85 @@ def _write_change_card(
     out.append("</article>")
 
 
+def _write_change_page_links(out: _BoundedHtmlBuilder, change: DiffChange, page_links: _PageLinks) -> None:
+    links = []
+    for side, page_num in (("original", change.page_original), ("modified", change.page_modified)):
+        if page_num is not None and (target := page_links.get((side, page_num))):
+            links.append(f'<a href="#{_esc(target)}">Xem trang {page_num} bản {_VERSION_LETTERS[side]}</a>')
+    if links:
+        out.append('<div class="page-links">')
+        out.append("".join(links))
+        out.append("</div>")
+
+
+def _write_page_group(
+    out: _BoundedHtmlBuilder,
+    group: PageGroup,
+    changes_by_id: Mapping[str, DiffChange],
+    *,
+    comparison_mode: ComparisonMode,
+    page_links: _PageLinks,
+) -> None:
+    # Validated child positions also resolve members that specify only a slot.
+    original = group.document_side == "original"
+    first_changes = [changes_by_id[member.change_ids[0]] for member in group.members]
+    member_pages = [change.page_original if original else change.page_modified for change in first_changes]
+    pages = list(dict.fromkeys(page for page in member_pages if page is not None))
+    span_label = "Khối văn bản"
+    if pages:
+        consecutive = all(right == left + 1 for left, right in pairwise(pages))
+        span_label = (f"Trang {pages[0]}–{pages[-1]}" if len(pages) > 1 and consecutive
+                      else f"Trang {', '.join(map(str, pages))}")
+    version = _VERSION_LETTERS[group.document_side]
+    risk_css = _RISK_CSS_CLASS[group.risk_level]
+    risk_label = _RISK_LABELS[group.risk_level]
+    out.append(
+        f'<details class="change-disclosure"><summary>{_esc(span_label)} chỉ có trong bản {version} '
+        f'<span class="badge {risk_css}">{_esc(risk_label)}</span>'
+    )
+    partial_pages = dict.fromkeys(
+        page for page, member in zip(member_pages, group.members) if page is not None and member.partial
+    )
+    for page_num in partial_pages:
+        out.append(f'<span class="group-note">Trang {page_num} có phần nội dung trùng</span>')
+    out.append("</summary>")
+    for index, (member, page_num, first_change) in enumerate(zip(group.members, member_pages, first_changes), start=1):
+        offset = first_change.char_offset_original if original else first_change.char_offset_modified
+        location = f"Trang {page_num}" if page_num is not None else f"Khối {index} (vị trí {offset})"
+        if member.page_kind is not None:
+            location += f" — {_PAGE_KIND_LABELS[member.page_kind]}"
+        out.append(f'<section class="group-member"><h3>{_esc(location)}</h3>')
+        _write_change_page_links(out, first_change, page_links)
+        for change_id in member.change_ids:
+            _write_change_card(out, changes_by_id[change_id], comparison_mode=comparison_mode, page_links=page_links)
+        out.append("</section>")
+    out.append("</details>")
+
+
 def _write_changes_section(
     out: _BoundedHtmlBuilder,
-    changes: Sequence[DiffChange],
+    items: Sequence[ReportItem],
+    whitespace_changes: Sequence[DiffChange],
+    changes_by_id: Mapping[str, DiffChange],
     *,
-    comparison_mode: ComparisonMode = "pdf_vs_pdf",
+    comparison_mode: ComparisonMode,
+    page_links: _PageLinks,
 ) -> None:
-    if not changes:
-        out.append('<div class="empty-state">Không phát hiện sai khác văn bản nào giữa hai tài liệu.</div>')
-        return
-    for change in changes:
-        _write_change_card(out, change, comparison_mode=comparison_mode)
+    if not items:
+        empty_state = ("Phép so khớp nghiêm ngặt phát hiện sai khác về khoảng trắng."
+                       if whitespace_changes else "Không phát hiện sai khác văn bản nào giữa hai tài liệu.")
+        out.append(f'<div class="empty-state">{empty_state}</div>')
+    for item in items:
+        if isinstance(item, PageGroup):
+            _write_page_group(out, item, changes_by_id, comparison_mode=comparison_mode, page_links=page_links)
+        else:
+            _write_change_card(out, item, comparison_mode=comparison_mode, page_links=page_links)
+    if whitespace_changes:
+        out.append(f'<details class="change-disclosure"><summary>{len(whitespace_changes)} '
+                   'khác biệt chỉ do khoảng trắng — đã ẩn</summary>')
+        for change in whitespace_changes:
+            _write_change_card(out, change, comparison_mode=comparison_mode, page_links=page_links)
+        out.append("</details>")
 
 
 def _write_inline_page_tokens_section(
@@ -1026,12 +1164,12 @@ def _write_visual_section(
 
         warning_slot = out.reserve_slot()
         budget = ReportImageBudget()
-        for vp in visual_pages:
+        for index, vp in enumerate(visual_pages, start=1):
             page_label = _format_page_pair(
                 vp.page_original, vp.page_modified, comparison_mode="docx_vs_pdf"
             )
             out.append(
-                '<article class="visual-card"><div class="change-header">'
+                f'<article class="visual-card" id="visual-page-{index}"><div class="change-header">'
                 f'<div><strong>{_esc(page_label)}</strong> '
                 '<span class="badge status-added">Ảnh xem trước (Preview Only)</span></div>'
                 f'<div class="mono">Kích thước: {vp.width} × {vp.height} px</div></div>'
@@ -1079,7 +1217,7 @@ def _write_visual_section(
     mod_pane_title = (
         "PDF trả về (Modified)" if comparison_mode == "docx_via_pdf" else "Trang đối chiếu (Modified)"
     )
-    for vp in visual_pages:
+    for index, vp in enumerate(visual_pages, start=1):
         page_label = _format_page_pair(
             vp.page_original, vp.page_modified, comparison_mode=comparison_mode
         )
@@ -1094,7 +1232,7 @@ def _write_visual_section(
             else ""
         )
         out.append(
-            '<article class="visual-card"><div class="change-header">'
+            f'<article class="visual-card" id="visual-page-{index}"><div class="change-header">'
             f"<div><strong>{_esc(page_label)}</strong> {diff_badge}{size_badge}</div>"
             f'<div class="mono">Pixel khác biệt: {vp.diff_pixel_ratio:.3f}% • '
             f"Kích thước: {vp.width} × {vp.height} px • "
@@ -1137,7 +1275,10 @@ def render_html_report(report: ComparisonReport, *, max_bytes: int | None = None
 
     meta = report.metadata
     sim = report.similarity
-    risk = report.risk_summary
+    main_items, whitespace_changes = project_report_items(report.changes, report.page_groups)
+    risk = summarize_risks(main_items, report.anomalies)
+    page_links = _index_page_links(report.page_diffs, report.visual_pages)
+    changes_by_id = {change.id: change for change in report.changes} if report.page_groups else {}
 
     verdict_css = _VERDICT_CSS_CLASS.get(report.verdict, "verdict-review")
     ocr_mode_label = _OCR_MODE_LABELS.get(meta.ocr_mode, meta.ocr_mode.value)
@@ -1289,7 +1430,7 @@ def render_html_report(report: ComparisonReport, *, max_bytes: int | None = None
         '<div class="kpi-card">\n'
         '<div class="kpi-label">Tổng số thay đổi &amp; Bất thường</div>\n'
         f'<div class="kpi-value">{risk.total_changes} / {risk.anomaly_count}</div>\n'
-        '<div class="kpi-sub">Thay đổi văn bản / Văn bản ẩn</div>\n'
+        '<div class="kpi-sub">Mục thay đổi / Bất thường</div>\n'
         "</div>\n"
         '<div class="kpi-card">\n'
         '<div class="kpi-label">Ký tự tài liệu (Gốc → Đối chiếu)</div>\n'
@@ -1314,7 +1455,7 @@ def render_html_report(report: ComparisonReport, *, max_bytes: int | None = None
     out.append(
         "\n</section>\n"
         '<section class="section">\n'
-        f"<h2>Văn bản ẩn &amp; Ký tự đánh lừa ({len(report.anomalies)})</h2>\n"
+        f"<h2>Chữ ẩn &amp; ký tự lạ ({len(report.anomalies)})</h2>\n"
     )
     _write_anomalies_section(
         out,
@@ -1325,9 +1466,12 @@ def render_html_report(report: ComparisonReport, *, max_bytes: int | None = None
     out.append(
         "\n</section>\n"
         '<section class="section">\n'
-        f"<h2>Chi tiết thay đổi &amp; Phân tích rủi ro ({len(report.changes)})</h2>\n"
+        f"<h2>Chi tiết thay đổi &amp; Phân tích rủi ro ({len(main_items)})</h2>\n"
     )
-    _write_changes_section(out, report.changes, comparison_mode=comparison_mode)
+    _write_changes_section(
+        out, main_items, whitespace_changes, changes_by_id,
+        comparison_mode=comparison_mode, page_links=page_links,
+    )
     out.append("\n</section>")
     _write_inline_page_tokens_section(out, report.page_diffs, comparison_mode=comparison_mode)
     visual_section_heading = (
