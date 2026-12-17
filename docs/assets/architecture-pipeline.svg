@@ -1,43 +1,84 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="470" viewBox="0 0 1200 470" role="img" aria-labelledby="arch-title arch-desc">
-  <title id="arch-title">Kiến trúc Hybrid 2 Tầng &amp; Vành đai Bảo mật (100% Cục bộ) — Double Check PDF</title>
-  <desc id="arch-desc">Sơ đồ luồng xử lý cục bộ 4 giai đoạn: Đầu vào PDF/Word, Vành đai bảo mật cô lập trong RAM, Xử lý Hybrid 2 tầng kết hợp quét pháp y rủi ro pháp lý, và Đầu ra Web cục bộ, CLI/.exe, Báo cáo HTML/JSON.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="580" viewBox="0 0 1280 580" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Kiến trúc Pipeline v0.3.0-beta — Double Check PDF (100% Cục bộ)</title>
+  <desc id="arch-desc">Sơ đồ kiến trúc 4 giai đoạn của Double Check PDF v0.3.0-beta: Đầu vào PDF/Word Hybrid 2 tầng, Lớp An toàn và Trích xuất (security.py, extractor.py, hidden_text.py), 5 Động cơ Phân tích (diff_engine, moved_blocks, signature_appearance, amount_check, risk_analyzer, visual_diff) và Đầu ra Web UI 3 Tab, HTML/JSON offline cùng pdfcheck selftest.</desc>
+
+  <style>
+    @keyframes flowStream {
+      from { stroke-dashoffset: 36; }
+      to { stroke-dashoffset: 0; }
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.42; }
+    }
+    @keyframes shieldPulse {
+      0%, 100% { stroke-opacity: 0.95; fill-opacity: 0.22; }
+      50% { stroke-opacity: 0.45; fill-opacity: 0.08; }
+    }
+    @keyframes borderBreath {
+      0%, 100% { stroke-opacity: 0.9; }
+      50% { stroke-opacity: 0.45; }
+    }
+
+    .flow-line {
+      stroke-dasharray: 6 6;
+      animation: flowStream 1.8s linear infinite;
+    }
+    .flow-line-slow {
+      stroke-dasharray: 6 6;
+      animation: flowStream 2.4s linear infinite;
+    }
+    .pulse-dot {
+      animation: pulseDot 2.2s ease-in-out infinite;
+    }
+    .shield-pulse {
+      animation: shieldPulse 2.8s ease-in-out infinite;
+    }
+    .boundary-pulse {
+      animation: borderBreath 3.2s ease-in-out infinite;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .flow-line,
+      .flow-line-slow,
+      .pulse-dot,
+      .shield-pulse,
+      .boundary-pulse {
+        animation: none;
+      }
+    }
+  </style>
 
   <defs>
     <clipPath id="arch-canvas-clip">
-      <rect x="0" y="0" width="1200" height="470" rx="16"/>
+      <rect x="0" y="0" width="1280" height="580" rx="16"/>
     </clipPath>
 
     <clipPath id="card-1a-clip">
-      <rect x="28" y="114" width="208" height="148" rx="12"/>
+      <rect x="28" y="110" width="208" height="176" rx="12"/>
     </clipPath>
     <clipPath id="card-1b-clip">
-      <rect x="28" y="294" width="208" height="148" rx="12"/>
-    </clipPath>
-    <clipPath id="card-3a-clip">
-      <rect x="540" y="114" width="332" height="114" rx="12"/>
-    </clipPath>
-    <clipPath id="card-3b-clip">
-      <rect x="540" y="240" width="332" height="92" rx="12"/>
+      <rect x="28" y="302" width="208" height="156" rx="12"/>
     </clipPath>
     <clipPath id="card-4a-clip">
-      <rect x="936" y="114" width="236" height="96" rx="12"/>
+      <rect x="1000" y="110" width="252" height="138" rx="12"/>
     </clipPath>
     <clipPath id="card-4b-clip">
-      <rect x="936" y="230" width="236" height="96" rx="12"/>
+      <rect x="1000" y="266" width="252" height="132" rx="12"/>
     </clipPath>
     <clipPath id="card-4c-clip">
-      <rect x="936" y="346" width="236" height="96" rx="12"/>
+      <rect x="1000" y="416" width="252" height="132" rx="12"/>
     </clipPath>
 
     <!-- Crisp Arrow Markers -->
-    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748b"/>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#2F4BD8"/>
     </marker>
-    <marker id="arrow-cobalt" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#1d4ed8"/>
+    <marker id="arrow-crimson" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#dc2626"/>
     </marker>
-    <marker id="arrow-sky" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0284c7"/>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#d97706"/>
     </marker>
     <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
       <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#059669"/>
@@ -50,240 +91,286 @@
 
   <g clip-path="url(#arch-canvas-clip)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
     <!-- Self-contained Light Canvas (sharp on both GitHub Light & Dark Mode) -->
-    <rect x="0" y="0" width="1200" height="470" fill="#f8fafc"/>
+    <rect x="0" y="0" width="1280" height="580" fill="#f8fafc"/>
 
     <!-- ==================== HEADER BAR ==================== -->
-    <rect x="0" y="0" width="1200" height="74" fill="#ffffff"/>
-    <line x1="0" y1="74" x2="1200" y2="74" stroke="#e2e8f0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="1280" height="74" fill="#ffffff"/>
+    <line x1="0" y1="74" x2="1280" y2="74" stroke="#e2e8f0" stroke-width="1.2"/>
 
     <!-- Brand Mini Shield Icon -->
     <g transform="translate(28, 19)">
-      <rect x="0" y="0" width="36" height="36" rx="9" fill="#1d4ed8"/>
+      <rect x="0" y="0" width="36" height="36" rx="9" fill="#2F4BD8"/>
       <path d="M18 7.5 L9.5 11 V17.5 C9.5 23.1 13.1 28.2 18 29.8 C22.9 28.2 26.5 23.1 26.5 17.5 V11 Z" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
       <path d="M14.2 18.4 L16.9 21.1 L22.2 15.6" fill="none" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
 
-    <text x="76" y="36" fill="#0f172a" font-size="18.5" font-weight="800" letter-spacing="-0.3">Kiến trúc Hybrid 2 Tầng &amp; Vành đai Bảo mật (100% Cục bộ)</text>
-    <text x="76" y="56" fill="#64748b" font-size="12" font-weight="500">Xử lý khép kín trong RAM · Không tải tài liệu lên đám mây · Tự động dự phòng an toàn</text>
+    <text x="76" y="35" fill="#0f172a" font-size="18.5" font-weight="800" letter-spacing="-0.3">Kiến trúc Pipeline v0.3.0-beta — Hybrid 2 Tầng &amp; Phân tích Pháp y</text>
+    <text x="76" y="55" fill="#64748b" font-size="12" font-weight="500">Xử lý 100% cục bộ trong RAM · Chống giả mạo chữ ký số · Đối chiếu tiền bằng chữ · Web UI 3 Tab &amp; Selftest</text>
 
-    <!-- Header Offline Status Badge -->
-    <g transform="translate(972, 23)">
-      <rect x="0" y="0" width="200" height="28" rx="14" fill="#ecfdf5" stroke="#34d399" stroke-width="1.2"/>
-      <circle cx="16" cy="14" r="4" fill="#059669"/>
-      <text x="28" y="18" fill="#065f46" font-size="11.5" font-weight="700">100% Offline · Zero Cloud</text>
+    <!-- Header Offline + Version Status Badge -->
+    <g transform="translate(1038, 22)">
+      <rect x="0" y="0" width="214" height="30" rx="15" fill="#ecfdf5" stroke="#34d399" stroke-width="1.2"/>
+      <circle cx="17" cy="15" r="4.2" fill="#059669" class="pulse-dot"/>
+      <text x="29" y="19.2" fill="#065f46" font-size="11.5" font-weight="700">100% Offline · v0.3.0-beta</text>
     </g>
 
     <!-- ==================== COLUMN HEADERS ==================== -->
-    <text x="28" y="99" fill="#64748b" font-size="10.5" font-weight="800" letter-spacing="1.1">01 · ĐẦU VÀO</text>
-    <text x="266" y="99" fill="#b45309" font-size="10.5" font-weight="800" letter-spacing="1.1">02 · VÀNH ĐAI BẢO MẬT</text>
-    <text x="540" y="99" fill="#1d4ed8" font-size="10.5" font-weight="800" letter-spacing="1.1">03 · XỬ LÝ HYBRID 2 TẦNG &amp; PHÁP Y</text>
-    <text x="936" y="99" fill="#059669" font-size="10.5" font-weight="800" letter-spacing="1.1">04 · ĐẦU RA</text>
+    <text x="28" y="97" fill="#64748b" font-size="10.5" font-weight="800" letter-spacing="1.0">01 · ĐẦU VÀO</text>
+    <text x="274" y="97" fill="#b45309" font-size="10.5" font-weight="800" letter-spacing="1.0">02 · LỚP AN TOÀN &amp; TRÍCH XUẤT</text>
+    <text x="568" y="97" fill="#2F4BD8" font-size="10.5" font-weight="800" letter-spacing="1.0">03 · ĐỘNG CƠ PHÂN TÍCH (ĐỢT 1 + v0.3.0-beta)</text>
+    <text x="1000" y="97" fill="#059669" font-size="10.5" font-weight="800" letter-spacing="1.0">04 · ĐẦU RA &amp; TỰ KIỂM ĐỊNH</text>
 
     <!-- ==================== COLUMN 1: INPUTS ==================== -->
-    <!-- Card 1A: Original Document -->
+    <!-- Card 1A: Bản A (PDF / DOCX Hybrid) -->
     <g filter="url(#card-shadow)">
-      <rect x="28" y="114" width="208" height="148" rx="12" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
+      <rect x="28" y="110" width="208" height="176" rx="12" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
       <g clip-path="url(#card-1a-clip)">
-        <rect x="28" y="114" width="208" height="5" fill="#1d4ed8"/>
+        <rect x="28" y="110" width="208" height="5" fill="#2F4BD8"/>
       </g>
-      <!-- Format Badges -->
-      <rect x="44" y="133" width="84" height="20" rx="10" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1"/>
-      <text x="86" y="146.5" text-anchor="middle" fill="#075985" font-size="9.5" font-weight="800">WORD .DOCX</text>
-      <rect x="135" y="133" width="42" height="20" rx="10" fill="#fee2e2" stroke="#fca5a5" stroke-width="1"/>
-      <text x="156" y="146.5" text-anchor="middle" fill="#991b1b" font-size="9.5" font-weight="800">PDF</text>
+      <rect x="42" y="128" width="84" height="20" rx="10" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1"/>
+      <text x="84" y="141.5" text-anchor="middle" fill="#075985" font-size="9.2" font-weight="800">WORD .DOCX</text>
+      <rect x="132" y="128" width="42" height="20" rx="10" fill="#eef2ff" stroke="#818cf8" stroke-width="1"/>
+      <text x="153" y="141.5" text-anchor="middle" fill="#2F4BD8" font-size="9.2" font-weight="800">PDF</text>
 
       <!-- Document Icon -->
-      <g transform="translate(198, 132)" stroke="#1d4ed8" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <g transform="translate(198, 127)" stroke="#2F4BD8" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
         <path d="M12 2 H5 A2 2 0 0 0 3 4 V18 A2 2 0 0 0 5 20 H17 A2 2 0 0 0 19 18 V9 Z"/>
         <path d="M12 2 V9 H19"/>
       </g>
 
-      <text x="44" y="182" fill="#0f172a" font-size="14.5" font-weight="800">1 · Bản gốc</text>
-      <text x="44" y="204" fill="#334155" font-size="12" font-weight="600">PDF chuẩn hoặc Word (.docx)</text>
-      <text x="44" y="224" fill="#64748b" font-size="11">Hợp đồng nội bộ trước khi</text>
-      <text x="44" y="240" fill="#64748b" font-size="11">gửi sang đối tác rà soát</text>
+      <text x="42" y="174" fill="#0f172a" font-size="14" font-weight="800">1 · Bản A (Bản gốc)</text>
+      <text x="42" y="194" fill="#1e3a8a" font-size="11.2" font-weight="700">Hybrid DOCX ↔ PDF 2 tầng:</text>
+      <text x="42" y="213" fill="#475569" font-size="10.4" font-weight="600">• Tầng 1: Word / LibreOffice</text>
+      <text x="50" y="228" fill="#64748b" font-size="9.8">Dựng PDF 1:1 + Font Drift Guard</text>
+      <text x="42" y="248" fill="#475569" font-size="10.4" font-weight="600">• Tầng 2: OOXML thuần Python</text>
+      <text x="50" y="263" fill="#64748b" font-size="9.8">Tự dự phòng khi thiếu bộ đổi</text>
     </g>
 
-    <!-- Card 1B: Returned Document -->
+    <!-- Card 1B: Bản B (PDF) -->
     <g filter="url(#card-shadow)">
-      <rect x="28" y="294" width="208" height="148" rx="12" fill="#ffffff" stroke="#fca5a5" stroke-width="1.5"/>
+      <rect x="28" y="302" width="208" height="156" rx="12" fill="#ffffff" stroke="#fca5a5" stroke-width="1.5"/>
       <g clip-path="url(#card-1b-clip)">
-        <rect x="28" y="294" width="208" height="5" fill="#dc2626"/>
+        <rect x="28" y="302" width="208" height="5" fill="#dc2626"/>
       </g>
-      <!-- Format Badges -->
-      <rect x="44" y="313" width="56" height="20" rx="10" fill="#fee2e2" stroke="#fca5a5" stroke-width="1"/>
-      <text x="72" y="326.5" text-anchor="middle" fill="#991b1b" font-size="9.5" font-weight="800">PDF SỐ</text>
-      <rect x="107" y="313" width="76" height="20" rx="10" fill="#fffbeb" stroke="#fbbf24" stroke-width="1"/>
-      <text x="145" y="326.5" text-anchor="middle" fill="#92400e" font-size="9.5" font-weight="800">SCAN / OCR</text>
+      <rect x="42" y="320" width="56" height="20" rx="10" fill="#fee2e2" stroke="#fca5a5" stroke-width="1"/>
+      <text x="70" y="333.5" text-anchor="middle" fill="#991b1b" font-size="9.2" font-weight="800">PDF SỐ</text>
+      <rect x="104" y="320" width="76" height="20" rx="10" fill="#fffbeb" stroke="#fbbf24" stroke-width="1"/>
+      <text x="142" y="333.5" text-anchor="middle" fill="#92400e" font-size="9.2" font-weight="800">SCAN / OCR</text>
 
-      <!-- Document Scan Icon -->
-      <g transform="translate(198, 312)" stroke="#dc2626" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Document Icon -->
+      <g transform="translate(198, 319)" stroke="#dc2626" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
         <path d="M12 2 H5 A2 2 0 0 0 3 4 V18 A2 2 0 0 0 5 20 H17 A2 2 0 0 0 19 18 V9 Z"/>
         <path d="M12 2 V9 H19"/>
       </g>
 
-      <text x="44" y="362" fill="#0f172a" font-size="14.5" font-weight="800">2 · Bản trả về</text>
-      <text x="44" y="384" fill="#334155" font-size="12" font-weight="600">PDF kỹ thuật số hoặc Scan</text>
-      <text x="44" y="404" fill="#64748b" font-size="11">Bản đối tác gửi lại cần kiểm</text>
-      <text x="44" y="420" fill="#64748b" font-size="11">tra chéo từng ký tự &amp; hình ảnh</text>
+      <text x="42" y="366" fill="#0f172a" font-size="14" font-weight="800">2 · Bản B (Trả về)</text>
+      <text x="42" y="387" fill="#334155" font-size="11.2" font-weight="600">PDF kỹ thuật số hoặc Scan</text>
+      <text x="42" y="407" fill="#64748b" font-size="10.4">• Bản đối tác đã ký số / đóng dấu</text>
+      <text x="42" y="425" fill="#64748b" font-size="10.4">• Kiểm tra chéo từng ký tự &amp; ảnh</text>
+      <text x="42" y="443" fill="#64748b" font-size="10.4">• Hỗ trợ trang ghép / scan nghiêng</text>
     </g>
 
-    <!-- Connectors: Col 1 -> Col 2 -->
-    <path d="M 236 188 L 263 188" fill="none" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
-    <path d="M 236 368 L 263 368" fill="none" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
+    <!-- Card 1C: Local Privacy Guarantee -->
+    <g filter="url(#card-shadow)">
+      <rect x="28" y="474" width="208" height="74" rx="12" fill="#eef2ff" stroke="#a5b4fc" stroke-width="1.2"/>
+      <circle cx="44" cy="495" r="3.8" fill="#2F4BD8"/>
+      <text x="55" y="499" fill="#1e3a8a" font-size="11.5" font-weight="800">Khép kín trên máy cá nhân</text>
+      <text x="42" y="518" fill="#475569" font-size="10.2" font-weight="500">• Không Cloud · Không gửi API ngoài</text>
+      <text x="42" y="534" fill="#475569" font-size="10.2" font-weight="500">• Tự động nhận diện nguồn ảnh/chữ</text>
+    </g>
 
-    <!-- ==================== COLUMN 2: TRUST BOUNDARY ==================== -->
+    <!-- Connectors: Col 1 -> Col 2 (Static base + Animated Flow Stream) -->
+    <path d="M 236 198 L 270 198" fill="none" stroke="#bfdbfe" stroke-width="3"/>
+    <path d="M 236 198 L 270 198" fill="none" stroke="#2F4BD8" stroke-width="2" class="flow-line" marker-end="url(#arrow-indigo)"/>
+
+    <path d="M 236 380 L 270 380" fill="none" stroke="#fecaca" stroke-width="3"/>
+    <path d="M 236 380 L 270 380" fill="none" stroke="#dc2626" stroke-width="2" class="flow-line" marker-end="url(#arrow-crimson)"/>
+
+    <!-- ==================== COLUMN 2: SECURITY & EXTRACTION ==================== -->
     <g>
-      <!-- Dashed Security Perimeter -->
-      <rect x="266" y="114" width="218" height="328" rx="14" fill="#fffbeb" fill-opacity="0.65" stroke="#d97706" stroke-width="2" stroke-dasharray="7 5"/>
+      <!-- Dashed Security Perimeter with Subtle Breathing Border -->
+      <rect x="274" y="110" width="254" height="438" rx="14" fill="#fffbeb" fill-opacity="0.68" stroke="#d97706" stroke-width="2" stroke-dasharray="7 5" class="boundary-pulse"/>
 
-      <!-- Trust Boundary Label Pill -->
-      <rect x="279" y="126" width="192" height="23" rx="11.5" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.1"/>
-      <text x="375" y="141" text-anchor="middle" fill="#92400e" font-size="9.5" font-weight="800" letter-spacing="0.6">TRUST BOUNDARY · CÔ LẬP</text>
+      <!-- Trust Boundary Pill with Pulsing Shield -->
+      <rect x="286" y="120" width="230" height="24" rx="12" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.1"/>
+      <g transform="translate(296, 124.5)">
+        <path d="M7.5 1 L1.8 3.2 V7.6 C1.8 11.2 4.2 14.3 7.5 15.4 C10.8 14.3 13.2 11.2 13.2 7.6 V3.2 Z" fill="#d97706" stroke="#b45309" stroke-width="1.3" stroke-linejoin="round" class="shield-pulse"/>
+      </g>
+      <text x="408" y="135.8" text-anchor="middle" fill="#92400e" font-size="9.6" font-weight="800" letter-spacing="0.5">TRUST BOUNDARY · CÔ LẬP RAM</text>
 
-      <!-- Section Heading with Lock/Shield Icon -->
-      <g transform="translate(281, 158)">
-        <path d="M9 1.5 L2 4.3 V9.5 C2 13.8 4.9 17.7 9 19 C13.1 17.7 16 13.8 16 9.5 V4.3 Z" fill="#d97706" fill-opacity="0.16" stroke="#d97706" stroke-width="1.6" stroke-linejoin="round"/>
-        <text x="24" y="14.5" fill="#0f172a" font-size="14" font-weight="800">Kiểm duyệt &amp; Cô lập</text>
+      <!-- Block 2A: security.py -->
+      <g filter="url(#card-shadow)">
+        <rect x="286" y="152" width="230" height="104" rx="9" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+        <circle cx="299" cy="168" r="3.6" fill="#d97706" class="pulse-dot"/>
+        <text x="309" y="172" fill="#0f172a" font-size="12" font-weight="800">security.py</text>
+        <rect x="448" y="159" width="58" height="17" rx="8.5" fill="#fef3c7" stroke="#f59e0b" stroke-width="0.9"/>
+        <text x="477" y="170.5" text-anchor="middle" fill="#92400e" font-size="8.6" font-weight="800">BẢO VỆ</text>
+
+        <text x="296" y="193" fill="#334155" font-size="10.2" font-weight="600">• Giới hạn 50 MB &amp; WorkBudget</text>
+        <text x="296" y="210" fill="#334155" font-size="10.2" font-weight="600">• RAM-only (không lưu file đĩa)</text>
+        <text x="296" y="227" fill="#334155" font-size="10.2" font-weight="600">• Worker cô lập 1 GiB · Timeout</text>
+        <text x="296" y="244" fill="#64748b" font-size="9.8">• Chặn ZIP Bomb, XXE, Macro &amp; DTD</text>
       </g>
 
-      <!-- Safeguard Item 1 -->
-      <rect x="279" y="186" width="192" height="50" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.1"/>
-      <circle cx="293" cy="204" r="3.2" fill="#d97706"/>
-      <text x="303" y="207.5" fill="#0f172a" font-size="11.5" font-weight="700">Magic Bytes &amp; Định dạng</text>
-      <text x="303" y="224" fill="#64748b" font-size="10.2">Xác thực header thật PDF / ZIP</text>
+      <!-- Internal Flow Arrow: security.py -> extractor.py -->
+      <path d="M 401 256 L 401 273" fill="none" stroke="#fde68a" stroke-width="2.6"/>
+      <path d="M 401 256 L 401 273" fill="none" stroke="#d97706" stroke-width="1.8" class="flow-line-slow" marker-end="url(#arrow-amber)"/>
 
-      <!-- Safeguard Item 2 -->
-      <rect x="279" y="244" width="192" height="50" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.1"/>
-      <circle cx="293" cy="262" r="3.2" fill="#dc2626"/>
-      <text x="303" y="265.5" fill="#0f172a" font-size="11.5" font-weight="700">Chống ZIP Bomb &amp; XXE</text>
-      <text x="303" y="282" fill="#64748b" font-size="10.2">Chặn Macro, DTD &amp; link ngoài</text>
+      <!-- Block 2B: extractor.py -->
+      <g filter="url(#card-shadow)">
+        <rect x="286" y="276" width="230" height="104" rx="9" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+        <circle cx="299" cy="292" r="3.6" fill="#2F4BD8"/>
+        <text x="309" y="296" fill="#0f172a" font-size="12" font-weight="800">extractor.py</text>
+        <rect x="438" y="283" width="68" height="17" rx="8.5" fill="#eff6ff" stroke="#60a5fa" stroke-width="0.9"/>
+        <text x="472" y="294.5" text-anchor="middle" fill="#1e3a8a" font-size="8.6" font-weight="800">TRÍCH XUẤT</text>
 
-      <!-- Safeguard Item 3 -->
-      <rect x="279" y="302" width="192" height="50" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.1"/>
-      <circle cx="293" cy="320" r="3.2" fill="#059669"/>
-      <text x="303" y="323.5" fill="#0f172a" font-size="11.5" font-weight="700">Chạy 100% trong RAM</text>
-      <text x="303" y="340" fill="#64748b" font-size="10.2">Không ghi lưu file lên ổ đĩa</text>
-
-      <!-- Safeguard Item 4 -->
-      <rect x="279" y="360" width="192" height="50" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.1"/>
-      <circle cx="293" cy="378" r="3.2" fill="#1d4ed8"/>
-      <text x="303" y="381.5" fill="#0f172a" font-size="11.5" font-weight="700">Tiến trình PdfWorker</text>
-      <text x="303" y="398" fill="#64748b" font-size="10.2">Giới hạn RAM &amp; Timeout cứng</text>
-
-      <!-- Bottom Safe Pill -->
-      <rect x="279" y="416" width="192" height="19" rx="9.5" fill="#ecfdf5" stroke="#34d399" stroke-width="1"/>
-      <text x="375" y="429" text-anchor="middle" fill="#065f46" font-size="9.8" font-weight="700">✓ Đã kiểm duyệt an toàn</text>
-    </g>
-
-    <!-- Connectors: Col 2 -> Col 3 (Primary Tier 1 + Fallback Tier 2, roomy 56px gap) -->
-    <path d="M 484 172 L 537 172" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#arrow-cobalt)"/>
-    <text x="510" y="163" text-anchor="middle" fill="#1d4ed8" font-size="9.5" font-weight="700">Chính</text>
-
-    <path d="M 484 286 L 537 286" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="5 3.5" marker-end="url(#arrow-sky)"/>
-    <text x="510" y="277" text-anchor="middle" fill="#0284c7" font-size="9" font-weight="700">Dự phòng</text>
-
-    <!-- ==================== COLUMN 3: HYBRID 2-TIER & FORENSICS ==================== -->
-    <!-- Tier 1: Focal Blue Pixel 1:1 -->
-    <g filter="url(#card-shadow)">
-      <rect x="540" y="114" width="332" height="114" rx="12" fill="#eff6ff"/>
-      <g clip-path="url(#card-3a-clip)">
-        <rect x="540" y="114" width="6" height="114" fill="#1d4ed8"/>
+        <text x="296" y="317" fill="#334155" font-size="10.2" font-weight="600">• Digital PDF + OCR (vie + eng)</text>
+        <text x="296" y="334" fill="#334155" font-size="10.2" font-weight="600">• Gộp dòng tab-leader dấu chấm</text>
+        <text x="296" y="351" fill="#334155" font-size="10.2" font-weight="600">• /Sig rect guard bảo vệ vùng ký</text>
+        <text x="296" y="368" fill="#64748b" font-size="9.8">• Ánh xạ tọa độ bbox từng ký tự</text>
       </g>
-      <rect x="540" y="114" width="332" height="114" rx="12" fill="none" stroke="#1d4ed8" stroke-width="2"/>
-      <rect x="558" y="125" width="58" height="20" rx="10" fill="#1d4ed8"/>
-      <text x="587" y="138.5" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="800">TẦNG 1</text>
-      <text x="625" y="140" fill="#0f172a" font-size="14" font-weight="800">So sánh Pixel 1:1</text>
 
-      <text x="558" y="164" fill="#1e3a8a" font-size="11.2" font-weight="600">• MS Word COM / LibreOffice (.docx → .pdf)</text>
-      <text x="558" y="185" fill="#1e3a8a" font-size="11.2" font-weight="600">• PyMuPDF tách chữ + OCR (vie + eng)</text>
-      <text x="558" y="206" fill="#1e3a8a" font-size="11.2" font-weight="600">• Ảnh Overlay trực quan (Đỏ · Xanh · Vàng)</text>
-    </g>
+      <!-- Block 2C: hidden_text.py -->
+      <g filter="url(#card-shadow)">
+        <rect x="286" y="392" width="230" height="106" rx="9" fill="#ffffff" stroke="#fca5a5" stroke-width="1.2"/>
+        <circle cx="299" cy="408" r="3.6" fill="#dc2626"/>
+        <text x="309" y="412" fill="#0f172a" font-size="12" font-weight="800">hidden_text.py</text>
+        <rect x="448" y="399" width="58" height="17" rx="8.5" fill="#fef2f2" stroke="#f87171" stroke-width="0.9"/>
+        <text x="477" y="410.5" text-anchor="middle" fill="#991b1b" font-size="8.6" font-weight="800">CHỮ ẨN</text>
 
-    <!-- Tier 2: Accent Sky Pure-Python Fallback -->
-    <g filter="url(#card-shadow)">
-      <rect x="540" y="240" width="332" height="92" rx="12" fill="#f0f9ff"/>
-      <g clip-path="url(#card-3b-clip)">
-        <rect x="540" y="240" width="6" height="92" fill="#0284c7"/>
+        <text x="296" y="433" fill="#334155" font-size="10.2" font-weight="600">• Chữ trắng / trùng màu, cỡ &lt; 4pt</text>
+        <text x="296" y="450" fill="#334155" font-size="10.2" font-weight="600">• BiDi override &amp; ký tự Unicode ẩn</text>
+        <text x="296" y="467" fill="#334155" font-size="10.2" font-weight="600">• Word Track Changes &amp; comments</text>
+        <text x="296" y="484" fill="#64748b" font-size="9.8">• Bắt chữ ngoài trang &amp; homoglyph</text>
       </g>
-      <rect x="540" y="240" width="332" height="92" rx="12" fill="none" stroke="#0284c7" stroke-width="1.6"/>
-      <rect x="558" y="251" width="58" height="20" rx="10" fill="#0284c7"/>
-      <text x="587" y="264.5" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="800">TẦNG 2</text>
-      <text x="625" y="266" fill="#0f172a" font-size="13.8" font-weight="800">Dự phòng thuần Python</text>
 
-      <text x="558" y="290" fill="#075985" font-size="11" font-weight="600">• Tự bật khi thiếu Word/LO hoặc thấy link/macro</text>
-      <text x="558" y="311" fill="#075985" font-size="11" font-weight="600">• Đọc XML .docx trực tiếp &amp; ánh xạ trang PDF</text>
+      <!-- Bottom Safe Verification Pill -->
+      <rect x="286" y="510" width="230" height="24" rx="12" fill="#ecfdf5" stroke="#34d399" stroke-width="1.1"/>
+      <text x="401" y="525.8" text-anchor="middle" fill="#065f46" font-size="10" font-weight="700">✓ Đã kiểm duyệt &amp; cô lập an toàn</text>
     </g>
 
-    <!-- Merge Connectors from Tier 1 & Tier 2 into Unified Forensics Bar -->
-    <path d="M 872 171 L 886 171 L 886 345" fill="none" stroke="#1d4ed8" stroke-width="1.8" marker-end="url(#arrow-cobalt)"/>
-    <path d="M 706 332 L 706 345" fill="none" stroke="#0284c7" stroke-width="1.8" marker-end="url(#arrow-sky)"/>
+    <!-- Connectors: Col 2 -> Col 3 (Animated Flow Streams) -->
+    <path d="M 528 328 L 564 328" fill="none" stroke="#bfdbfe" stroke-width="3.2"/>
+    <path d="M 528 328 L 564 328" fill="none" stroke="#2F4BD8" stroke-width="2.1" class="flow-line" marker-end="url(#arrow-indigo)"/>
 
-    <!-- Unified Bottom Bar: Forensics & Legal Risk Scoring -->
+    <path d="M 528 445 L 564 445" fill="none" stroke="#fecaca" stroke-width="3"/>
+    <path d="M 528 445 L 564 445" fill="none" stroke="#dc2626" stroke-width="2" class="flow-line" marker-end="url(#arrow-crimson)"/>
+
+    <!-- ==================== COLUMN 3: ANALYSIS ENGINE (5 MODULES) ==================== -->
     <g filter="url(#card-shadow)">
-      <rect x="540" y="348" width="356" height="94" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
-      <circle cx="558" cy="367" r="4" fill="#fbbf24"/>
-      <text x="570" y="371" fill="#ffffff" font-size="13.5" font-weight="800">Quét Pháp y &amp; Chấm điểm Rủi ro</text>
+      <!-- Dark Slate-Navy Showcase Container -->
+      <rect x="568" y="110" width="392" height="438" rx="14" fill="#0f172a" stroke="#2F4BD8" stroke-width="1.8"/>
 
-      <!-- Chip 1: Char-level Diff -->
-      <rect x="552" y="384" width="102" height="46" rx="7" fill="#1e293b" stroke="#475569" stroke-width="1"/>
-      <text x="603" y="403" text-anchor="middle" fill="#f1f5f9" font-size="10.5" font-weight="700">Diff từng ký tự</text>
-      <text x="603" y="419" text-anchor="middle" fill="#94a3b8" font-size="9.5">Chính xác từng vị trí</text>
+      <!-- Engine Header Strip -->
+      <rect x="582" y="122" width="142" height="22" rx="11" fill="#2F4BD8"/>
+      <text x="653" y="136.5" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="800" letter-spacing="0.4">CORE ENGINE · v0.3.0</text>
+      <text x="736" y="136.8" fill="#94a3b8" font-size="10.2" font-weight="600">5 mô-đun phân tích xác định</text>
 
-      <!-- Chip 2: Legal Risk -->
-      <rect x="662" y="384" width="114" height="46" rx="7" fill="#450a0a" stroke="#f87171" stroke-opacity="0.72" stroke-width="1"/>
-      <text x="719" y="403" text-anchor="middle" fill="#fecaca" font-size="10.5" font-weight="700">Rủi ro pháp lý</text>
-      <text x="719" y="419" text-anchor="middle" fill="#fca5a5" font-size="9.5">Tiền · Phủ định · Đảo</text>
+      <!-- Module 1: diff_engine.py + moved_blocks.py -->
+      <rect x="582" y="154" width="364" height="68" rx="9" fill="#1e293b" stroke="#3b82f6" stroke-opacity="0.65" stroke-width="1.1"/>
+      <rect x="582" y="154" width="5" height="68" rx="2.5" fill="#3b82f6"/>
+      <text x="598" y="174" fill="#ffffff" font-size="11.8" font-weight="800">diff_engine.py + moved_blocks.py</text>
+      <text x="598" y="192" fill="#cbd5e1" font-size="10.2" font-weight="500">So sánh từng ký tự (Strict &amp; Normalized · chặn trần 99,99%)</text>
+      <text x="598" y="208" fill="#93c5fd" font-size="10" font-weight="600">Phát hiện đoạn văn bản bị di chuyển (MOVED) xuyên trang</text>
 
-      <!-- Chip 3: Hidden Forensics -->
-      <rect x="784" y="384" width="100" height="46" rx="7" fill="#172554" stroke="#60a5fa" stroke-opacity="0.72" stroke-width="1"/>
-      <text x="834" y="403" text-anchor="middle" fill="#dbeafe" font-size="10.5" font-weight="700">Chữ ẩn &amp; XML</text>
-      <text x="834" y="419" text-anchor="middle" fill="#93c5fd" font-size="9.5">Track · Unicode</text>
+      <!-- Module 2: signature_appearance.py -->
+      <rect x="582" y="232" width="364" height="68" rx="9" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.68" stroke-width="1.1"/>
+      <rect x="582" y="232" width="5" height="68" rx="2.5" fill="#38bdf8"/>
+      <text x="598" y="252" fill="#ffffff" font-size="11.8" font-weight="800">signature_appearance.py</text>
+      <rect x="876" y="239" width="60" height="17" rx="8.5" fill="#0c4a6e" stroke="#38bdf8" stroke-width="0.9"/>
+      <text x="906" y="250.5" text-anchor="middle" fill="#e0f2fe" font-size="8.6" font-weight="800">v0.3.0</text>
+      <text x="598" y="270" fill="#cbd5e1" font-size="10.2" font-weight="500">Gom nhóm chữ ký số mức Thấp, loại bỏ nhiễu cảnh báo giả</text>
+      <text x="598" y="286" fill="#7dd3fc" font-size="10" font-weight="600">Cơ chế fail-closed chống giả mạo &amp; chèn sửa trong vùng ký</text>
+
+      <!-- Module 3: amount_check.py / amount_words.py -->
+      <rect x="582" y="310" width="364" height="68" rx="9" fill="#1e293b" stroke="#f59e0b" stroke-opacity="0.68" stroke-width="1.1"/>
+      <rect x="582" y="310" width="5" height="68" rx="2.5" fill="#f59e0b"/>
+      <text x="598" y="330" fill="#ffffff" font-size="11.8" font-weight="800">amount_check.py / amount_words.py</text>
+      <rect x="876" y="317" width="60" height="17" rx="8.5" fill="#78350f" stroke="#fbbf24" stroke-width="0.9"/>
+      <text x="906" y="328.5" text-anchor="middle" fill="#fef3c7" font-size="8.6" font-weight="800">v0.3.0</text>
+      <text x="598" y="348" fill="#cbd5e1" font-size="10.2" font-weight="500">Đối chiếu chéo số tiền bằng số &amp; bằng chữ tiếng Việt</text>
+      <text x="598" y="364" fill="#fde68a" font-size="10" font-weight="600">Bắt ngay chênh lệch giữa con số và dòng "Bằng chữ:"</text>
+
+      <!-- Module 4: risk_analyzer.py + page_coverage.py + report_items.py -->
+      <rect x="582" y="388" width="364" height="70" rx="9" fill="#2b0b12" stroke="#f87171" stroke-opacity="0.72" stroke-width="1.1"/>
+      <rect x="582" y="388" width="5" height="70" rx="2.5" fill="#ef4444"/>
+      <text x="598" y="408" fill="#ffffff" font-size="10.8" font-weight="800">risk_analyzer.py · page_coverage.py · report_items.py</text>
+      <text x="598" y="426" fill="#fecaca" font-size="10.2" font-weight="500">10 luật rủi ro pháp lý Việt/Anh (tiền, %, phủ định, đảo vai)</text>
+      <text x="598" y="443" fill="#fca5a5" font-size="10" font-weight="600">Gom nhóm trang một phía · Cấu trúc hóa mục Master/Detail</text>
+
+      <!-- Module 5: visual_diff.py -->
+      <rect x="582" y="468" width="364" height="68" rx="9" fill="#1e293b" stroke="#10b981" stroke-opacity="0.68" stroke-width="1.1"/>
+      <rect x="582" y="468" width="5" height="68" rx="2.5" fill="#10b981"/>
+      <text x="598" y="488" fill="#ffffff" font-size="11.8" font-weight="800">visual_diff.py</text>
+      <text x="598" y="506" fill="#cbd5e1" font-size="10.2" font-weight="500">Overlay 3 màu (Đỏ xóa · Xanh thêm · Vàng sửa) &amp; Kéo màn</text>
+      <text x="598" y="522" fill="#6ee7b7" font-size="10" font-weight="600">Sinh lớp khung SVG diff_boxes trực quan 1:1 theo trang</text>
     </g>
 
-    <!-- Orthogonal Output Distribution Bus: Col 3 -> Col 4 -->
-    <path d="M 896 394 L 916 394 L 916 162 L 933 162" fill="none" stroke="#059669" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow-emerald)"/>
-    <path d="M 916 278 L 933 278" fill="none" stroke="#059669" stroke-width="1.9" marker-end="url(#arrow-emerald)"/>
-    <path d="M 916 394 L 933 394" fill="none" stroke="#059669" stroke-width="1.9" marker-end="url(#arrow-emerald)"/>
+    <!-- ==================== ORTHOGONAL ANIMATED OUTPUT BUS (Col 3 -> Col 4) ==================== -->
+    <!-- Soft emerald rail track -->
+    <path d="M 960 332 L 978 332 L 978 179 L 996 179" fill="none" stroke="#a7f3d0" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M 978 332 L 996 332" fill="none" stroke="#a7f3d0" stroke-width="3.2"/>
+    <path d="M 978 332 L 978 482 L 996 482" fill="none" stroke="#a7f3d0" stroke-width="3.2" stroke-linejoin="round"/>
 
-    <!-- ==================== COLUMN 4: OUTPUTS ==================== -->
-    <!-- Output 1: Local Web UI -->
+    <!-- Animated marching stream over output bus -->
+    <path d="M 960 332 L 978 332 L 978 179 L 996 179" fill="none" stroke="#059669" stroke-width="2" stroke-linejoin="round" class="flow-line" marker-end="url(#arrow-emerald)"/>
+    <path d="M 978 332 L 996 332" fill="none" stroke="#059669" stroke-width="2" class="flow-line" marker-end="url(#arrow-emerald)"/>
+    <path d="M 978 332 L 978 482 L 996 482" fill="none" stroke="#059669" stroke-width="2" stroke-linejoin="round" class="flow-line" marker-end="url(#arrow-emerald)"/>
+
+    <!-- ==================== COLUMN 4: OUTPUTS & SELFTEST ==================== -->
+    <!-- Output 1: Web UI 3 Tab -->
     <g filter="url(#card-shadow)">
-      <rect x="936" y="114" width="236" height="96" rx="12" fill="#ffffff" stroke="#34d399" stroke-width="1.5"/>
+      <rect x="1000" y="110" width="252" height="138" rx="12" fill="#ffffff" stroke="#34d399" stroke-width="1.5"/>
       <g clip-path="url(#card-4a-clip)">
-        <rect x="936" y="114" width="5.5" height="96" fill="#059669"/>
+        <rect x="1000" y="110" width="5.5" height="138" fill="#059669"/>
       </g>
-      <text x="954" y="141" fill="#0f172a" font-size="13.8" font-weight="800">Giao diện Web cục bộ</text>
-      <rect x="954" y="150" width="134" height="20" rx="6" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="0.9"/>
-      <text x="1021" y="163.5" text-anchor="middle" fill="#065f46" font-size="10.5" font-weight="700">127.0.0.1 · Localhost</text>
-      <text x="954" y="191" fill="#64748b" font-size="10.8">So sánh 2 khung &amp; lọc mức rủi ro</text>
+      <text x="1018" y="136" fill="#0f172a" font-size="13.8" font-weight="800">Web UI 3 Tab Cục bộ</text>
+      <rect x="1018" y="145" width="154" height="20" rx="6" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="0.9"/>
+      <text x="1095" y="158.5" text-anchor="middle" fill="#065f46" font-size="10" font-weight="700">127.0.0.1 · Master/Detail</text>
+
+      <!-- 3 Tab Chips -->
+      <rect x="1018" y="176" width="84" height="21" rx="5.5" fill="#2F4BD8"/>
+      <text x="1060" y="189.8" text-anchor="middle" fill="#ffffff" font-size="8.8" font-weight="700">Điểm khác biệt</text>
+
+      <rect x="1107" y="176" width="82" height="21" rx="5.5" fill="#eff6ff" stroke="#93c5fd" stroke-width="0.9"/>
+      <text x="1148" y="189.8" text-anchor="middle" fill="#1e3a8a" font-size="8.8" font-weight="700">Hình ảnh trang</text>
+
+      <rect x="1194" y="176" width="46" height="21" rx="5.5" fill="#fef2f2" stroke="#fca5a5" stroke-width="0.9"/>
+      <text x="1217" y="189.8" text-anchor="middle" fill="#991b1b" font-size="8.8" font-weight="700">Chữ ẩn</text>
+
+      <text x="1018" y="218" fill="#475569" font-size="10.4" font-weight="500">Lọc rủi ro, zoom 250 DPI &amp; kéo màn</text>
+      <text x="1018" y="234" fill="#64748b" font-size="10">Đối chiếu tức thì trên trình duyệt cục bộ</text>
     </g>
 
-    <!-- Output 2: CLI & Windows .exe -->
+    <!-- Output 2: HTML/JSON Offline Reports -->
     <g filter="url(#card-shadow)">
-      <rect x="936" y="230" width="236" height="96" rx="12" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
+      <rect x="1000" y="266" width="252" height="132" rx="12" fill="#ffffff" stroke="#818cf8" stroke-width="1.5"/>
       <g clip-path="url(#card-4b-clip)">
-        <rect x="936" y="230" width="5.5" height="96" fill="#1d4ed8"/>
+        <rect x="1000" y="266" width="5.5" height="132" fill="#2F4BD8"/>
       </g>
-      <text x="954" y="257" fill="#0f172a" font-size="13.8" font-weight="800">CLI pdfcheck / .exe</text>
-      <rect x="954" y="266" width="144" height="20" rx="6" fill="#eff6ff" stroke="#93c5fd" stroke-width="0.9"/>
-      <text x="1026" y="279.5" text-anchor="middle" fill="#1e3a8a" font-size="10.5" font-weight="700">Tự động hóa &amp; Windows</text>
-      <text x="954" y="307" fill="#64748b" font-size="10.8">Chạy lệnh batch hoặc bộ cài .exe</text>
+      <text x="1018" y="292" fill="#0f172a" font-size="13.8" font-weight="800">Báo cáo HTML &amp; JSON</text>
+      <rect x="1018" y="301" width="154" height="20" rx="6" fill="#eef2ff" stroke="#a5b4fc" stroke-width="0.9"/>
+      <text x="1095" y="314.5" text-anchor="middle" fill="#1e3a8a" font-size="10" font-weight="700">HTML tự chứa 100% · JSON</text>
+      <text x="1018" y="344" fill="#475569" font-size="10.4" font-weight="500">• Mở báo cáo HTML offline mọi nơi</text>
+      <text x="1018" y="362" fill="#475569" font-size="10.4" font-weight="500">• JSON chuẩn hóa cho lưu trữ &amp; CI</text>
+      <text x="1018" y="380" fill="#64748b" font-size="10">• Đính kèm hồ sơ trình duyệt pháp chế</text>
     </g>
 
-    <!-- Output 3: Self-contained HTML & JSON -->
+    <!-- Output 3: pdfcheck selftest & CLI / .exe -->
     <g filter="url(#card-shadow)">
-      <rect x="936" y="346" width="236" height="96" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+      <rect x="1000" y="416" width="252" height="132" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
       <g clip-path="url(#card-4c-clip)">
-        <rect x="936" y="346" width="5.5" height="96" fill="#0f172a"/>
+        <rect x="1000" y="416" width="5.5" height="132" fill="#0f172a"/>
       </g>
-      <text x="954" y="373" fill="#0f172a" font-size="13.8" font-weight="800">Báo cáo HTML &amp; JSON</text>
-      <rect x="954" y="382" width="148" height="20" rx="6" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
-      <text x="1028" y="395.5" text-anchor="middle" fill="#334155" font-size="10.5" font-weight="700">HTML tự chứa 100% · JSON</text>
-      <text x="954" y="423" fill="#64748b" font-size="10.8">Lưu trữ hồ sơ &amp; gửi duyệt tức thì</text>
+      <text x="1018" y="442" fill="#0f172a" font-size="13.8" font-weight="800">Tự kiểm định &amp; Đóng gói</text>
+      <rect x="1018" y="451" width="124" height="20" rx="6" fill="#f1f5f9" stroke="#94a3b8" stroke-width="0.9"/>
+      <text x="1080" y="464.5" text-anchor="middle" fill="#0f172a" font-size="10.2" font-weight="800">pdfcheck selftest</text>
+      <text x="1018" y="494" fill="#475569" font-size="10.4" font-weight="500">• Tự kiểm định engine, OCR &amp; Word</text>
+      <text x="1018" y="512" fill="#475569" font-size="10.4" font-weight="500">• Bộ cài Windows .exe &amp; bản Portable</text>
+      <text x="1018" y="530" fill="#64748b" font-size="10">• Chạy hàng loạt qua dòng lệnh CLI</text>
     </g>
   </g>
 
   <!-- Crisp Outer Border (looks sharp on both GitHub Light & Dark Mode) -->
-  <rect x="0.75" y="0.75" width="1198.5" height="468.5" rx="15.5" fill="none" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="0.75" y="0.75" width="1278.5" height="578.5" rx="15.5" fill="none" stroke="#cbd5e1" stroke-width="1.5"/>
 </svg>
