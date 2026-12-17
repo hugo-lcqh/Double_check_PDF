@@ -381,7 +381,7 @@ def test_installer_iss_encoding_and_version_sync() -> None:
 
     defines, sections = _parse_inno_setup(INSTALLER_ISS_PATH)
     assert defines["MyAppName"] == "Double Check PDF"
-    assert defines["MyAppVersion"] == PACKAGE_VERSION
+    assert defines["MyAppVersion"] == re.sub(r"b\d+$", "-beta", PACKAGE_VERSION)
     assert defines["MyAppExeName"] == "DoubleCheckPDF.exe"
     assert defines["MyCliExeName"] == "pdfcheck.exe"
     assert defines["MyDistDir"].endswith(r"dist\DoubleCheckPDF")
@@ -421,8 +421,9 @@ def test_installer_iss_per_user_and_upgrade_safety_directives() -> None:
     assert setup["SolidCompression"] == "yes"
     assert setup["WizardStyle"] == "modern"
     assert _expand_iss_macros(setup["SetupIconFile"], defines).endswith("double_check_pdf.ico")
-    assert _expand_iss_macros(setup["AppVersion"], defines) == PACKAGE_VERSION
-    assert _expand_iss_macros(setup["VersionInfoVersion"], defines) == f"{PACKAGE_VERSION}.0"
+    assert _expand_iss_macros(setup["AppVersion"], defines) == re.sub(r"b\d+$", "-beta", PACKAGE_VERSION)
+    numeric_version = re.sub(r"b\d+$", "", PACKAGE_VERSION) + ".0"
+    assert _expand_iss_macros(setup["VersionInfoVersion"], defines) == numeric_version
 
     # Built-in default Inno Setup language file (no third-party .isl dependency)
     languages = sections["Languages"]
@@ -526,6 +527,18 @@ def test_build_windows_ps1_security_and_fail_closed_defaults() -> None:
     # Process cleanup in finally + zero lingering bundle process assertion
     assert "Assert-NoLingeringBundleProcesses" in source
     assert "taskkill.exe /PID" in source
+
+    # T3: DOCX auto-mode fallback smoke test without Word installed
+    assert "windows-smoke-contract.docx" in source
+    assert '"--docx-mode", "auto"' in source
+    assert "skipped_docx_source" in source
+    smoke_docx = REPO_ROOT / "tests" / "fixtures" / "windows-smoke-contract.docx"
+    assert smoke_docx.is_file()
+    from pdf_checker.docx_extractor import extract_docx_document
+    extracted_smoke = extract_docx_document(smoke_docx.read_bytes())
+    assert extracted_smoke.document.source_format == "docx"
+    assert len(extracted_smoke.document.pages) == 1
+    assert "Service contract" in extracted_smoke.document.pages[0].raw_text
 
 
 def test_build_windows_ps1_pipeline_order_and_smoke_test_invariants() -> None:
@@ -726,6 +739,7 @@ def test_workflow_release_job_tag_gate_permissions_and_assets() -> None:
     gh_release = next(step for step in steps if step.get("uses") == "softprops/action-gh-release@v2")
     rel_with = gh_release["with"]
     assert rel_with["fail_on_unmatched_files"] is True
+    assert rel_with["prerelease"] == "${{ contains(github.ref_name, '-') }}"
     files_spec = str(rel_with["files"])
     for asset in (
         "DoubleCheckPDF-Setup.exe",

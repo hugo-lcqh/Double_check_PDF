@@ -1129,7 +1129,7 @@ const sandbox = {
         ok: true,
         status: 200,
         json: async () => ({
-          version: "0.2.0",
+          version: "0.3.0b1",
           tesseract_available: true,
           tesseract_languages: ["eng", "vie"],
           docx_converter_available: true,
@@ -1299,6 +1299,7 @@ function makeBaseReport(overrides) {
     ],
   });
   await runWithReport(fontDriftNullReport, "orig.docx");
+  assert.strictEqual(elementsById.get("footer-version").textContent, "Phiên bản v0.3.0-beta");
   const pageFilter = elementsById.get("filter-change-page");
   pageFilter.value = "1";
   pageFilter.dispatchEvent({ type: "change" });
@@ -2899,7 +2900,7 @@ let healthHandler = async () => ({
   ok: true,
   status: 200,
   json: async () => ({
-    version: "0.2.0",
+    version: "0.3.0b1",
     tesseract_available: true,
     tesseract_languages: ["fra", "deu", "vie", "jpn", "eng", "chi_sim"],
     docx_converter_available: true,
@@ -3092,6 +3093,7 @@ function selectFiles(origFile, modFile) {
   assert.strictEqual(vOffline.get("health-text").textContent, "Không kết nối được API cục bộ (/api/health)");
   assert.strictEqual(vOffline.get("health-pill").classList.contains("status-pill-error"), true);
   assert.strictEqual(vOffline.get("docx-converter-text").textContent, "Word → PDF: chưa kết nối");
+  assert.strictEqual(vOffline.get("footer-version").textContent, "Phiên bản v0.3.0-beta");
 
   // === B. Client-Side Upload Validation, Swap, Clear, Reset ===
   const origInput = elementsById.get("input-original");
@@ -4220,7 +4222,7 @@ const sandbox = {
   URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
   fetch: async (url) => {
     if (url === "/api/health") {
-      return { ok: true, status: 200, json: async () => ({ version: "0.2.0", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
+      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b1", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
     }
     if (url === "/api/compare") {
       return { ok: true, status: 200, json: async () => reportPayload };
@@ -4634,7 +4636,7 @@ const sandbox = {
   URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
   fetch: async (url) => {
     if (url === "/api/health") {
-      return { ok: true, status: 200, json: async () => ({ version: "0.2.0", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
+      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b1", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
     }
     if (url === "/api/compare") {
       return { ok: true, status: 200, json: async () => activeReport };
@@ -4866,5 +4868,245 @@ vm.runInContext(jsCode, sandbox);
     assert proc.returncode == 0, f"UI-R2 Node VM tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "ALL_UI_R2_VM_TESTS_PASSED" in proc.stdout
 
+
+def test_signature_added_card_matches_detail_title_in_node_vm(tmp_path: Path) -> None:
+    """Verify signature_added master item title matches formatChangeTitle in app.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node executable not installed in environment")
+
+    node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const htmlText = fs.readFileSync(process.argv[2], "utf8");
+const jsCode = fs.readFileSync(process.argv[3], "utf8");
+
+class ClassList {
+  constructor() { this.set = new Set(); }
+  _sync(str) { this.set = new Set(String(str || "").split(/\s+/).filter(Boolean)); }
+  add(...names) { names.forEach((n) => { if (n) this.set.add(n); }); }
+  remove(...names) { names.forEach((n) => this.set.delete(n)); }
+  contains(name) { return this.set.has(name); }
+  toggle(name, force) {
+    if (force === undefined) {
+      if (this.set.has(name)) { this.set.delete(name); return false; }
+      this.set.add(name); return true;
+    }
+    if (force) { this.set.add(name); return true; }
+    this.set.delete(name); return false;
+  }
+  toString() { return Array.from(this.set).join(" "); }
+}
+
+const idMap = new Map();
+class MockNode {
+  constructor(tag) {
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.classList = new ClassList();
+    this._textContent = "";
+    this.value = "";
+    this.disabled = false;
+    this.type = "";
+    this.title = "";
+    this.files = [];
+    this.open = false;
+  }
+  get id() { return this.attributes.get("id") || ""; }
+  set id(v) { this.attributes.set("id", String(v)); if (v) idMap.set(String(v), this); }
+  get className() { return this.classList.toString(); }
+  set className(v) { this.classList._sync(v); }
+  get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join("") : this._textContent; }
+  set textContent(v) { this.children = []; this._textContent = v == null ? "" : String(v); }
+  setAttribute(k, v) {
+    this.attributes.set(String(k), String(v));
+    if (k === "id") idMap.set(String(v), this);
+    if (k === "class") this.classList._sync(String(v));
+    if (k === "value") this.value = String(v);
+  }
+  getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
+  removeAttribute(k) { this.attributes.delete(k); }
+  appendChild(c) {
+    if (c && c.isFragment) {
+      c.children.slice().forEach((x) => this.appendChild(x));
+      c.children = [];
+      return c;
+    }
+    c.parentNode = this;
+    this.children.push(c);
+    return c;
+  }
+  append(...ns) { ns.forEach((n) => this.appendChild(n)); }
+  replaceChildren(...ns) { this.children = []; this._textContent = ""; ns.forEach((n) => this.appendChild(n)); }
+  remove() { if (this.parentNode) { this.parentNode.children = this.parentNode.children.filter((x) => x !== this); this.parentNode = null; } }
+  contains(t) { return this === t || this.children.some((c) => c.contains && c.contains(t)); }
+  addEventListener(t, fn) { if (!this.listeners.has(t)) this.listeners.set(t, []); this.listeners.get(t).push(fn); }
+  dispatchEvent(e) {
+    const evt = Object.assign({ target: this, preventDefault() {}, stopPropagation() {} }, e);
+    (this.listeners.get(evt.type) || []).forEach((fn) => fn.call(this, evt));
+  }
+  click() { this.dispatchEvent({ type: "click" }); }
+  focus() { mockDocument.activeElement = this; }
+  scrollIntoView() {}
+  _matchesPart(part) {
+    if (part.startsWith("#")) return this.id === part.slice(1);
+    if (part.startsWith(".")) return this.classList.contains(part.slice(1));
+    const eq = /^\[([^=\]]+)="([^"]*)"\]$/.exec(part);
+    if (eq) return this.getAttribute(eq[1]) === eq[2];
+    const has = /^\[([^\]]+)\]$/.exec(part);
+    if (has) return this.attributes.has(has[1]);
+    return this.tagName === part.toUpperCase();
+  }
+  _matches(sel) {
+    const tokens = sel.trim().match(/(?:#[^\s.#\[]+|\.[^\s.#\[]+|\[[^\]]+\]|[a-zA-Z0-9_-]+)/g);
+    return Boolean(tokens && tokens.length && tokens.every((t) => this._matchesPart(t)));
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const visit = (n) => { for (const c of n.children) { if (c.tagName && c._matches(sel)) out.push(c); if (c.children) visit(c); } };
+    visit(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+const rootBody = new MockNode("body");
+const stack = [{ tag: "body", node: rootBody }];
+const tokenRe = /<\/?([a-zA-Z0-9-]+)([^>]*)>/g;
+let tm;
+while ((tm = tokenRe.exec(htmlText)) !== null) {
+  const full = tm[0];
+  const tag = tm[1].toLowerCase();
+  if (["html", "head", "meta", "link", "script", "title"].includes(tag)) continue;
+  if (full.startsWith("</")) {
+    if (VOID_TAGS.has(tag)) continue;
+    for (let i = stack.length - 1; i >= 1; i -= 1) {
+      if (stack[i].tag === tag) { stack.length = i; break; }
+    }
+    continue;
+  }
+  const attrStr = tm[2];
+  const selfClosing = attrStr.trim().endsWith("/") || VOID_TAGS.has(tag);
+  const node = new MockNode(tag);
+  if (tag === "svg") node.namespaceURI = "http" + "://www.w3.org/2000/svg";
+  const attrRe = /([a-zA-Z0-9_-]+)(?:\s*=\s*"([^"]*)")?/g;
+  let am;
+  while ((am = attrRe.exec(attrStr)) !== null) node.setAttribute(am[1], am[2] !== undefined ? am[2] : "");
+  stack[stack.length - 1].node.appendChild(node);
+  if (!selfClosing) stack.push({ tag, node });
+}
+
+const mockDocument = {
+  readyState: "complete",
+  activeElement: null,
+  body: rootBody,
+  getElementById: (id) => idMap.get(id) || null,
+  createElement: (t) => new MockNode(t),
+  createElementNS: (ns, t) => { const n = new MockNode(t); n.namespaceURI = ns; return n; },
+  createTextNode: (txt) => { const n = new MockNode("#text"); n.textContent = txt; return n; },
+  createDocumentFragment: () => { const f = new MockNode("#fragment"); f.isFragment = true; return f; },
+  querySelectorAll: (s) => rootBody.querySelectorAll(s),
+  querySelector: (s) => rootBody.querySelector(s),
+  addEventListener() {},
+};
+
+const sigReport = {
+  verdict: "REVIEW_REQUIRED",
+  verdict_label: "CẦN RÀ SOÁT",
+  verdict_summary: "Có chữ ký số được thêm vào.",
+  metadata: {
+    compared_at: "2026-12-17T06:00:00Z", original_filename: "a.docx", modified_filename: "b.pdf",
+    original_page_count: 0, modified_page_count: 1, page_count_diff: 0,
+    ocr_mode: "auto", ocr_lang: "vie+eng", ocr_used_pages: [], warnings: [], incomplete: false,
+    comparison_mode: "docx_vs_pdf", original_format: "docx", modified_format: "pdf",
+    docx_mode: "text_only", docx_converter_engine: null,
+    checks: {
+      visual_status: "skipped_docx_source", visual_diff_applicable: false, visual_exact_match: null,
+      page_sizes_match: null, ocr_required: false, ocr_complete: true,
+      extraction_incomplete: false, diff_incomplete: false, hidden_text_incomplete: false,
+      png_budget_exhausted: false, link_inspection_complete: true, link_changes: [], unverified_interactive_content: [],
+    },
+  },
+  similarity: { strict_similarity: 92, normalized_similarity: 95, strict_exact_match: false, normalized_exact_match: false, original_char_count: 100, modified_char_count: 180, total_deleted_chars: 0, total_inserted_chars: 80 },
+  risk_summary: { critical: 0, high: 0, medium: 0, low: 1, anomaly_count: 0, total_changes: 1 },
+  page_diffs: [
+    { slot_index: 0, page_original: null, page_modified: 7, status: "modified", strict_similarity: 92, normalized_similarity: 95, exact_match: false, change_count: 1, deleted_chars: 0, inserted_chars: 80, inline_tokens: [] },
+  ],
+  changes: [
+    {
+      id: "chg-0001", page_original: null, page_modified: 7, change_type: "signature_added",
+      original_text: "", modified_text: "Digitally signed by ACME\nOID.0.9.2342.19200300.100.1.1=MST:0100000001",
+      context_before: "", context_after: "", deleted_chars: 0, inserted_chars: 80,
+      tokens: [{ op: "insert", text: "Digitally signed by ACME\nOID.0.9.2342.19200300.100.1.1=MST:0100000001" }],
+      risk_level: "low", risk_codes: ["DIGITAL_SIGNATURE_ADDED"],
+      risk_reasons: ["Có chữ ký số được thêm vào (Trang 7)."], whitespace_only: false,
+    },
+  ],
+  anomalies: [],
+  visual_pages: [],
+};
+
+const sandbox = {
+  document: mockDocument,
+  window: { document: mockDocument, scrollY: 0, setInterval: () => 1, clearInterval() {}, setTimeout: (fn) => { fn(); return 1; }, scrollTo() {}, addEventListener() {} },
+  FormData: class { append() {} },
+  AbortController: class { constructor() { this.signal = { aborted: false }; } abort() {} },
+  Blob: class {},
+  URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
+  fetch: async (url) => {
+    if (url === "/api/health") {
+      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b1", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
+    }
+    if (url === "/api/compare") {
+      return { ok: true, status: 200, json: async () => sigReport };
+    }
+    throw new Error("Unexpected fetch: " + url);
+  },
+  console, Number, String, Array, Map, Set, Date, Math, RegExp, JSON, Boolean, Error,
+};
+
+vm.createContext(sandbox);
+vm.runInContext(jsCode, sandbox);
+
+(async () => {
+  const flush = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
+  await flush();
+  const origInput = idMap.get("input-original");
+  const modInput = idMap.get("input-modified");
+  origInput.files = [{ name: "a.docx", size: 2048, type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }];
+  origInput.dispatchEvent({ type: "change" });
+  modInput.files = [{ name: "b.pdf", size: 2048, type: "application/pdf" }];
+  modInput.dispatchEvent({ type: "change" });
+  idMap.get("compare-form").dispatchEvent({ type: "submit" });
+  await flush();
+
+  const firstCardTitle = idMap.get("changes-list").querySelector(".change-card").querySelector(".change-item-title").textContent;
+  const detailTitle = idMap.get("detail-title").textContent;
+  assert.strictEqual(detailTitle, "Có chữ ký số được thêm vào (Trang 7)");
+  assert.strictEqual(firstCardTitle, "1. " + detailTitle);
+  assert.ok(!firstCardTitle.includes("(không có)"), "Unexpected replace placeholder in signature card: " + firstCardTitle);
+  console.log("SIGNATURE_UI_OK");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    runner_script = tmp_path / "sig_ui_vm_runner.cjs"
+    runner_script.write_text(node_script, encoding="utf-8")
+    proc = subprocess.run(
+        [node_bin, str(runner_script), str(INDEX_HTML), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"Signature UI Node VM test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "SIGNATURE_UI_OK" in proc.stdout
 
 

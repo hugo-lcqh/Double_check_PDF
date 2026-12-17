@@ -66,6 +66,7 @@ class ChangeType(str, Enum):
     PAGE_ADDED = "page_added"
     PAGE_REMOVED = "page_removed"
     MOVED = "moved"
+    SIGNATURE_ADDED = "signature_added"
 
 
 class DiffTokenOp(str, Enum):
@@ -144,6 +145,7 @@ class ExtractedPage(BaseModel):
     incomplete: bool = False
     ocr_status: Literal["not_required", "disabled", "completed", "skipped", "failed"] = "not_required"
     links: list[PdfLink] = Field(default_factory=list)
+    signature_lines: dict[int, int] = Field(default_factory=dict)
 
 
 class ExtractedDocument(BaseModel):
@@ -159,6 +161,7 @@ class ExtractedDocument(BaseModel):
     link_inspection_complete: bool = False
     source_format: DocumentFormat = "pdf"
     docx_headers_footers: list[str] = Field(default_factory=list)
+    has_signature_fields: bool = False
 
 
 class PageAlignment(BaseModel):

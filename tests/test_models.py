@@ -37,7 +37,7 @@ from pdf_checker.models import (
 
 
 def test_package_version() -> None:
-    assert pdf_checker.__version__ == "0.2.0"
+    assert pdf_checker.__version__ == "0.3.0b1"
 
 
 def test_enum_values_match_spec() -> None:
@@ -53,6 +53,7 @@ def test_enum_values_match_spec() -> None:
         "page_added",
         "page_removed",
         "moved",
+        "signature_added",
     ]
     assert [e.value for e in DiffTokenOp] == ["equal", "insert", "delete"]
     assert [e.value for e in AnomalyType] == [

@@ -42,6 +42,7 @@
   };
 
   const CHANGE_TYPE_LABELS = {
+    signature_added: "Có chữ ký số được thêm vào",
     insert: "Thêm nội dung",
     delete: "Xoá nội dung",
     replace: "Thay đổi nội dung",
@@ -51,6 +52,7 @@
   };
 
   const CHANGE_TYPE_SHORT_LABELS = {
+    signature_added: "Chữ ký số",
     insert: "+ Thêm",
     delete: "- Xoá",
     replace: "Sửa",
@@ -123,6 +125,7 @@
   };
 
   const RISK_CODE_LABELS = {
+    DIGITAL_SIGNATURE_ADDED: "Có chữ ký số được thêm vào",
     PAGE_ADDED: "Thêm trang",
     PAGE_REMOVED: "Xoá trang",
     FORMATTING_OR_WHITESPACE: "Đổi định dạng hoặc khoảng trắng",
@@ -856,6 +859,8 @@
     const converterDot = byId("docx-converter-dot");
     const converterText = byId("docx-converter-text");
     const footerVersion = byId("footer-version");
+    const fallbackVersion = "0.3.0-beta";
+    footerVersion.textContent = "Phiên bản v" + fallbackVersion;
 
     try {
       const response = await fetch("/api/health", {
@@ -866,8 +871,8 @@
         throw new Error("HTTP " + response.status);
       }
       const data = await response.json();
-      const version = data && data.version ? "v" + String(data.version) : "v0.2.0";
-      footerVersion.textContent = "Phiên bản " + version;
+      const version = data && data.version ? String(data.version).replace(/b\d+$/, "-beta") : fallbackVersion;
+      footerVersion.textContent = "Phiên bản v" + version;
 
       const langs = Array.isArray(data && data.tesseract_languages) ? data.tesseract_languages : [];
       state.health = {
@@ -3200,6 +3205,9 @@
         " sang " + formatMoveLocation(chg.page_modified, chg.char_offset_modified);
     }
     const cType = chg.change_type || "replace";
+    if (cType === "signature_added") {
+      return CHANGE_TYPE_LABELS[cType] + " (Trang " + chg.page_modified + ")";
+    }
     const orig = typeof chg.original_text === "string" ? chg.original_text : "";
     const mod = typeof chg.modified_text === "string" ? chg.modified_text : "";
     if (INVISIBLE_CODEPOINT_RE.test(orig) || INVISIBLE_CODEPOINT_RE.test(mod)) {
@@ -3239,6 +3247,10 @@
       return "";
     }
     const cType = chg.change_type || "replace";
+    if (cType === "signature_added") {
+      const preview = compactSnippet(displayDiffText(chg.modified_text || "", true), 48);
+      return formatChangeTitle(chg) + (preview ? " · " + preview : "");
+    }
     if (cType === "insert" || cType === "page_added") {
       const insertedChars = Number(chg.inserted_chars || (typeof chg.modified_text === "string" ? chg.modified_text.length : 0));
       const preview = compactSnippet(displayDiffText(chg.modified_text || "", true), 36);
@@ -3793,6 +3805,13 @@
       return row;
     }
     const cType = chg.change_type || "replace";
+    if (cType === "signature_added") {
+      const rawMod = typeof chg.modified_text === "string" ? chg.modified_text : "";
+      const preview = compactSnippet(displayDiffText(rawMod), 48);
+      const sigText = CHANGE_TYPE_SHORT_LABELS[cType] + (preview ? " · " + preview : "");
+      row.appendChild(el("ins", "diff-ins", sigText));
+      return row;
+    }
     if (cType === "insert" || cType === "page_added") {
       const insertedChars = Number(
         chg.inserted_chars || (typeof chg.modified_text === "string" ? chg.modified_text.length : 0)
@@ -3879,14 +3898,23 @@
       if (!chg.entries) previewEl.title = formatChangeSummary(chg);
       selectBtn.appendChild(titleEl);
       selectBtn.appendChild(previewEl);
-    } else if (cType === "insert" || cType === "page_added" || cType === "delete" || cType === "page_removed") {
+    } else if (
+      cType === "signature_added" ||
+      cType === "insert" ||
+      cType === "page_added" ||
+      cType === "delete" ||
+      cType === "page_removed"
+    ) {
       const titleEl = el("span", "change-item-title", orderNum + ". " + formatChangeTitle(chg));
       titleEl.title = formatChangeSummary(chg);
       selectBtn.appendChild(titleEl);
 
-      const reasonSubtitle = getChangeReasonSubtitle(chg);
-      if (reasonSubtitle) {
-        selectBtn.appendChild(el("span", "change-item-reason", reasonSubtitle));
+      const subtitle =
+        cType === "signature_added"
+          ? compactSnippet(displayDiffText(chg.modified_text || ""), 56) || getChangeReasonSubtitle(chg)
+          : getChangeReasonSubtitle(chg);
+      if (subtitle) {
+        selectBtn.appendChild(el("span", "change-item-reason", subtitle));
       }
     } else {
       const titleRow = el("span", "change-item-title chg");
@@ -3927,7 +3955,30 @@
     const cType = chg.change_type || "replace";
     const diffRow = el("div", "detail-hero-diff");
 
-    if (cType === "insert" || cType === "page_added") {
+    if (cType === "signature_added") {
+      const charCount = Number(
+        chg.inserted_chars || (typeof chg.modified_text === "string" ? chg.modified_text.length : 0)
+      );
+      diffRow.classList.add("is-long");
+      diffRow.appendChild(
+        el(
+          "span",
+          "detail-hero-single-badge detail-hero-single-ins",
+          CHANGE_TYPE_SHORT_LABELS[cType] + " · +" + formatNumberVi(charCount) + " ký tự"
+        )
+      );
+      const previewSegs = truncateDiffSegs(
+        buildStyledDiffSegments(String(chg.modified_text || ""), 1, "insert", false),
+        120
+      );
+      if (previewSegs.length > 0) {
+        const valWrap = el("span", "detail-hero-side");
+        const valSpan = el("span", "detail-hero-value detail-hero-value-b");
+        appendDiffSegs(valSpan, previewSegs, null);
+        valWrap.appendChild(valSpan);
+        diffRow.appendChild(valWrap);
+      }
+    } else if (cType === "insert" || cType === "page_added") {
       const charCount = Number(
         chg.inserted_chars || (typeof chg.modified_text === "string" ? chg.modified_text.length : 0)
       );
@@ -4465,7 +4516,7 @@
   function buildSmartChangeDiffView(chg, changeData) {
     const section = el("div", "detail-diff-section");
     const cType = chg.change_type || "replace";
-    const isInsert = cType === "insert" || cType === "page_added";
+    const isInsert = cType === "insert" || cType === "page_added" || cType === "signature_added";
     const isDelete = cType === "delete" || cType === "page_removed";
     const isSingleSide = isInsert || isDelete;
     const isExpanded = state.changeDetail.expandedIds.has(chg.id);
@@ -5055,7 +5106,7 @@
 
         openBtn.appendChild(el("span", "reg-n r-" + riskLevel, String(entry.num)));
         const body = el("span", "reg-body");
-        if (chg.entries || chg.change_type === "moved") {
+        if (chg.entries || chg.change_type === "moved" || chg.change_type === "signature_added") {
           body.appendChild(el("span", "reg-title", formatChangeTitle(chg)));
           body.appendChild(buildMasterPreviewRow(chg));
         } else {

@@ -996,6 +996,13 @@ def classify_change(change: DiffChange) -> DiffChange:
         # Move detection has already classified the actual edits within the block.
         return change.model_copy()
 
+    if change.change_type is ChangeType.SIGNATURE_ADDED:
+        return change.model_copy(update={
+            "risk_level": RiskLevel.LOW,
+            "risk_codes": ["DIGITAL_SIGNATURE_ADDED"],
+            "risk_reasons": [f"Có chữ ký số được thêm vào (Trang {change.page_modified})."],
+        })
+
     if change.change_type is ChangeType.PAGE_ADDED:
         page_desc = f" trang {change.page_modified}" if change.page_modified is not None else ""
         return change.model_copy(

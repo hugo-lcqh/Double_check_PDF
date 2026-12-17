@@ -102,6 +102,7 @@ _RISK_LABELS: dict[RiskLevel, str] = {
 }
 
 _CHANGE_TYPE_LABELS: dict[ChangeType, str] = {
+    ChangeType.SIGNATURE_ADDED: "Có chữ ký số được thêm vào",
     ChangeType.INSERT: "Thêm nội dung",
     ChangeType.DELETE: "Xoá nội dung",
     ChangeType.REPLACE: "Thay đổi nội dung",
@@ -932,6 +933,8 @@ def _write_change_card(
     page_label = _format_page_pair(
         change.page_original, change.page_modified, comparison_mode=comparison_mode
     )
+    if change.change_type == ChangeType.SIGNATURE_ADDED:
+        page_label = f"Trang {change.page_modified}"
     if change.change_type == ChangeType.MOVED:
         source_document = "văn bản Word" if comparison_mode == "docx_vs_pdf" else "bản A"
         source = (f"trang {change.page_original}" if change.page_original is not None
@@ -998,7 +1001,7 @@ def _write_change_card(
         out.append("<div>")
         for code in change.risk_codes:
             out.append('<span class="code-pill mono">')
-            out.append_escaped(code)
+            out.append_escaped(_CHANGE_TYPE_LABELS[ChangeType.SIGNATURE_ADDED] if code == "DIGITAL_SIGNATURE_ADDED" else code)
             out.append("</span>")
         out.append("</div>")
     if change.risk_reasons:
