@@ -8,13 +8,16 @@
 ;   - tesseract\         (bundled Tesseract OCR engine, vie+eng tessdata & licenses)
 ;
 ; Compile via:
-;   ISCC.exe /DMyAppVersion=0.2.0 packaging\windows\installer.iss
+;   ISCC.exe packaging\windows\installer.iss
 
 #ifndef MyAppName
   #define MyAppName "Double Check PDF"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0"
+  #define MyAppVersion "0.3.0-beta"
+#endif
+#ifndef MyAppVersionNumeric
+  #define MyAppVersionNumeric "0.3.0.0"
 #endif
 #ifndef MyAppPublisher
   #define MyAppPublisher "Double Check PDF"
@@ -63,7 +66,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 DisableWelcomePage=no
-VersionInfoVersion={#MyAppVersion}.0
+VersionInfoVersion={#MyAppVersionNumeric}
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription=100% Local PDF Contract Diff & Risk Checker
 

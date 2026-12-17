@@ -410,6 +410,50 @@ make_scanned_pdf(
         }
         Write-Host "[smoke-test] pdfcheck.exe OCR diff check passed (changes=$(@($diffReport.changes).Count), verdict=$($diffReport.verdict))"
 
+        $docxSmokeScript = Join-Path $smokeWorkDir "verify_docx_fallback.py"
+        $docxSmokeCode = @'
+import subprocess
+import sys
+from pathlib import Path
+
+import pymupdf
+
+from pdf_checker.models import ComparisonReport
+
+cli, fixture, work_dir = map(Path, sys.argv[1:])
+target_pdf = work_dir / "contract_word_export.pdf"
+report_path = work_dir / "cli_docx_report.json"
+
+with pymupdf.open() as document:
+    page = document.new_page()
+    page.insert_text((72, 72), "Service contract for the Windows smoke test.")
+    document.save(target_pdf)
+
+process = subprocess.run(
+    [str(cli), "compare", str(fixture), str(target_pdf), "--docx-mode", "auto",
+     "--fail-on", "critical", "--output-json", str(report_path), "--quiet"],
+    timeout=120,
+    check=False,
+)
+if process.returncode not in (0, 1):
+    raise SystemExit(f"pdfcheck.exe DOCX smoke test exited {process.returncode}")
+report = ComparisonReport.model_validate_json(report_path.read_bytes())
+if (
+    report.metadata.comparison_mode != "docx_vs_pdf"
+    or report.metadata.docx_mode != "auto"
+    or report.metadata.docx_converter_engine is not None
+    or report.metadata.checks.visual_status != "skipped_docx_source"
+):
+    raise SystemExit(f"Expected auto DOCX text fallback, got {report.metadata}")
+print("[smoke-test] pdfcheck.exe auto DOCX text fallback passed")
+'@
+        [System.IO.File]::WriteAllText($docxSmokeScript, $docxSmokeCode, $utf8NoBom)
+        $docxFixture = Join-Path $RepoRoot "tests\fixtures\windows-smoke-contract.docx"
+        Invoke-CheckedCommand `
+            -Executable $VenvPython `
+            -Arguments @($docxSmokeScript, $cliExe, $docxFixture, $smokeWorkDir) `
+            -Description "Live pdfcheck.exe smoke test (DOCX auto text fallback)"
+
         # 4. GUI executable smoke test: headless local server (/ , /api/health, /api/compare)
         Write-Host "[smoke-test] Starting DoubleCheckPDF.exe --headless --no-browser --host 127.0.0.1 --port $Port"
         $guiProc = Start-Process `
@@ -642,7 +686,9 @@ try {
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($appVersion)) {
         throw "Failed to read package version from pdf_checker.__version__."
     }
-    Write-Host "[version] Double Check PDF v$appVersion"
+    $appDisplayVersion = $appVersion -replace 'b\d+$', '-beta'
+    $appNumericVersion = ($appVersion -replace 'b\d+$', '') + '.0'
+    Write-Host "[version] Double Check PDF v$appDisplayVersion"
 
     # Step 2: Offline icon generation
     Write-Step "2/10 -- Generate multi-resolution Windows icon offline"
@@ -769,7 +815,8 @@ try {
         Invoke-CheckedCommand `
             -Executable $isccExe `
             -Arguments @(
-                "/DMyAppVersion=$appVersion",
+                "/DMyAppVersion=$appDisplayVersion",
+                "/DMyAppVersionNumeric=$appNumericVersion",
                 "/DMyDistDir=$DistAppDir",
                 "/DMyOutputDir=$ReleaseDir",
                 "/DMyIconFile=$IconPath",

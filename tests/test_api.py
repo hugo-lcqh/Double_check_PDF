@@ -745,6 +745,52 @@ def test_report_html_validation_and_size_limit(
         assert resp_big.json()["error_code"] == "FILE_TOO_LARGE"
 
 
+@pytest.mark.parametrize(
+    ("original_format", "side", "kind", "bbox", "page_num", "status"),
+    [
+        ("docx", "original", "tiny_font_text", [50, 100, 70, 110], None, 422),
+        ("docx", "original", "off_page_text", [50, 100, 70, 110], None, 422),
+        ("docx", "original", "off_page_text", None, None, 422),
+        ("docx", "original", "invisible_render_mode", None, None, 422),
+        ("pdf", "original", "invisible_unicode", None, None, 422),
+        ("docx", "modified", "invisible_unicode", None, None, 422),
+        ("docx", "original", "docx_hidden_comment", None, 0, 422),
+        ("docx", "original", "docx_hidden_comment", None, -1, 422),
+        ("docx", "original", "tiny_font_text", None, None, 200),
+        ("docx", "original", "docx_hidden_comment", None, None, 200),
+        ("docx", "original", "tiny_font_text", [50, 100, 70, 110], 2, 200),
+    ],
+)
+def test_report_html_validates_anomaly_page_location(
+    client: TestClient,
+    make_digital_pdf: Any,
+    original_format: str,
+    side: str,
+    kind: str,
+    bbox: list[int] | None,
+    page_num: int | None,
+    status: int,
+) -> None:
+    pdf_bytes = make_digital_pdf(["Contract terms", "Appendix"])
+    report = ComparisonService().compare_pdfs(pdf_bytes, pdf_bytes, ocr_mode="off", visual_scope="none")
+    payload = report.model_dump(mode="json")
+    if original_format == "docx":
+        payload["metadata"].update(original_format="docx", comparison_mode="docx_via_pdf")
+    payload["anomalies"] = [{
+        "id": "anom-0001", "document_side": side, "page_num": page_num, "anomaly_type": kind,
+        "risk_level": "high", "description": "Finding", "snippet": "Contract terms", "bbox": bbox,
+    }]
+
+    response = client.post("/api/report/html", json=payload)
+
+    assert response.status_code == status
+    if status == 422:
+        assert response.json()["error_code"] == "VALIDATION_ERROR"
+    else:
+        location = "XML Word" if page_num is None else f"Trang {page_num}"
+        assert f"<td>Word Gốc (.docx)</td><td>{location}</td>" in response.text
+
+
 def test_report_html_rejects_html_amplification_exceeding_output_cap_413(
     client: TestClient,
     sample_contract_original_bytes: bytes,

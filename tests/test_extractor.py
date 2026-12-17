@@ -1937,6 +1937,116 @@ class TestSameBaselineFormLeaderMerging:
             "Địa chỉ: TP. Hồ Chí Minh",
         ]
 
+    def test_mid_line_patch_drawn_first_keeps_line_in_reading_order(self) -> None:
+        # An edited word re-drawn earlier in the content stream than its own line must not
+        # move the merged line above the line that precedes it on the page.
+        def line(text: str, x0: float, x1: float, y: float, order: int):
+            bbox = (x0, y - 10.0, x1, y + 2.0)
+            frag = extractor_module._SpanFragment(text, bbox, y, 12.0, "times", order)
+            return extractor_module._ExtractedLine(text, bbox, y, 12.0, [frag], order)
+
+        lines = [
+            line("bồi thường 5% tổng giá trị", 300.0, 420.0, 116.4, 0),
+            line("6.2. ", 50.0, 70.0, 100.0, 1),
+            line("Nếu Bên A hủy tổ chức chuyến tham quan cho Bên", 80.0, 540.0, 100.0, 2),
+            line("A phải hoàn lại 100% số tiền cọc cho Bên B và ", 80.0, 299.0, 117.0, 3),
+            line(" hợp đồng cho", 421.0, 540.0, 117.0, 4),
+            line("Bên B.", 80.0, 120.0, 133.0, 5),
+        ]
+        merged = extractor_module._merge_same_baseline_form_lines(lines, 595.0, 842.0)
+        assert [item.text for item in merged] == [
+            "6.2. ",
+            "Nếu Bên A hủy tổ chức chuyến tham quan cho Bên",
+            "A phải hoàn lại 100% số tiền cọc cho Bên B và bồi thường 5% tổng giá trị hợp đồng cho",
+            "Bên B.",
+        ]
+
+    @pytest.mark.parametrize(
+        ("left", "right", "glyph", "expected"),
+        [
+            ("Tổng giá trị Hợp đồng: 172.", "13.984 VND", "2", "Tổng giá trị Hợp đồng: 172.213.984 VND"),
+            ("Bên ", " hoàn", "B", "Bên B hoàn"),
+        ],
+    )
+    def test_splices_contained_glyph_at_placeholder(
+        self, left: str, right: str, glyph: str, expected: str,
+    ) -> None:
+        span = extractor_module._SpanFragment
+        line = extractor_module._ExtractedLine
+        before = line("Previous line", (100.0, 70.0, 210.0, 82.0), 80.0, 12.0, [], 1)
+        host_fragments = [
+            span(left, (224.7, 90.0, 245.7, 102.0), 100.0, 12.0, "Times", 2),
+            span(" ", (245.7, 90.0, 251.7, 102.0), 100.0, 12.0, "Times", 2),
+            span(right, (251.7, 90.0, 315.0, 102.0), 100.0, 12.0, "Times", 2),
+        ]
+        host = line(left + " " + right, (224.7, 90.0, 315.0, 102.0), 100.0, 12.0, host_fragments, 2)
+        patch_bbox = (245.7, 88.0, 251.7, 103.0)
+        patch = span(glyph, patch_bbox, 100.0, 11.38, "Helvetica", 3)
+        overlay = line(glyph, patch_bbox, 100.0, 11.38, [patch], 3)
+        after = line("Next line", (100.0, 115.0, 195.0, 127.0), 125.0, 12.0, [], 4)
+
+        merged = extractor_module._merge_same_baseline_form_lines([before, host, after, overlay], 595.0, 842.0)
+
+        assert [item.text for item in merged] == [before.text, expected, after.text]
+        assert merged[1].order_index == host.order_index
+        assert merged[1].fragments == [host_fragments[0], patch, host_fragments[2]]
+
+    def test_splices_overlay_in_gap_inside_a_single_span(self) -> None:
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            page.insert_text((50.0, 100.0), "Bên A hoàn thành", fontname="tiro", fontsize=12.0)
+            host = page.get_text("rawdict")["blocks"][0]["lines"][0]["spans"][0]
+            removed = next(char for char in host["chars"] if char["c"] == "A")
+            slot = pymupdf.Rect(removed["bbox"])
+            page.add_redact_annot(pymupdf.Rect(slot.x0 + 0.1, slot.y0, slot.x1 - 0.1, slot.y1), fill=False)
+            page.apply_redactions()
+            origin = pymupdf.Point(removed["origin"])
+            width = pymupdf.get_text_length("B", fontname="helv", fontsize=11.38)
+            page.insert_text(origin, "B", fontsize=11.38, morph=(origin, pymupdf.Matrix(slot.width / width, 1.0)))
+            data = pdf.tobytes()
+
+        extracted = extract_document(data, filename="redacted_role.pdf", ocr_mode=OcrMode.OFF)
+
+        assert extracted.pages[0].raw_text == "Bên B hoàn thành"
+        assert sorted(span.text for span in extracted.pages[0].spans) == ["B", "Bên  hoàn thành"]
+
+    @pytest.mark.parametrize(("placeholder", "patch_size"), [("1", 11.38), (" ", 22.0)])
+    def test_contained_glyph_stays_separate_over_text_or_with_large_size_difference(
+        self, placeholder: str, patch_size: float,
+    ) -> None:
+        span = extractor_module._SpanFragment
+        line = extractor_module._ExtractedLine
+        host_fragments = [
+            span("172.", (224.7, 90.0, 245.7, 102.0), 100.0, 12.0, "Times", 0),
+            span(placeholder, (245.7, 90.0, 251.7, 102.0), 100.0, 12.0, "Times", 0),
+            span("13.984 VND", (251.7, 90.0, 315.0, 102.0), 100.0, 12.0, "Times", 0),
+        ]
+        host = line("172." + placeholder + "13.984 VND", (224.7, 90.0, 315.0, 102.0), 100.0, 12.0, host_fragments, 0)
+        patch_bbox = (245.7, 88.0, 251.7, 103.0)
+        patch = span("2", patch_bbox, 100.0, patch_size, "Helvetica", 1)
+        overlay = line("2", patch_bbox, 100.0, patch_size, [patch], 1)
+
+        assert extractor_module._merge_same_baseline_form_lines([host, overlay], 595.0, 842.0) == [host, overlay]
+
+    def test_contained_glyph_stays_separate_in_a_two_column_band(self) -> None:
+        span = extractor_module._SpanFragment
+        line = extractor_module._ExtractedLine
+        fragments = [
+            span("Bên ", (110.0, 90.0, 135.0, 102.0), 100.0, 12.0, "Times", 0),
+            span(" ", (135.0, 90.0, 142.0, 102.0), 100.0, 12.0, "Times", 0),
+            span(" hoàn", (142.0, 90.0, 170.0, 102.0), 100.0, 12.0, "Times", 0),
+        ]
+        patch_bbox = (135.0, 88.0, 142.0, 103.0)
+        lines = [
+            line("Bên   hoàn", (110.0, 90.0, 170.0, 102.0), 100.0, 12.0, fragments, 0),
+            line("Left column", (110.0, 120.0, 170.0, 132.0), 130.0, 12.0, [], 1),
+            line("Right column", (355.0, 90.0, 420.0, 102.0), 100.0, 12.0, [], 2),
+            line("Second row", (355.0, 120.0, 420.0, 132.0), 130.0, 12.0, [], 3),
+            line("B", patch_bbox, 100.0, 11.38, [span("B", patch_bbox, 100.0, 11.38, "Helvetica", 4)], 4),
+        ]
+
+        assert extractor_module._merge_same_baseline_form_lines(lines, 595.0, 842.0) == lines
+
     def test_two_column_same_y_lines_are_not_merged(self) -> None:
         # Both direct helper call and full PDF extraction must keep parallel columns separate.
         synthetic = [
@@ -2073,3 +2183,259 @@ class TestSameBaselineFormLeaderMerging:
             "01",
             "Họ tên: Lê Chí Quốc Hùng.......Sinh ngày 29/03/2002",
         ]
+
+    def test_bordered_table_cell_splices_overlay_glyph_patch(self) -> None:
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=595.0, height=300.0)
+            col_xs = [50.0, 360.0, 540.0]
+            row_ys = [60.0, 100.0, 170.0]
+            for y in row_ys:
+                page.draw_line((col_xs[0], y), (col_xs[-1], y), color=(0, 0, 0), width=1.0)
+            for x in col_xs:
+                page.draw_line((x, row_ys[0]), (x, row_ys[-1]), color=(0, 0, 0), width=1.0)
+
+            page.insert_text((60.0, 85.0), "Hang muc", fontname="helv", fontsize=8.0)
+            page.insert_text((370.0, 85.0), "Thanh tien", fontname="helv", fontsize=8.0)
+            # Single-cell line and cross-border single-span table line (VAT 8% in col 0, amount in col 1).
+            page.insert_text((60.0, 125.0), "Chi phi 8% hop dong", fontname="helv", fontsize=8.0)
+            page.insert_text((325.0, 150.0), "VAT 8%          12.749.164", fontname="helv", fontsize=6.1)
+
+            targets = []
+            for block in page.get_text("rawdict")["blocks"]:
+                if block.get("type") != 0:
+                    continue
+                for ln in block["lines"]:
+                    for sp in ln["spans"]:
+                        for ch in sp["chars"]:
+                            if ch["c"] == "8":
+                                targets.append((ch["bbox"], ch["origin"], sp["size"]))
+            assert len(targets) == 2
+
+            for bbox, _origin, _size in targets:
+                slot = pymupdf.Rect(bbox)
+                page.add_redact_annot(slot + (0.05, 0.05, -0.05, -0.05), fill=False, cross_out=False)
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+
+            for bbox, origin_xy, size in targets:
+                slot = pymupdf.Rect(bbox)
+                origin = pymupdf.Point(origin_xy)
+                width = pymupdf.get_text_length("2", fontsize=size)
+                page.insert_text(
+                    origin, "2", fontsize=size,
+                    morph=(origin, pymupdf.Matrix((slot.x1 - origin.x) / width, 1.0)),
+                )
+            data = pdf.tobytes()
+
+        extracted = extract_document(data, filename="table_patch.pdf", ocr_mode=OcrMode.OFF)
+        lines = extracted.pages[0].raw_text.splitlines()
+        assert "Chi phi 2% hop dong" in lines
+        assert "VAT 2%          12.749.164" in lines
+        assert "2" not in lines
+
+    def test_bordered_table_does_not_splice_patch_across_cell_boundary(self) -> None:
+        span = extractor_module._SpanFragment
+        line = extractor_module._ExtractedLine
+        cells = [
+            (0, 0, (50.0, 80.0, 200.0, 120.0)),
+            (0, 1, (200.0, 80.0, 350.0, 120.0)),
+        ]
+        left_frag = span("VAT ", (180.0, 92.0, 198.0, 104.0), 100.0, 10.0, "helv", 0)
+        right_frag = span(" 12.000", (204.0, 92.0, 240.0, 104.0), 100.0, 10.0, "helv", 0)
+        host = line("VAT  12.000", (180.0, 92.0, 240.0, 104.0), 100.0, 10.0, [left_frag, right_frag], 0)
+        patch_frag = span("2", (199.0, 92.0, 203.0, 104.0), 100.0, 10.0, "helv", 1)
+        patch = line("2", (199.0, 92.0, 203.0, 104.0), 100.0, 10.0, [patch_frag], 1)
+
+        assert extractor_module._splice_line_patch(host, patch, cells=cells) is None
+
+    def test_splice_performance_with_6000_host_chars_and_2000_patches(self) -> None:
+        import time
+        from pdf_checker.models import WorkBudget
+
+        chars: list[dict[str, Any]] = []
+        x = 10.0
+        for _ in range(2_000):
+            for ch in ("a", "b", " "):
+                chars.append({"c": ch, "bbox": (x, 90.0, x + 4.0, 102.0)})
+                x += 4.0
+
+        host_text = "".join(char["c"] for char in chars)
+        host_frag = extractor_module._SpanFragment(
+            host_text, (10.0, 90.0, x, 102.0), 100.0, 10.0, "helv", 0, chars=chars,
+        )
+        host = extractor_module._ExtractedLine(
+            host_text, (10.0, 90.0, x, 102.0), 100.0, 10.0, [host_frag], 0,
+        )
+
+        patches: list[extractor_module._ExtractedLine] = []
+        px = 18.0
+        for idx in range(2_000):
+            pb = (px, 90.0, px + 4.0, 102.0)
+            pf = extractor_module._SpanFragment(
+                "X", pb, 100.0, 10.0, "helv", idx + 1, chars=[{"c": "X", "bbox": pb}],
+            )
+            patches.append(extractor_module._ExtractedLine("X", pb, 100.0, 10.0, [pf], idx + 1))
+            px += 12.0
+
+        budget = WorkBudget(extractor_module.SPLICE_PAGE_WORK_LIMIT)
+        t0 = time.perf_counter()
+        rebuilt, _, consumed = extractor_module._splice_cluster_patches_with_map(
+            [host, *patches], set(), budget=budget,
+        )
+        elapsed_cluster = time.perf_counter() - t0
+        assert elapsed_cluster < 0.5
+        assert budget.incomplete is False
+        assert len(consumed) == 2_000
+        assert len(rebuilt) == 1
+        assert rebuilt[0].text == "abX" * 2_000
+
+        cells = [(0, 0, (0.0, 50.0, x + 50.0, 150.0))]
+        cell_map = {(0, 0): [host, *patches]}
+        table_budget = WorkBudget(extractor_module.SPLICE_PAGE_WORK_LIMIT)
+        t1 = time.perf_counter()
+        extractor_module._splice_table_cell_patches(
+            cell_map, cells, x + 50.0, 842.0, budget=table_budget,
+        )
+        elapsed_table = time.perf_counter() - t1
+        assert elapsed_table < 0.5
+        assert table_budget.incomplete is False
+        assert len(cell_map[(0, 0)]) == 1
+        assert cell_map[(0, 0)][0].text == "abX" * 2_000
+
+    def test_splice_stops_safely_and_preserves_unspliced_lines_when_work_budget_exhausted(
+        self,
+    ) -> None:
+        from pdf_checker.models import WorkBudget
+
+        chars = [
+            {"c": ch, "bbox": (10.0 + idx * 5.0, 90.0, 15.0 + idx * 5.0, 102.0)}
+            for idx, ch in enumerate("ab cd ef")
+        ]
+        host_frag = extractor_module._SpanFragment(
+            "ab cd ef", (10.0, 90.0, 50.0, 102.0), 100.0, 10.0, "helv", 0, chars=chars,
+        )
+        host = extractor_module._ExtractedLine(
+            "ab cd ef", (10.0, 90.0, 50.0, 102.0), 100.0, 10.0, [host_frag], 0,
+        )
+        p1_bbox = (20.0, 90.0, 25.0, 102.0)
+        p1 = extractor_module._ExtractedLine(
+            "X", p1_bbox, 100.0, 10.0,
+            [extractor_module._SpanFragment("X", p1_bbox, 100.0, 10.0, "helv", 1, chars=[{"c": "X", "bbox": p1_bbox}])],
+            1,
+        )
+        p2_bbox = (35.0, 90.0, 40.0, 102.0)
+        p2 = extractor_module._ExtractedLine(
+            "Y", p2_bbox, 100.0, 10.0,
+            [extractor_module._SpanFragment("Y", p2_bbox, 100.0, 10.0, "helv", 2, chars=[{"c": "Y", "bbox": p2_bbox}])],
+            2,
+        )
+
+        # Exhausted before splicing: keeps all lines unspliced.
+        zero_budget = WorkBudget(2)
+        rebuilt_none, repl_none, consumed_none = extractor_module._splice_cluster_patches_with_map(
+            [host, p1, p2], set(), budget=zero_budget,
+        )
+        assert zero_budget.incomplete is True
+        assert repl_none == {}
+        assert consumed_none == set()
+        assert [line.text for line in rebuilt_none] == ["ab cd ef", "X", "Y"]
+
+        # Exhausted mid-cluster after first patch: first patch stays spliced, second stays separate.
+        partial_budget = WorkBudget(20)
+        rebuilt_part, _, consumed_part = extractor_module._splice_cluster_patches_with_map(
+            [host, p1, p2], set(), budget=partial_budget,
+        )
+        assert partial_budget.incomplete is True
+        assert consumed_part == {id(p1)}
+        assert [line.text for line in rebuilt_part] == ["abXcd ef", "Y"]
+
+    def test_extract_from_open_document_records_incomplete_when_splice_budget_exhausted(self) -> None:
+        from pdf_checker.models import WorkBudget
+
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            page.insert_text((50.0, 100.0), "Bên A hoàn thành", fontname="tiro", fontsize=12.0)
+            host = page.get_text("rawdict")["blocks"][0]["lines"][0]["spans"][0]
+            removed = next(char for char in host["chars"] if char["c"] == "A")
+            slot = pymupdf.Rect(removed["bbox"])
+            page.add_redact_annot(pymupdf.Rect(slot.x0 + 0.1, slot.y0, slot.x1 - 0.1, slot.y1), fill=False)
+            page.apply_redactions()
+            origin = pymupdf.Point(removed["origin"])
+            width = pymupdf.get_text_length("B", fontname="helv", fontsize=11.38)
+            page.insert_text(origin, "B", fontsize=11.38, morph=(origin, pymupdf.Matrix(slot.width / width, 1.0)))
+            data = pdf.tobytes()
+
+        with pymupdf.open(stream=data) as doc:
+            extracted = extractor_module.extract_from_open_document(
+                doc,
+                filename="budget.pdf",
+                ocr_mode=OcrMode.OFF,
+                _splice_task_budget=WorkBudget(1),
+            )
+
+        assert extracted.incomplete is True
+        assert extracted.pages[0].incomplete is True
+        assert any("splicing incomplete" in warning for warning in extracted.pages[0].warnings)
+        assert "Bên  hoàn thành" in extracted.pages[0].raw_text
+        assert "B" in extracted.pages[0].raw_text.splitlines()
+
+    def test_non_monotonic_span_chars_fallback_splits_identically(self) -> None:
+        from pdf_checker.models import WorkBudget
+
+        chars = [
+            {"c": "A", "bbox": (15.0, 90.0, 20.0, 102.0)},
+            {"c": "B", "bbox": (10.0, 90.0, 15.0, 102.0)},
+            {"c": " ", "bbox": (20.0, 90.0, 26.0, 102.0)},
+            {"c": "C", "bbox": (26.0, 90.0, 32.0, 102.0)},
+        ]
+        host_frag = extractor_module._SpanFragment(
+            "AB C", (10.0, 90.0, 32.0, 102.0), 100.0, 10.0, "helv", 0, chars=chars,
+        )
+        host = extractor_module._ExtractedLine(
+            "AB C", (10.0, 90.0, 32.0, 102.0), 100.0, 10.0, [host_frag], 0,
+        )
+        patch_bbox = (20.0, 90.0, 26.0, 102.0)
+        patch = extractor_module._ExtractedLine(
+            "X", patch_bbox, 100.0, 10.0,
+            [extractor_module._SpanFragment("X", patch_bbox, 100.0, 10.0, "helv", 1, chars=[{"c": "X", "bbox": patch_bbox}])],
+            1,
+        )
+        pieces = list(extractor_module._span_pieces_at_patch(host_frag, 20.0, 26.0))
+        assert [piece.text for piece in pieces] == ["AB", " ", "C"]
+        rebuilt, _, consumed = extractor_module._splice_cluster_patches_with_map(
+            [host, patch], set(), budget=WorkBudget(1000),
+        )
+        assert len(consumed) == 1
+        assert [line.text for line in rebuilt] == ["ABXC"]
+
+    def test_max_chars_per_page_aborts_before_rawdict_allocation(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=595.0, height=842.0)
+            page.insert_text((50.0, 80.0), "A" * 100, fontname="helv", fontsize=10.0)
+            exact_data = pdf.tobytes()
+
+        # Exact boundary (char_count == 100) succeeds even though get_text("text") has trailing newline (101).
+        exact_doc = extract_document(
+            exact_data, filename="exact.pdf", ocr_mode=OcrMode.OFF, max_chars_per_page=100,
+        )
+        assert exact_doc.pages[0].raw_text == "A" * 100
+
+        # Exceeding max_chars_per_page must raise before calling get_text("rawdict").
+        orig_get_text = pymupdf.Page.get_text
+        modes_called: list[str] = []
+
+        def _spy_get_text(self: pymupdf.Page, option: str = "text", *args: Any, **kwargs: Any) -> Any:
+            modes_called.append(option)
+            if option == "rawdict":
+                raise AssertionError("rawdict should not be called when page exceeds max_chars_per_page")
+            return orig_get_text(self, option, *args, **kwargs)
+
+        monkeypatch.setattr(pymupdf.Page, "get_text", _spy_get_text)
+        with pytest.raises(PdfSecurityError) as exc_info:
+            extract_document(
+                exact_data, filename="over.pdf", ocr_mode=OcrMode.OFF, max_chars_per_page=50,
+            )
+        assert exc_info.value.error_code == "TEXT_LIMIT_EXCEEDED"
+        assert "rawdict" not in modes_called

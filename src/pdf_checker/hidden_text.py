@@ -494,7 +494,7 @@ def _scan_special_unicode(
     anomaly_type: AnomalyType,
     risk_level: RiskLevel,
     spans: list[TextSpan],
-    page_num: int,
+    page_num: int | None,
     document_side: DocumentSide,
     budget: WorkBudget,
 ) -> list[dict[str, object]]:
@@ -558,7 +558,7 @@ def _scan_homoglyphs(
     text: str,
     *,
     spans: list[TextSpan],
-    page_num: int,
+    page_num: int | None,
     document_side: DocumentSide,
     budget: WorkBudget,
 ) -> list[dict[str, object]]:
@@ -687,14 +687,14 @@ def scan_text_unicode_anomalies(
     text: str,
     *,
     document_side: DocumentSide,
-    page_num: int = 1,
+    page_num: int | None = 1,
     spans: list[TextSpan] | None = None,
     budget: WorkBudget | None = None,
 ) -> list[dict[str, object]]:
     """Run Bidi override, invisible Unicode, and homoglyph scans on extracted text."""
     if document_side not in ("original", "modified"):
         raise ValueError(f"Invalid document_side: {document_side!r}")
-    if page_num < 1:
+    if page_num is not None and page_num < 1:
         raise ValueError(f"Invalid page_num: {page_num!r}")
     if not text:
         return []

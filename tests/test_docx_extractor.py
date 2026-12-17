@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+import pdf_checker.docx_extractor as docx_extractor
 from pdf_checker.docx_extractor import (
     DocxExtractionResult,
     NumberingResolver,
@@ -765,44 +766,60 @@ class TestDocxForensics:
         assert raw == "Giá trị hợp đồng: 900.000.000 VNĐ"
         assert "500.000.000" not in raw
 
-        tc = [a for a in result.anomalies if a.anomaly_type == AnomalyType.DOCX_TRACK_CHANGES]
-        assert len(tc) == 2
-        assert all(a.risk_level == RiskLevel.HIGH for a in tc)
-        descs = " ".join(a.description for a in tc)
-        snippets = " ".join(a.snippet for a in tc)
-        assert "PartnerA" in descs and "PartnerB" in descs
-        assert "w:del" in descs and "w:ins" in descs
-        assert "500.000.000 VNĐ" in snippets and "900.000.000 VNĐ" in snippets
+        tc, = [a for a in result.anomalies if a.anomaly_type == AnomalyType.DOCX_TRACK_CHANGES]
+        assert tc.risk_level == RiskLevel.HIGH
+        assert "2 thay đổi Track Changes chưa chấp nhận (1 chèn, 1 xoá)" in tc.description
+        assert "PartnerA" in tc.description and "PartnerB" in tc.description
+        assert "2026-12-01T10:00:00Z" in tc.description and "2026-12-02T11:30:00Z" in tc.description
+        assert tc.snippet == "500.000.000 VNĐ · 900.000.000 VNĐ"
 
-    def test_track_changes_truncation_at_200_sets_hidden_text_incomplete_and_warns(self) -> None:
+    @pytest.mark.parametrize("count", [200, 250])
+    def test_track_changes_count_all_revisions_and_limit_excerpts(self, count: int) -> None:
         body = "".join(
             f'<w:p><w:ins w:id="{idx}" w:author="Reviewer"><w:r><w:t>Chèn mục {idx}</w:t></w:r></w:ins></w:p>'
-            for idx in range(1, 251)
+            for idx in range(1, count + 1)
         )
         result = extract_docx_document(_build_docx(body))
-        tc = [a for a in result.anomalies if a.anomaly_type == AnomalyType.DOCX_TRACK_CHANGES]
-        assert len(tc) == 200
-        assert result.hidden_text_incomplete is True
-        assert result.document.hidden_text_incomplete is True
-
-        trunc_warnings = [
-            w for w in result.document.warnings if "Track Changes" in w and "200" in w
-        ]
-        assert len(trunc_warnings) == 1
-        assert "250" in trunc_warnings[0]
-        assert "50" in trunc_warnings[0]
-
-    def test_track_changes_at_exact_cap_200_does_not_mark_incomplete(self) -> None:
-        body = "".join(
-            f'<w:p><w:ins w:id="{idx}" w:author="Reviewer"><w:r><w:t>Chèn mục {idx}</w:t></w:r></w:ins></w:p>'
-            for idx in range(1, 201)
-        )
-        result = extract_docx_document(_build_docx(body))
-        tc = [a for a in result.anomalies if a.anomaly_type == AnomalyType.DOCX_TRACK_CHANGES]
-        assert len(tc) == 200
+        tc, = [a for a in result.anomalies if a.anomaly_type == AnomalyType.DOCX_TRACK_CHANGES]
+        assert f"{count} thay đổi Track Changes chưa chấp nhận ({count} chèn, 0 xoá)" in tc.description
+        assert tc.snippet == "Chèn mục 1 · Chèn mục 2 · Chèn mục 3"
         assert result.hidden_text_incomplete is False
         assert result.document.hidden_text_incomplete is False
         assert not any("Track Changes" in w for w in result.document.warnings)
+
+    def test_track_changes_bound_excerpt_input_and_reuse_property_context(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sanitize = docx_extractor.sanitize_snippet
+        excerpt_inputs: list[str] = []
+
+        def observe_sanitizer(text: str, *args: Any, **kwargs: Any) -> str:
+            if "max_len" in kwargs:
+                excerpt_inputs.append(text)
+                assert len(text) <= kwargs["max_len"] * 4
+            return sanitize(text, *args, **kwargs)
+
+        monkeypatch.setattr(docx_extractor, "sanitize_snippet", observe_sanitizer)
+        old_text = "Deleted clause: " + "0123456789" * 1000
+        context = "Visible clause: " + "9876543210" * 1000
+        author = "Reviewer " + "A" * 10000
+        body = f"""
+        <w:p><w:del w:id="1" w:author="{author}">
+          <w:r><w:delText>{old_text}</w:delText></w:r>
+        </w:del></w:p>
+        <w:p><w:pPr>
+          <w:rPr><w:moveFrom w:id="2"/><w:moveTo w:id="3"/></w:rPr>
+          <w:pPrChange w:id="4"><w:pPr/></w:pPrChange>
+        </w:pPr><w:r><w:t>{context}</w:t></w:r></w:p>
+        """
+        result = extract_docx_document(_build_docx(body))
+        tc, = [a for a in result.anomalies if a.anomaly_type == AnomalyType.DOCX_TRACK_CHANGES]
+        assert "4 thay đổi Track Changes chưa chấp nhận (1 chèn, 2 xoá, 1 chỉnh sửa khác)" in tc.description
+        assert "Reviewer" in tc.description
+        assert tc.snippet.startswith("Deleted clause: ")
+        assert " · Visible clause: " in tc.snippet
+        assert sum(text.startswith("Visible clause: ") for text in excerpt_inputs) == 1
+        assert result.document.pages[0].raw_text == context
 
     def test_unicode_findings_truncation_across_body_and_extra_marks_incomplete_and_warns(
         self,
@@ -885,7 +902,7 @@ class TestDocxForensics:
         assert [a.id for a in result.anomalies] == [
             f"anom-{idx:04d}" for idx in range(1, len(result.anomalies) + 1)
         ]
-        assert all(a.page_num == 1 and a.bbox is None for a in result.anomalies)
+        assert all(a.page_num is None and a.bbox is None for a in result.anomalies)
         for anom in result.anomalies:
             assert anom.model_dump_json()
 
@@ -1312,25 +1329,10 @@ class TestSecurityHardeningAllRelsAltChunkAndPropertyRevisions:
         </w:sectPr>
         """
         result = extract_docx_document(_build_docx(body))
-        tc = [a for a in result.anomalies if a.anomaly_type == AnomalyType.DOCX_TRACK_CHANGES]
-        assert len(tc) == 11
-        assert all(a.risk_level == RiskLevel.HIGH for a in tc)
-
-        all_descs = " | ".join(a.description for a in tc)
-        for expected in (
-            "w:pPr/w:ins",
-            "w:pPr/w:rPr/w:del",
-            "w:pPrChange",
-            "w:rPrChange",
-            "w:rPr/w:del",
-            "w:tblPrChange",
-            "w:trPr/w:del",
-            "w:trPrChange",
-            "w:tcPrChange",
-            "w:trPr/w:ins",
-            "w:sectPrChange",
-            "AuthTrDel",
-            "AuthRPrChange",
-        ):
-            assert expected in all_descs
+        tc, = [a for a in result.anomalies if a.anomaly_type == AnomalyType.DOCX_TRACK_CHANGES]
+        assert tc.risk_level == RiskLevel.HIGH
+        assert "11 thay đổi Track Changes chưa chấp nhận (2 chèn, 3 xoá, 6 chỉnh sửa khác)" in tc.description
+        assert "AuthRPrChange" in tc.description
+        assert "2026-12-16T01:03:00Z" in tc.description
+        assert tc.snippet == "Điều khoản đổi định dạng · Hàng thêm mới"
 

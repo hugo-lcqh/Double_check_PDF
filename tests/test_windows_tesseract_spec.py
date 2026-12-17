@@ -287,7 +287,7 @@ def test_version_info_ast_and_metadata_match_package_version() -> None:
     info = _eval_version_info(VERSION_INFO_PATH)
     assert info["kind"] == "VSVersionInfo"
 
-    version_parts = tuple(int(part) for part in PACKAGE_VERSION.split("."))
+    version_parts = tuple(int(part) for part in re.sub(r"b\d+$", "", PACKAGE_VERSION).split("."))
     expected_quad = (*version_parts, 0) if len(version_parts) == 3 else version_parts
     expected_str = ".".join(str(part) for part in expected_quad)
 

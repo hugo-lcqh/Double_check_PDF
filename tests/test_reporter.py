@@ -15,6 +15,8 @@ from PIL import Image
 
 import pdf_checker.reporter as reporter_module
 from pdf_checker.models import (
+    AmountLocationKind,
+    AmountWordsMismatch,
     AnomalyType,
     ChangeType,
     ComparisonChecks,
@@ -23,12 +25,15 @@ from pdf_checker.models import (
     DiffChange,
     DiffToken,
     DiffTokenOp,
+    DocumentSide,
     DocxConverterEngine,
     DocxMode,
     ExtractionMethod,
     HiddenTextAnomaly,
     OcrMode,
     PageDiffSummary,
+    PageGroup,
+    PageGroupMember,
     RiskLevel,
     RiskSummary,
     SimilarityMetrics,
@@ -432,6 +437,171 @@ class TestHtmlReportRendering:
     def test_html_report_rejects_non_report_type(self) -> None:
         with pytest.raises(TypeError, match="ComparisonReport"):
             render_html_report("not a report")  # type: ignore[arg-type]
+
+
+class TestReportClarity:
+    def test_page_range_discloses_child_evidence_and_counts_once(self) -> None:
+        report = _build_sample_report(include_visual=False)
+        ungrouped = report.changes[0]
+        payload = '<img src=x onerror="alert(1)">'
+        children = [
+            report.changes[2].model_copy(update={
+                "id": f"child-{page}", "page_modified": page,
+                "change_type": ChangeType.INSERT if page == 7 else ChangeType.PAGE_ADDED,
+                "modified_text": f"Trang bổ sung {page} {payload}", "tokens": [],
+                "risk_level": RiskLevel.CRITICAL if page == 7 else RiskLevel.HIGH,
+            })
+            for page in range(7, 13)
+        ]
+        report.changes = [ungrouped, *children]
+        report.page_diffs.append(report.page_diffs[1].model_copy(update={
+            "slot_index": 2, "page_original": None, "page_modified": 8, "status": "added",
+        }))
+        report.page_groups = [PageGroup(
+            id="group-b-7", document_side="modified", risk_level=RiskLevel.CRITICAL,
+            members=[
+                PageGroupMember(
+                    page_num=None if page == 8 else page, slot_index=2 if page == 8 else None,
+                    page_kind="digital_signature" if page == 7 else "appendix", partial=page == 7,
+                    change_ids=[f"child-{page}"],
+                )
+                for page in range(7, 13)
+            ],
+        )]
+        data = report.model_dump(mode="json")
+        data["page_groups"][0]["members"][0]["page_kind"] = payload
+        with pytest.raises(ValueError, match="page_kind"):
+            ComparisonReport.model_validate(data)
+
+        doc = render_html_report(ComparisonReport.model_validate_json(render_json_report(report)))
+        assert "Chi tiết thay đổi &amp; Phân tích rủi ro (2)" in doc
+        assert "Critical: 2" in doc and "High: 0" in doc
+        assert '<details class="change-disclosure"><summary>Trang 7–12 chỉ có trong bản B' in doc
+        summary, details = doc.split("Trang 7–12 chỉ có trong bản B", 1)[1].split("</summary>", 1)
+        assert "Trang 7 có phần nội dung trùng" in summary
+        assert "Trang 7 — Trang ký số" in details
+        assert "Trang 8 — Phụ lục" in details
+        assert 'href="#page-diff-3">Xem trang 8 bản B</a>' in details
+        for child in children:
+            assert doc.count(f"<bdi>{child.id}</bdi>") == 1
+        assert doc.index(ungrouped.id) < doc.index("Trang 7–12 chỉ có trong bản B")
+        assert payload not in doc
+        assert '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;' in details
+
+    def test_unpaginated_word_group_displays_text_offset_and_pdf_anchor(self) -> None:
+        report = _build_sample_report(include_visual=False)
+        report.metadata.comparison_mode = "docx_vs_pdf"
+        report.page_diffs[0].page_original = None
+        change = report.changes[1].model_copy(update={"page_original": None, "char_offset_original": 412})
+        report.changes = [change]
+        report.page_groups = [PageGroup(
+            id="group-a-1", document_side="original", risk_level=change.risk_level,
+            members=[PageGroupMember(slot_index=0, change_ids=[change.id])],
+        )]
+
+        doc = render_html_report(ComparisonReport.model_validate_json(render_json_report(report)))
+        assert "Khối văn bản chỉ có trong bản A" in doc
+        assert "Khối 1 (vị trí 412)" in doc
+        assert 'href="#page-diff-1">Xem trang 1 bản B</a>' in doc
+        assert "Xem trang 1 bản A" not in doc
+
+    @pytest.mark.parametrize("source_page", [1, 2, None])
+    def test_moved_shows_both_positions_and_inside_diff(self, source_page: int | None) -> None:
+        report = _build_sample_report()
+        report.visual_pages[0].page_modified = 2
+        report.page_diffs.pop()  # The destination can still be reached in the visual section.
+        if source_page == 2:
+            report.page_diffs[0].page_original = 2
+        elif source_page is None:
+            report.metadata.comparison_mode = "docx_vs_pdf"
+            report.page_diffs[0].page_original = None
+            report.visual_pages[0].page_original = None
+        change = report.changes[0]
+        change.change_type = ChangeType.MOVED
+        change.page_original = source_page
+        change.page_modified = 2
+        report.changes = [change]
+
+        doc = render_html_report(report)
+        source = f"trang {source_page}" if source_page is not None else "vị trí 120 trong văn bản Word"
+        assert f"Đoạn di chuyển từ {source} sang trang 2" in doc
+        assert '<del class="tok-del"><bdi>0</bdi></del>' in doc
+        assert '<ins class="tok-ins"><bdi>5</bdi></ins>' in doc
+        assert "FINANCIAL_OR_PERCENT_CHANGED" in doc
+        if source_page is not None:
+            assert f'href="#page-diff-1">Xem trang {source_page} bản A</a>' in doc
+        assert 'href="#visual-page-1">Xem trang 2 bản B</a>' in doc
+        assert 'id="visual-page-1"' in doc
+
+    def test_whitespace_only_disclosure_preserves_raw_json_and_marks_invisible_characters(self) -> None:
+        report = _build_sample_report(include_visual=False)
+        report.changes = [
+            report.changes[0].model_copy(update={
+                "id": f"spacing-{index}", "risk_level": RiskLevel.LOW, "whitespace_only": True,
+                "original_text": raw, "modified_text": "Tổng số",
+                "context_before": "Mục\u00a0", "context_after": "\u00a0đồng\u200b",
+                "tokens": [DiffToken(op=DiffTokenOp.DELETE, text=raw)],
+                "risk_codes": [], "risk_reasons": [],
+            })
+            for index, raw in enumerate(("Tổng\u00a0số", "Tổng\tsố", "Tổng\r\nsố"))
+        ]
+        report.page_diffs[0].inline_tokens = [DiffToken(op=DiffTokenOp.EQUAL, text="Trang\u00a0đầu\u202e")]
+        encoded = render_json_report(report)
+        doc = render_html_report(ComparisonReport.model_validate_json(encoded))
+
+        assert "Tổng\u00a0số" in encoded and "\u00a0" not in doc
+        assert "Phép so khớp nghiêm ngặt phát hiện sai khác về khoảng trắng." in doc
+        assert "Chi tiết thay đổi &amp; Phân tích rủi ro (0)" in doc
+        assert doc.count('<details class="change-disclosure"><summary>3 khác biệt chỉ do khoảng trắng — đã ẩn') == 1
+        assert '<del class="tok-del"><bdi>Tổng số</bdi></del>' in doc
+        assert "Mục " in doc and " đồng⟨U+200B⟩" in doc
+        assert "Trang đầu⟨U+202E⟩" in doc
+        assert 'href="#page-diff-1">Xem trang 1 bản A</a>' in doc
+
+    @pytest.mark.parametrize(("side", "kind", "page", "location"), [
+        ("modified", "pdf", 3, "Trang 3"),
+        ("original", "word_text", 1, "Văn bản Word"),
+        ("original", "converted_pdf", 4, "Trang 4 của bản dựng Word"),
+    ])
+    def test_amount_details_show_side_location_and_escaped_evidence(
+        self, side: DocumentSide, kind: AmountLocationKind, page: int, location: str,
+    ) -> None:
+        report = _build_sample_report(include_visual=False)
+        report.metadata.comparison_mode = "docx_via_pdf"
+        report.anomalies = [HiddenTextAnomaly(
+            id="amount-1", document_side=side, page_num=page, anomaly_type=AnomalyType.AMOUNT_WORDS_MISMATCH,
+            risk_level=RiskLevel.CRITICAL, description="Khoản thanh toán", snippet="Đối chiếu hai cách ghi",
+            amount_words=AmountWordsMismatch(
+                digits_text="2.000 đồng <b>", digits_amount=2000,
+                words_text='Một nghìn đồng <script>alert("amount")</script>', words_amount=1000,
+                location_kind=kind,
+            ),
+        )]
+
+        doc = render_html_report(report)
+        version = "Bản A" if side == "original" else "Bản B"
+        assert f"<td>{version}</td><td>{location}</td>" in doc
+        assert "Số tiền bằng số và bằng chữ không khớp</strong>" in doc
+        assert "<dt>Số ghi</dt><dd><bdi>2.000 đồng &lt;b&gt;" in doc
+        assert "Một nghìn đồng &lt;script&gt;alert(&quot;amount&quot;)&lt;/script&gt;" in doc
+        assert "<dt>Số đọc được</dt><dd>1.000 đồng</dd>" in doc
+        assert "<script>" not in doc
+        with pytest.raises(HTMLReportTooLargeError):
+            render_html_report(report, max_bytes=doc.encode("utf-8").index(b"&lt;script&gt;"))
+
+    def test_legacy_json_retains_anomaly_snippet_and_ordinary_change_cards(self) -> None:
+        data = _build_sample_report(include_visual=False).model_dump(mode="json")
+        del data["page_groups"]
+        for change in data["changes"]:
+            del change["whitespace_only"]
+        del data["anomalies"][0]["amount_words"]
+        data["anomalies"][0]["snippet"] = "Chữ\u00a0ẩn [U+200B]"
+
+        doc = render_html_report(ComparisonReport.model_validate_json(json.dumps(data)))
+        assert "Chữ\u00a0ẩn [U+200B]" in doc
+        assert "Chữ trắng / Ngụy trang nền" in doc
+        assert "Chi tiết thay đổi &amp; Phân tích rủi ro (3)" in doc
+        assert '<details class="change-disclosure">' not in doc
 
 
 class TestHtmlXssHardening:
@@ -1142,7 +1312,7 @@ class TestDocxHtmlAndJsonReports:
                 assert not attr_name.startswith("on"), f"Event handler {attr_name} found on <{tag}>"
 
     @pytest.mark.parametrize("comparison_mode", ["docx_vs_pdf", "docx_via_pdf"])
-    def test_docx_original_anomalies_use_xml_word_location_label_and_pdf_keeps_trang(
+    def test_docx_report_distinguishes_document_level_word_and_pdf_page_locations(
         self,
         comparison_mode: str,
     ) -> None:
@@ -1174,7 +1344,7 @@ class TestDocxHtmlAndJsonReports:
                 total_deleted_chars=0,
                 total_inserted_chars=0,
             ),
-            risk_summary=RiskSummary(critical=1, high=1, anomaly_count=2, total_changes=0),
+            risk_summary=RiskSummary(critical=2, high=1, anomaly_count=3, total_changes=0),
             page_diffs=[],
             changes=[],
             anomalies=[
@@ -1186,6 +1356,15 @@ class TestDocxHtmlAndJsonReports:
                     risk_level=RiskLevel.HIGH,
                     description="Tài liệu Word còn chứa Track Changes chưa duyệt.",
                     snippet="phí phạt 15%",
+                ),
+                HiddenTextAnomaly(
+                    id="anom-docx-2",
+                    document_side="original",
+                    page_num=1,
+                    anomaly_type=AnomalyType.DOCX_VANISHED_TEXT,
+                    risk_level=RiskLevel.CRITICAL,
+                    description="Phát hiện chữ ẩn trong Word.",
+                    snippet="điều khoản ẩn trong Word",
                 ),
                 HiddenTextAnomaly(
                     id="anom-pdf-2",
@@ -1201,7 +1380,8 @@ class TestDocxHtmlAndJsonReports:
         )
 
         doc = render_html_report(report)
-        assert "<td>Word Gốc (.docx)</td><td>XML Word (mục 1)</td>" in doc
+        assert "<td>Word Gốc (.docx)</td><td>Văn bản Word</td>" in doc
+        assert "<td>Word Gốc (.docx)</td><td>XML Word</td>" in doc
         assert "<td>Word Gốc (.docx)</td><td>Trang 1</td>" not in doc
         assert "<td>PDF Đối chiếu</td><td>Trang 2</td>" in doc
 
@@ -1220,4 +1400,4 @@ class TestDocxHtmlAndJsonReports:
         ]
         pdf_doc = render_html_report(pdf_report)
         assert "<td>PDF Gốc</td><td>Trang 1</td>" in pdf_doc
-        assert "XML Word (mục 1)" not in pdf_doc
+        assert "XML Word" not in pdf_doc

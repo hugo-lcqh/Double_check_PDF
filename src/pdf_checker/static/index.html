@@ -52,13 +52,19 @@
 
       <div id="header-report-actions" class="header-report-actions hidden" aria-label="Thao tác với báo cáo">
         <button type="button" id="btn-expand-upload" class="btn btn-secondary">So sánh mới</button>
-        <button type="button" id="btn-download-html" class="btn btn-primary">
+        <button type="button" id="btn-download-html" class="btn btn-primary" aria-label="Tải báo cáo HTML" title="Tải báo cáo HTML">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path>
           </svg>
-          <span id="btn-download-html-text">Tải báo cáo HTML</span>
+          <span id="btn-download-html-text" class="btn-label-full">Tải báo cáo HTML</span>
+          <span class="btn-label-short" aria-hidden="true">HTML</span>
         </button>
-        <button type="button" id="btn-download-json" class="btn btn-secondary" aria-label="Tải báo cáo JSON">JSON</button>
+        <button type="button" id="btn-download-json" class="btn btn-secondary" aria-label="Tải báo cáo JSON" title="Tải báo cáo JSON">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path>
+          </svg>
+          <span>JSON</span>
+        </button>
       </div>
     </div>
   </header>
@@ -156,7 +162,7 @@
                   </svg>
                 </button>
               </div>
-              <p id="dropzone-note-modified" class="dropzone-note">Bản scan sẽ được đọc bằng OCR tiếng Việt + tiếng Anh.</p>
+              <p id="dropzone-note-modified" class="dropzone-note">Nếu là bản scan, hệ thống tự đọc chữ bằng OCR tiếng Việt + tiếng Anh.</p>
             </div>
           </section>
         </div>
@@ -292,7 +298,7 @@
           <li id="step-1" class="progress-step is-active">1. Kiểm tra định dạng &amp; đọc trang PDF</li>
           <li id="step-2" class="progress-step">2. Quét chữ ẩn, font siêu nhỏ &amp; Unicode</li>
           <li id="step-3" class="progress-step">3. Đối chiếu từng ký tự &amp; chấm điểm rủi ro</li>
-          <li id="step-4" class="progress-step">4. Dựng ảnh đối chiếu trực quan</li>
+          <li id="step-4" class="progress-step">4. Dựng ảnh trang để đối chiếu</li>
         </ol>
         <button type="button" id="btn-cancel-compare" class="btn btn-secondary">Hủy đối chiếu</button>
       </div>
@@ -345,9 +351,9 @@
               <dd id="stat-similarity-value" class="verdict-stat-val tabular-nums">0,0%</dd>
             </div>
             <div class="verdict-stat verdict-stat-action">
-              <dt>chữ ẩn, ký tự lạ</dt>
+              <dt>bất thường</dt>
               <dd>
-                <button type="button" id="btn-jump-anomalies" class="verdict-stat-btn" aria-label="Xem chữ ẩn và ký tự lạ">
+                <button type="button" id="btn-jump-anomalies" class="verdict-stat-btn" aria-label="Xem bất thường">
                   <span id="stat-anomalies-count" class="verdict-stat-val tabular-nums">0</span>
                 </button>
               </dd>
@@ -443,10 +449,15 @@
         <p id="mode-info-body" class="info-banner-body"></p>
       </div>
 
-      <div id="warnings-banner" class="warning-banner hidden" role="status">
-        <strong class="warning-title">Lưu ý trong quá trình trích xuất:</strong>
+      <details id="warnings-banner" class="warning-banner hidden" role="status">
+        <summary id="warnings-summary" class="warning-summary">
+          <span class="warning-summary-icon" aria-hidden="true">⚠</span>
+          <span id="warnings-title" class="warning-title">Lưu ý khi đối chiếu</span>
+          <span class="warning-toggle-hint warning-hint-closed">— Xem</span>
+          <span class="warning-toggle-hint warning-hint-open">— Thu gọn</span>
+        </summary>
         <ul id="warnings-list" class="warning-list"></ul>
-      </div>
+      </details>
 
       <div class="tabs-shell">
         <div class="tablist" role="tablist" aria-label="Chế độ xem kết quả đối chiếu">
@@ -465,50 +476,50 @@
         </div>
 
         <section id="panel-changes" class="tab-panel tab-panel-split" role="tabpanel" aria-labelledby="tab-changes">
+          <div class="master-filter-block" aria-label="Bộ lọc thay đổi và rủi ro">
+            <div class="master-filter-row">
+              <div class="risk-filter-group" role="group" aria-label="Lọc theo mức độ rủi ro">
+                <button type="button" class="filter-chip chip-important" data-risk-filter="important" aria-pressed="false">Cần rà soát</button>
+                <button type="button" class="filter-chip is-selected" data-risk-filter="all" aria-pressed="true">Tất cả</button>
+                <button type="button" class="filter-chip chip-critical" data-risk-filter="critical" aria-pressed="false">Nghiêm trọng</button>
+                <button type="button" class="filter-chip chip-high" data-risk-filter="high" aria-pressed="false">Cao</button>
+                <button type="button" class="filter-chip chip-medium" data-risk-filter="medium" aria-pressed="false">Trung bình</button>
+                <button type="button" class="filter-chip chip-low" data-risk-filter="low" aria-pressed="false">Thấp</button>
+                <button type="button" id="btn-filter-unreviewed" class="filter-chip chip-unreviewed" aria-pressed="false">Chưa duyệt</button>
+              </div>
+
+              <div class="master-filter-inputs">
+                <div class="filter-control filter-page-select">
+                  <label for="filter-change-page" class="sr-only">Lọc theo trang</label>
+                  <select id="filter-change-page" aria-label="Lọc theo trang">
+                    <option value="all">Tất cả các trang</option>
+                  </select>
+                </div>
+                <div class="filter-control filter-search">
+                  <label for="filter-change-search" class="sr-only">Tìm kiếm thay đổi</label>
+                  <input id="filter-change-search" type="search" placeholder="Tìm từ khóa, con số, lý do..." aria-label="Tìm kiếm trong danh sách thay đổi">
+                </div>
+                <button type="button" id="btn-clear-filters" class="btn btn-ghost btn-sm hidden">Xoá bộ lọc</button>
+              </div>
+            </div>
+
+            <div id="changes-focus-banner" class="focus-inline-note hidden" role="status" aria-live="polite">
+              <span id="changes-focus-text" class="focus-inline-text"></span>
+              <span class="focus-inline-sep" aria-hidden="true">·</span>
+              <button type="button" id="btn-show-all-from-focus" class="focus-inline-link">Hiện thêm khác biệt định dạng (Thấp)</button>
+            </div>
+          </div>
+
           <div id="changes-workspace" class="changes-workspace">
             <section id="changes-master-pane" class="changes-master-pane" aria-label="Danh sách điểm khác biệt">
-              <div class="master-filter-block" aria-label="Bộ lọc thay đổi và rủi ro">
-                <div class="risk-filter-group" role="group" aria-label="Lọc theo mức độ rủi ro">
-                  <button type="button" class="filter-chip chip-important" data-risk-filter="important" aria-pressed="false">Cần rà soát</button>
-                  <button type="button" class="filter-chip is-selected" data-risk-filter="all" aria-pressed="true">Tất cả</button>
-                  <button type="button" class="filter-chip chip-critical" data-risk-filter="critical" aria-pressed="false">Nghiêm trọng</button>
-                  <button type="button" class="filter-chip chip-high" data-risk-filter="high" aria-pressed="false">Cao</button>
-                  <button type="button" class="filter-chip chip-medium" data-risk-filter="medium" aria-pressed="false">Trung bình</button>
-                  <button type="button" class="filter-chip chip-low" data-risk-filter="low" aria-pressed="false">Thấp</button>
-                  <button type="button" id="btn-filter-unreviewed" class="filter-chip chip-unreviewed" aria-pressed="false">Chưa duyệt</button>
-                </div>
-
-                <div class="master-filter-inputs">
-                  <div class="filter-control">
-                    <label for="filter-change-page" class="sr-only">Lọc theo trang</label>
-                    <select id="filter-change-page" aria-label="Lọc theo trang">
-                      <option value="all">Tất cả các trang</option>
-                    </select>
-                  </div>
-                  <div class="filter-control filter-search">
-                    <label for="filter-change-search" class="sr-only">Tìm kiếm thay đổi</label>
-                    <input id="filter-change-search" type="search" placeholder="Tìm từ khóa, con số, lý do..." aria-label="Tìm kiếm trong danh sách thay đổi">
-                  </div>
-                  <button type="button" id="btn-clear-filters" class="btn btn-ghost btn-sm">Xoá bộ lọc</button>
-                </div>
-              </div>
-
-              <div id="changes-focus-banner" class="focus-banner hidden" role="status" aria-live="polite">
-                <span id="changes-focus-text" class="focus-banner-text"></span>
-                <button type="button" id="btn-show-all-from-focus" class="btn btn-secondary btn-sm">Hiện thêm khác biệt định dạng (Thấp)</button>
-              </div>
-
-              <div id="review-progress-wrap" class="review-progress-wrap hidden" aria-label="Tiến độ rà soát trước khi ký">
-                <div class="review-progress-top">
+              <div class="master-status-bar">
+                <div id="review-progress-wrap" class="review-progress-wrap hidden" aria-label="Tiến độ rà soát trước khi ký">
                   <span id="review-progress-text" class="review-progress-text tabular-nums">Đã xem 0 / 0 điểm</span>
-                  <span class="review-progress-hint">Phím J / K để chuyển</span>
+                  <progress id="review-progress-bar" class="review-progress-bar" max="100" value="0"></progress>
                   <span id="review-progress-done-badge" class="badge status-matched hidden">Hoàn tất</span>
+                  <span class="review-progress-hint" title="Nhấn phím J hoặc K để chuyển giữa các điểm khác biệt">Phím J/K</span>
                 </div>
-                <progress id="review-progress-bar" class="review-progress-bar" max="100" value="0"></progress>
-              </div>
-
-              <div class="master-meta-row">
-                <span id="changes-filter-summary" class="results-count"></span>
+                <span id="changes-filter-summary" class="results-count hidden" role="status"></span>
               </div>
 
               <div id="changes-list" class="changes-list"></div>
@@ -519,9 +530,9 @@
                 <div class="detail-header-main">
                   <div class="detail-meta-row">
                     <span id="detail-risk-badge" class="badge risk-low hidden"></span>
-                    <span class="detail-meta-text">Điểm <span id="detail-nav-counter" class="tabular-nums">0 / 0</span><span id="detail-meta-location"></span></span>
+                    <span class="detail-meta-text"><span id="detail-meta-label">Điểm </span><span id="detail-nav-counter" class="tabular-nums">0 / 0</span><span id="detail-meta-location"></span></span>
                   </div>
-                  <h2 id="detail-title" class="detail-title">Chi tiết điểm khác biệt</h2>
+                  <h2 id="detail-title" class="detail-title" tabindex="-1">Chi tiết điểm khác biệt</h2>
                 </div>
                 <div class="detail-nav-actions">
                   <button type="button" id="btn-detail-back" class="btn btn-secondary detail-back-btn">← Danh sách</button>
@@ -560,13 +571,14 @@
             <div class="visual-toolbar-top">
               <div class="visual-toolbar-pages">
                 <div id="visual-page-chips" class="page-chip-strip" role="group" aria-label="Chọn trang"></div>
-                <div class="visual-page-select-wrap">
-                  <label for="select-visual-page" class="sr-only">Chọn trang trực quan</label>
-                  <select id="select-visual-page" class="toolbar-select visual-page-select" aria-label="Chọn trang đối chiếu trực quan"></select>
-                </div>
               </div>
 
               <div class="visual-toolbar-controls">
+                <div class="visual-page-select-wrap">
+                  <label for="select-visual-page" class="sr-only">Chọn trang trực quan</label>
+                  <select id="select-visual-page" class="toolbar-select visual-page-select" aria-label="Chọn trang để xem ảnh"></select>
+                </div>
+
                 <div id="visual-layout-group" class="seg" role="group" aria-label="Cách xem hình ảnh trang">
                   <button type="button" id="btn-visual-layout-overlay" class="seg-b is-active" aria-pressed="true">Chồng lớp</button>
                   <button type="button" id="btn-visual-layout-tri" class="seg-b" aria-pressed="false">Song song</button>
@@ -590,14 +602,14 @@
                 </div>
               </div>
             </div>
-
-            <div id="visual-page-status" class="page-summary-strip"></div>
           </div>
+
+          <div id="visual-page-status" class="page-summary-strip"></div>
 
           <div class="visual-workspace">
             <section class="visual-canvas-panel" aria-label="Ảnh trang">
               <div id="visual-stage" class="visual-stage" data-visual-zoom="fit"></div>
-              <div id="visual-legend" class="visual-legend" aria-label="Chú giải màu sắc ảnh đối chiếu trực quan">
+              <div id="visual-legend" class="visual-legend" aria-label="Chú giải màu sắc ảnh đối chiếu">
                 <span class="legend-item"><span class="legend-swatch swatch-del" aria-hidden="true"></span> vùng ở A đã bị đổi</span>
                 <span class="legend-item"><span class="legend-swatch swatch-ins" aria-hidden="true"></span> vùng mới / đã đổi ở B</span>
                 <span class="legend-item"><span class="legend-swatch swatch-mod" aria-hidden="true"></span> khác nhau khi chồng 2 trang</span>
@@ -617,7 +629,7 @@
 
           <div id="anomalies-workspace" class="anomalies-workspace">
             <section id="anomalies-master-pane" class="anomalies-master-pane" aria-label="Danh sách chữ ẩn và ký tự lạ">
-              <div class="anomalies-filter-controls" aria-label="Bộ lọc cảnh báo chữ ẩn và bất thường Unicode">
+              <div class="anomalies-filter-controls" role="group" aria-label="Bộ lọc bất thường">
                 <div class="filter-control">
                   <label for="filter-anomaly-side" class="sr-only">Lọc theo tài liệu</label>
                   <select id="filter-anomaly-side" aria-label="Lọc bất thường theo tài liệu">
@@ -640,6 +652,7 @@
                     <option value="docx_vanished_text">Chữ ẩn trong Word (w:vanish / webHidden)</option>
                     <option value="docx_track_changes">Theo dõi chỉnh sửa Word (Track Changes)</option>
                     <option value="docx_hidden_comment">Ghi chú ẩn trong Word (Comment)</option>
+                    <option value="amount_words_mismatch">Số tiền bằng số và bằng chữ không khớp</option>
                   </select>
                 </div>
               </div>
@@ -688,6 +701,8 @@
       </div>
     </section>
   </main>
+
+  <button type="button" id="btn-scroll-top" class="btn btn-secondary btn-scroll-top hidden" aria-label="Cuộn lên đầu trang">↑ Lên đầu</button>
 
   <footer class="app-footer">
     <div class="container footer-inner">

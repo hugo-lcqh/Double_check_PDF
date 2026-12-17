@@ -720,13 +720,14 @@ def test_e2e_tier1_docx_via_pdf_safe_match_and_anomaly_downgrades(
             assert rep_trap.verdict is not Verdict.SAFE_EXACT_MATCH
             assert any(a.anomaly_type is expected_anom for a in rep_trap.anomalies)
 
-        # Combined Track Changes w:ins + w:vanish + Comment rendered into HTML report
+        # Grouped Track Changes alongside hidden text and a comment in HTML export.
         combined_docx = _build_simple_docx(
             contract_lines[:2],
             extra_body_xml=(
                 '<w:p><w:ins w:id="2" w:author="Bob"><w:r><w:t>'
                 f'{xml_escape(contract_lines[2])}'
-                "</w:t></w:r></w:ins></w:p>"
+                '</w:t></w:r></w:ins><w:del w:id="3" w:author="Alice">'
+                '<w:r><w:delText>Previously removed clause</w:delText></w:r></w:del></w:p>'
                 "<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden vanish clause</w:t></w:r></w:p>"
             ),
             comments_xml=(
@@ -744,17 +745,20 @@ def test_e2e_tier1_docx_via_pdf_safe_match_and_anomaly_downgrades(
         assert r_comb.status_code == 200
         comb_rep = ComparisonReport.model_validate(r_comb.json())
         assert comb_rep.verdict is Verdict.HIGH_RISK_ALERT
+        assert comb_rep.risk_summary.anomaly_count == len(comb_rep.anomalies) == 3
         assert {
             AnomalyType.DOCX_VANISHED_TEXT,
             AnomalyType.DOCX_TRACK_CHANGES,
             AnomalyType.DOCX_HIDDEN_COMMENT,
-        }.issubset({a.anomaly_type for a in comb_rep.anomalies})
+        } == {a.anomaly_type for a in comb_rep.anomalies}
 
         html_resp = client.post("/api/report/html", json=r_comb.json())
         assert html_resp.status_code == 200
         _assert_html_self_contained_and_xss_safe(html_resp.text)
         assert "docx_vanished_text" in html_resp.text
-        assert "docx_track_changes" in html_resp.text
+        assert html_resp.text.count("docx_track_changes") == 1
+        assert "2 thay đổi Track Changes chưa chấp nhận (1 chèn, 1 xoá)" in html_resp.text
+        assert "Previously removed clause" in html_resp.text
         assert "docx_hidden_comment" in html_resp.text
         assert "Word dựng PDF (Original)" in html_resp.text
         assert "PDF trả về (Modified)" in html_resp.text

@@ -21,6 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 import pymupdf
 from PIL import Image
 
+from pdf_checker.amount_check import detect_amount_mismatches
 from pdf_checker.diff_engine import DiffResult, compute_diff
 from pdf_checker.docx_converter import (
     DOCX_CONVERT_TIMEOUT_SECONDS,
@@ -35,7 +36,6 @@ from pdf_checker.docx_extractor import (
 from pdf_checker.extractor import DEFAULT_OCR_LANG, TRACE_TASK_WORK_LIMIT, extract_from_open_document
 from pdf_checker.hidden_text import HIDDEN_TASK_WORK_LIMIT, detect_anomalies
 from pdf_checker.models import (
-    AnomalyType,
     ChangeType,
     ComparisonChecks,
     ComparisonMetadata,
@@ -51,10 +51,11 @@ from pdf_checker.models import (
     VisualScope,
     WorkBudget,
 )
+from pdf_checker.report_items import build_report_items
 from pdf_checker.reporter import (
     IMAGE_BUDGET_WARNING, REPORT_IMAGE_MAX_BASE64_BYTES, VISUAL_PNG_FIELDS, ReportImageBudget,
 )
-from pdf_checker.risk_analyzer import analyze_risks
+from pdf_checker.risk_analyzer import compute_verdict, summarize_risks
 from pdf_checker.security import (
     DEFAULT_DOCX_FILENAME,
     DEFAULT_DPI,
@@ -89,13 +90,6 @@ _DOCX_TEXT_ONLY_MODE_WARNING = (
     "Đang sử dụng chế độ đối chiếu văn bản thuần (text_only) cho bản gốc Word (.docx); "
     "chưa có đối chiếu pixel 1:1 với bản Word gốc."
 )
-_DOCX_DEDUP_ANOMALY_TYPES: frozenset[AnomalyType] = frozenset({
-    AnomalyType.WHITE_OR_CAMOUFLAGED_TEXT,
-    AnomalyType.TINY_FONT_TEXT,
-    AnomalyType.INVISIBLE_UNICODE,
-    AnomalyType.BIDI_OVERRIDE,
-    AnomalyType.HOMOGLYPH_CHAR,
-})
 logger = logging.getLogger(__name__)
 
 
@@ -292,29 +286,48 @@ def _reindex_anomalies(
     ]
 
 
-def _anomaly_dedup_key(anomaly: HiddenTextAnomaly) -> tuple[str, AnomalyType, str]:
-    normalized_snippet = " ".join(anomaly.snippet.split()).casefold()
-    return (anomaly.document_side, anomaly.anomaly_type, normalized_snippet)
-
-
-def _merge_docx_and_pdf_anomalies(
-    docx_anomalies: Sequence[HiddenTextAnomaly],
-    orig_pdf_anomalies: Sequence[HiddenTextAnomaly],
-    mod_pdf_anomalies: Sequence[HiddenTextAnomaly],
-) -> list[HiddenTextAnomaly]:
-    """Merge .docx XML and PDF anomalies while deduplicating overlapping white/tiny/unicode hits."""
-    merged_orig: list[HiddenTextAnomaly] = list(orig_pdf_anomalies)
-    seen_pdf_keys = {
-        _anomaly_dedup_key(anomaly)
-        for anomaly in orig_pdf_anomalies
-        if anomaly.anomaly_type in _DOCX_DEDUP_ANOMALY_TYPES
-    }
-    for anomaly in docx_anomalies:
-        if anomaly.anomaly_type in _DOCX_DEDUP_ANOMALY_TYPES:
-            if _anomaly_dedup_key(anomaly) in seen_pdf_keys:
-                continue
-        merged_orig.append(anomaly)
-    return _reindex_anomalies(merged_orig, mod_pdf_anomalies)
+def _build_comparison_report(
+    diff: DiffResult,
+    metadata: ComparisonMetadata,
+    anomalies: list[HiddenTextAnomaly],
+    visual_pages: list[VisualPageResult],
+    *,
+    font_drift_paginated: bool = False,
+    ocr_lost_links: Sequence[str] = (),
+) -> ComparisonReport:
+    items = build_report_items(diff)
+    checks = metadata.checks.model_copy(update={"diff_incomplete": items.diff_incomplete})
+    warnings = metadata.warnings
+    if items.diff_incomplete and not diff.incomplete:
+        warnings = [*warnings, "Đã đạt giới hạn xử lý trước khi xác minh hết các đoạn di chuyển."]
+    metadata = metadata.model_copy(update={"checks": checks, "incomplete": checks.incomplete, "warnings": warnings})
+    verdict, verdict_label, verdict_summary = compute_verdict(
+        changes=items.main_items,
+        anomalies=anomalies,
+        similarity=diff.similarity,
+        original_page_count=metadata.original_page_count,
+        modified_page_count=metadata.modified_page_count,
+        visual_pages=visual_pages,
+        ocr_used_pages=metadata.ocr_used_pages,
+        checks=checks,
+        comparison_mode=metadata.comparison_mode,
+        font_drift_paginated=font_drift_paginated,
+        ocr_lost_links=ocr_lost_links,
+        has_whitespace_changes=bool(items.whitespace_changes),
+    )
+    return ComparisonReport(
+        verdict=verdict,
+        verdict_label=verdict_label,
+        verdict_summary=verdict_summary,
+        metadata=metadata,
+        similarity=diff.similarity,
+        risk_summary=summarize_risks(items.main_items, anomalies),
+        page_diffs=diff.page_diffs,
+        changes=items.changes,
+        anomalies=anomalies,
+        visual_pages=visual_pages,
+        page_groups=items.page_groups,
+    )
 
 
 def _normalize_external_uri(uri: str) -> str:
@@ -779,8 +792,11 @@ class ComparisonService:
                 mod_pdf_anomalies = detect_anomalies(
                     mod_bytes, extracted_mod, "modified", _task_budget=hidden_budget
                 )
-                combined_anomalies = _merge_docx_and_pdf_anomalies(
-                    docx_result.anomalies, orig_pdf_anomalies, mod_pdf_anomalies
+                orig_amount_anomalies = detect_amount_mismatches(docx_doc, "original", converted_pdf=extracted_orig)
+                # Matching snippets can come from distinct locations, including Word comments.
+                combined_anomalies = _reindex_anomalies(
+                    [*orig_pdf_anomalies, *docx_result.anomalies, *orig_amount_anomalies],
+                    [*mod_pdf_anomalies, *detect_amount_mismatches(extracted_mod, "modified")],
                 )
 
                 font_drift_paginated = False
@@ -874,7 +890,6 @@ class ComparisonService:
                     extraction_incomplete=(
                         docx_doc.incomplete or extracted_orig.incomplete or extracted_mod.incomplete
                     ),
-                    diff_incomplete=diff_result.incomplete,
                     hidden_text_incomplete=bool(
                         docx_result.hidden_text_incomplete
                         or docx_doc.hidden_text_incomplete
@@ -891,22 +906,6 @@ class ComparisonService:
                     unverified_interactive_content=interactive,
                 )
 
-                classified_changes, risk_summary, verdict, verdict_label, verdict_summary = (
-                    analyze_risks(
-                        changes=diff_result.changes,
-                        anomalies=combined_anomalies,
-                        similarity=diff_result.similarity,
-                        original_page_count=extracted_orig.page_count,
-                        modified_page_count=extracted_mod.page_count,
-                        visual_pages=visual_pages,
-                        ocr_used_pages=ocr_used_pages,
-                        checks=checks,
-                        comparison_mode="docx_via_pdf",
-                        font_drift_paginated=font_drift_paginated,
-                        ocr_lost_links=ocr_lost_links,
-                    )
-                )
-
                 metadata = ComparisonMetadata(
                     compared_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     original_filename=safe_orig_name,
@@ -919,7 +918,6 @@ class ComparisonService:
                     ocr_used_pages=ocr_used_pages,
                     warnings=warnings,
                     checks=checks,
-                    incomplete=checks.incomplete,
                     comparison_mode="docx_via_pdf",
                     original_format="docx",
                     modified_format="pdf",
@@ -927,17 +925,9 @@ class ComparisonService:
                     docx_converter_engine=converter_engine,
                 )
 
-                return ComparisonReport(
-                    verdict=verdict,
-                    verdict_label=verdict_label,
-                    verdict_summary=verdict_summary,
-                    metadata=metadata,
-                    similarity=diff_result.similarity,
-                    risk_summary=risk_summary,
-                    page_diffs=diff_result.page_diffs,
-                    changes=classified_changes,
-                    anomalies=combined_anomalies,
-                    visual_pages=visual_pages,
+                return _build_comparison_report(
+                    diff_result, metadata, combined_anomalies, visual_pages,
+                    font_drift_paginated=font_drift_paginated, ocr_lost_links=ocr_lost_links,
                 )
         finally:
             if doc_orig is not None:
@@ -1023,7 +1013,10 @@ class ComparisonService:
             mod_anomalies = detect_anomalies(
                 mod_bytes, extracted_mod, "modified", _task_budget=hidden_budget
             )
-            combined_anomalies = _reindex_anomalies(docx_result.anomalies, mod_anomalies)
+            combined_anomalies = _reindex_anomalies(
+                [*docx_result.anomalies, *detect_amount_mismatches(extracted_orig, "original")],
+                [*mod_anomalies, *detect_amount_mismatches(extracted_mod, "modified")],
+            )
 
             diff_result = compute_diff(extracted_orig, extracted_mod)
 
@@ -1065,7 +1058,6 @@ class ComparisonService:
                 ocr_required=bool(ocr_statuses - {"not_required"}),
                 ocr_complete=not (ocr_statuses & {"disabled", "skipped", "failed"}),
                 extraction_incomplete=extracted_orig.incomplete or extracted_mod.incomplete,
-                diff_incomplete=diff_result.incomplete,
                 hidden_text_incomplete=bool(
                     docx_result.hidden_text_incomplete
                     or extracted_orig.hidden_text_incomplete
@@ -1077,20 +1069,6 @@ class ComparisonService:
                 ),
                 link_changes=link_changes,
                 unverified_interactive_content=interactive,
-            )
-
-            classified_changes, risk_summary, verdict, verdict_label, verdict_summary = (
-                analyze_risks(
-                    changes=diff_result.changes,
-                    anomalies=combined_anomalies,
-                    similarity=diff_result.similarity,
-                    original_page_count=0,
-                    modified_page_count=extracted_mod.page_count,
-                    visual_pages=visual_pages,
-                    ocr_used_pages=ocr_used_pages,
-                    checks=checks,
-                    comparison_mode="docx_vs_pdf",
-                )
             )
 
             metadata = ComparisonMetadata(
@@ -1105,7 +1083,6 @@ class ComparisonService:
                 ocr_used_pages=ocr_used_pages,
                 warnings=warnings,
                 checks=checks,
-                incomplete=checks.incomplete,
                 comparison_mode="docx_vs_pdf",
                 original_format="docx",
                 modified_format="pdf",
@@ -1113,18 +1090,7 @@ class ComparisonService:
                 docx_converter_engine=None,
             )
 
-            return ComparisonReport(
-                verdict=verdict,
-                verdict_label=verdict_label,
-                verdict_summary=verdict_summary,
-                metadata=metadata,
-                similarity=diff_result.similarity,
-                risk_summary=risk_summary,
-                page_diffs=diff_result.page_diffs,
-                changes=classified_changes,
-                anomalies=combined_anomalies,
-                visual_pages=visual_pages,
-            )
+            return _build_comparison_report(diff_result, metadata, combined_anomalies, visual_pages)
         finally:
             if doc_mod is not None:
                 doc_mod.close()
@@ -1277,7 +1243,10 @@ class ComparisonService:
             hidden_budget = WorkBudget(HIDDEN_TASK_WORK_LIMIT)
             orig_anomalies = detect_anomalies(orig_bytes, extracted_orig, "original", _task_budget=hidden_budget)
             mod_anomalies = detect_anomalies(mod_bytes, extracted_mod, "modified", _task_budget=hidden_budget)
-            combined_anomalies = _reindex_anomalies(orig_anomalies, mod_anomalies)
+            combined_anomalies = _reindex_anomalies(
+                [*orig_anomalies, *detect_amount_mismatches(extracted_orig, "original")],
+                [*mod_anomalies, *detect_amount_mismatches(extracted_mod, "modified")],
+            )
 
             diff_result = compute_diff(extracted_orig, extracted_mod)
 
@@ -1312,27 +1281,11 @@ class ComparisonService:
                 ocr_required=bool(ocr_statuses - {"not_required"}),
                 ocr_complete=not (ocr_statuses & {"disabled", "skipped", "failed"}),
                 extraction_incomplete=extracted_orig.incomplete or extracted_mod.incomplete,
-                diff_incomplete=diff_result.incomplete,
                 hidden_text_incomplete=extracted_orig.hidden_text_incomplete or extracted_mod.hidden_text_incomplete,
                 png_budget_exhausted=png_budget_exhausted,
                 link_inspection_complete=extracted_orig.link_inspection_complete and extracted_mod.link_inspection_complete,
                 link_changes=link_changes,
                 unverified_interactive_content=interactive,
-            )
-
-            classified_changes, risk_summary, verdict, verdict_label, verdict_summary = (
-                analyze_risks(
-                    changes=diff_result.changes,
-                    anomalies=combined_anomalies,
-                    similarity=diff_result.similarity,
-                    original_page_count=extracted_orig.page_count,
-                    modified_page_count=extracted_mod.page_count,
-                    visual_pages=visual_pages,
-                    ocr_used_pages=ocr_used_pages,
-                    checks=checks,
-                    comparison_mode="pdf_vs_pdf",
-                    ocr_lost_links=ocr_lost_links,
-                )
             )
 
             metadata = ComparisonMetadata(
@@ -1347,7 +1300,6 @@ class ComparisonService:
                 ocr_used_pages=ocr_used_pages,
                 warnings=warnings,
                 checks=checks,
-                incomplete=checks.incomplete,
                 comparison_mode="pdf_vs_pdf",
                 original_format="pdf",
                 modified_format="pdf",
@@ -1355,17 +1307,8 @@ class ComparisonService:
                 docx_converter_engine=None,
             )
 
-            return ComparisonReport(
-                verdict=verdict,
-                verdict_label=verdict_label,
-                verdict_summary=verdict_summary,
-                metadata=metadata,
-                similarity=diff_result.similarity,
-                risk_summary=risk_summary,
-                page_diffs=diff_result.page_diffs,
-                changes=classified_changes,
-                anomalies=combined_anomalies,
-                visual_pages=visual_pages,
+            return _build_comparison_report(
+                diff_result, metadata, combined_anomalies, visual_pages, ocr_lost_links=ocr_lost_links,
             )
         finally:
             if doc_orig is not None:

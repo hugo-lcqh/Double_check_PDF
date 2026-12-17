@@ -1,10 +1,11 @@
-"""Command-line interface for Double Check PDF (``pdfcheck compare`` and ``pdfcheck serve``)."""
+"""Command-line interface for Double Check PDF."""
 
 from __future__ import annotations
 
 import argparse
 import importlib
 import ipaddress
+import json
 import multiprocessing
 import os
 import socket
@@ -22,13 +23,16 @@ from pdf_checker.models import (
     ComparisonReport,
     DocxMode,
     OcrMode,
+    PageGroup,
     RiskLevel,
     Verdict,
     VisualScope,
 )
+from pdf_checker.report_items import project_report_items
 from pdf_checker.reporter import render_html_report, render_json_report
 from pdf_checker.risk_analyzer import RISK_SEVERITY_ORDER
 from pdf_checker.security import DEFAULT_DPI, DOCX_MAGIC, MAX_DPI, MIN_DPI, PdfSecurityError
+from pdf_checker.selftest import format_status_label, run_selftest
 from pdf_checker.service import (
     PDF_WORKER_TIMEOUT_SECONDS,
     ComparisonService,
@@ -234,27 +238,41 @@ def format_terminal_summary(
         )
         for anom in sorted_anomalies[:max_anomalies]:
             snippet_preview = _truncate_inline(anom.snippet, max_len=60)
-            loc_ref = (
-                "Word .docx"
-                if is_docx_tier2 and anom.document_side == "original"
-                else f"trang {anom.page_num}"
+            is_word_document = (
+                anom.page_num is None or anom.anomaly_type.value.startswith("docx_")
+                or (is_docx_tier2 and anom.document_side == "original")
+                or (anom.amount_words is not None and anom.amount_words.location_kind == "word_text")
             )
+            loc_ref = "Word .docx" if is_word_document else f"trang {anom.page_num}"
             lines.append(
                 f"  - [{anom.risk_level.value.upper()}] {anom.id} "
                 f"({anom.document_side}, {loc_ref}, {anom.anomaly_type.value}): "
                 f"{anom.description} | \"{snippet_preview}\""
             )
 
-    if report.changes:
-        sorted_changes = sorted(
-            report.changes,
+    main_items, whitespace_changes = project_report_items(report.changes, report.page_groups)
+    if main_items:
+        sorted_items = sorted(
+            main_items,
             key=lambda c: RISK_SEVERITY_ORDER[c.risk_level],
             reverse=True,
         )
         lines.append(
-            f"Thay đổi nổi bật ({len(sorted_changes)} — hiển thị tối đa {min(len(sorted_changes), max_changes)}):"
+            f"Thay đổi nổi bật ({len(main_items)} — hiển thị tối đa {min(len(main_items), max_changes)}):"
         )
-        for chg in sorted_changes[:max_changes]:
+        for chg in sorted_items[:max_changes]:
+            if isinstance(chg, PageGroup):
+                side = "A" if chg.document_side == "original" else "B"
+                pages = [member.page_num for member in chg.members if member.page_num is not None]
+                location = f"Trang {pages[0]}" if pages else "Khối văn bản"
+                if pages and pages[0] != pages[-1]:
+                    location += f"–{pages[-1]}"
+                label = f"{location} chỉ có trong bản {side}"
+                for member in chg.members:
+                    if member.partial and member.page_num is not None:
+                        label += f" — Trang {member.page_num} có phần nội dung trùng"
+                lines.append(f"  - [{chg.risk_level.value.upper()}] {chg.id} — {label}")
+                continue
             page_ref = _format_page_ref(
                 chg.page_original,
                 chg.page_modified,
@@ -268,6 +286,9 @@ def format_terminal_summary(
                 f"  - [{chg.risk_level.value.upper()}] {chg.id} ({page_ref}, {chg.change_type.value}): "
                 f"\"{orig_preview}\" -> \"{mod_preview}\"{reason_suffix}"
             )
+
+    if whitespace_changes:
+        lines.append(f"{len(whitespace_changes)} khác biệt chỉ do khoảng trắng")
 
     return "\n".join(_terminal_text(line) for line in lines)
 
@@ -354,6 +375,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Tắt in tóm tắt ra terminal (chỉ ghi file báo cáo nếu có và trả về exit code).",
     )
+
+    selftest_parser = subparsers.add_parser(
+        "selftest",
+        help="Tự kiểm tra khả năng phát hiện đột biến trên một tệp PDF.",
+    )
+    selftest_parser.add_argument("pdf", type=Path, help="Đường dẫn tới tệp PDF nguồn.")
+    selftest_parser.add_argument("--seed", type=int, default=0, help="Giá trị khởi tạo bộ sinh ngẫu nhiên (mặc định 0).")
+    selftest_parser.add_argument("--output-json", action="store_true", help="In kết quả JSON ra stdout.")
 
     # Subcommand: serve
     serve_parser = subparsers.add_parser(
@@ -482,6 +511,39 @@ def _run_compare(args: argparse.Namespace) -> int:
     return EXIT_THRESHOLD_EXCEEDED if should_fail_report(report, args.fail_on) else EXIT_OK
 
 
+def _run_selftest(args: argparse.Namespace) -> int:
+    try:
+        result = run_selftest(args.pdf, seed=args.seed)
+    except PdfSecurityError as exc:
+        print(_terminal_text(f"Lỗi tự kiểm tra [{exc.error_code}]: {exc.message}"), file=sys.stderr)
+        return EXIT_INVALID_INPUT
+    except (OSError, ValueError) as exc:
+        print(_terminal_text(f"Lỗi tự kiểm tra: {exc}"), file=sys.stderr)
+        return EXIT_INVALID_INPUT
+
+    if args.output_json:
+        print(json.dumps(result.to_dict(), ensure_ascii=True))
+    else:
+        labels = {
+            "money": "Số tiền", "date": "Ngày tháng", "percent": "Tỷ lệ phần trăm",
+            "negation": "Từ phủ định", "party_role": "Vai trò Bên A/B",
+            "white_text": "Chữ trắng", "tiny_text": "Chữ siêu nhỏ",
+        }
+        print(f"Kết quả tự kiểm tra (seed {result.seed})")
+        print(f"{'Đột biến':<16} | {'Trang':>5} | {'Kết quả':<8} | Chi tiết")
+        for score in result.mutations:
+            item = score.mutation
+            detail = item.skip_reason or f"{item.before or '∅'} → {item.after or '∅'}"
+            print(_terminal_text(
+                f"{labels[item.kind]:<16} | {item.page_num or '–':>5} | {format_status_label(score):<8} | {detail}"
+            ))
+        if (rate := result.detection_rate) is None:
+            print("Không có đột biến áp dụng được. Tỷ lệ phát hiện không xác định.")
+        else:
+            print(f"Tỷ lệ phát hiện {result.detected}/{result.applied} ({rate:.2%}).")
+    return EXIT_THRESHOLD_EXCEEDED if result.missed else EXIT_OK
+
+
 def _bind_serve_socket(host: str, port: int) -> socket.socket:
     """Bind the exact TCP socket for ``pdfcheck serve`` without scanning fallback ports."""
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
@@ -594,6 +656,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "compare":
         return _run_compare(args)
+    if args.command == "selftest":
+        return _run_selftest(args)
     if args.command == "serve":
         return _run_serve(args)
 
