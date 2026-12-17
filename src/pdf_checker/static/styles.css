@@ -4124,6 +4124,12 @@ progress.review-progress-bar::-moz-progress-bar {
 
 /* Mobile */
 @media (max-width: 680px) {
+  /* On phones the wrapped header and visual toolbar are too tall to pin: let them scroll away. */
+  .app-header,
+  .visual-sticky-bar {
+    position: static;
+  }
+
   .container {
     padding: 0 16px;
   }

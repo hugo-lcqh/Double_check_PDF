@@ -1022,7 +1022,9 @@ def _merge_same_baseline_form_lines(
                 else sum(item.origin_y for item in run) / len(run)
             )
             max_size = max(item.size for item in run)
-            run_min_order = min(item.order_index for item in run)
+            # Anchor reading order on the line's leftmost segment: a single out-of-stream patch
+            # (e.g. an edited word drawn first) must not pull the whole line above its neighbours.
+            run_min_order = run[0].order_index
             rebuilt.append(
                 _ExtractedLine(
                     text="".join(parts),

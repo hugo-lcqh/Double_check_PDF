@@ -1937,6 +1937,30 @@ class TestSameBaselineFormLeaderMerging:
             "Địa chỉ: TP. Hồ Chí Minh",
         ]
 
+    def test_mid_line_patch_drawn_first_keeps_line_in_reading_order(self) -> None:
+        # An edited word re-drawn earlier in the content stream than its own line must not
+        # move the merged line above the line that precedes it on the page.
+        def line(text: str, x0: float, x1: float, y: float, order: int):
+            bbox = (x0, y - 10.0, x1, y + 2.0)
+            frag = extractor_module._SpanFragment(text, bbox, y, 12.0, "times", order)
+            return extractor_module._ExtractedLine(text, bbox, y, 12.0, [frag], order)
+
+        lines = [
+            line("bồi thường 5% tổng giá trị", 300.0, 420.0, 116.4, 0),
+            line("6.2. ", 50.0, 70.0, 100.0, 1),
+            line("Nếu Bên A hủy tổ chức chuyến tham quan cho Bên", 80.0, 540.0, 100.0, 2),
+            line("A phải hoàn lại 100% số tiền cọc cho Bên B và ", 80.0, 299.0, 117.0, 3),
+            line(" hợp đồng cho", 421.0, 540.0, 117.0, 4),
+            line("Bên B.", 80.0, 120.0, 133.0, 5),
+        ]
+        merged = extractor_module._merge_same_baseline_form_lines(lines, 595.0, 842.0)
+        assert [item.text for item in merged] == [
+            "6.2. ",
+            "Nếu Bên A hủy tổ chức chuyến tham quan cho Bên",
+            "A phải hoàn lại 100% số tiền cọc cho Bên B và bồi thường 5% tổng giá trị hợp đồng cho",
+            "Bên B.",
+        ]
+
     def test_two_column_same_y_lines_are_not_merged(self) -> None:
         # Both direct helper call and full PDF extraction must keep parallel columns separate.
         synthetic = [
