@@ -1338,7 +1338,6 @@ def test_e2e_scenario_9_web_ui_serving_headers_and_100pct_contract_alignment(
         "inserted_chars",
         "extraction_method_original",
         "extraction_method_modified",
-        "inline_tokens",
         "op",
         "text",
         # DiffChange

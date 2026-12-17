@@ -165,6 +165,16 @@ def test_xss_safe_dom_patterns_in_app_js(assets: dict[str, str]) -> None:
     for pattern, label in forbidden_patterns:
         assert not re.search(pattern, js), f"Forbidden XSS-prone sink '{label}' found in app.js"
 
+    zero_storage_patterns = [
+        (r"\blocalStorage\b", "localStorage"),
+        (r"\bsessionStorage\b", "sessionStorage"),
+        (r"\bindexedDB\b", "indexedDB"),
+        (r"\bdocument\.cookie\b", "document.cookie"),
+        (r"\.style\.", "dynamic inline element.style.*"),
+    ]
+    for pattern, label in zero_storage_patterns:
+        assert not re.search(pattern, js), f"Forbidden pattern '{label}' found in app.js"
+
     assert "textContent" in js, "app.js must render dynamic strings using textContent"
     assert "createTextNode" in js, "app.js must render text diff tokens using createTextNode"
     assert "replaceChildren" in js, "app.js should clear DOM containers safely with replaceChildren()"
@@ -199,7 +209,7 @@ def test_vietnamese_ui_copy_states_and_tabs(
     assets: dict[str, str],
     parsed_html: _HtmlInspector,
 ) -> None:
-    """Verify Vietnamese legal UI copy, 4 UI states, verdict banners, KPIs, and 4 tabs."""
+    """Verify Vietnamese legal UI copy, 4 UI states, verdict banners, KPIs, and 3 streamlined tabs."""
     html = assets["html"]
     js = assets["js"]
     combined = html + "\n" + js
@@ -213,17 +223,18 @@ def test_vietnamese_ui_copy_states_and_tabs(
 
     required_copy = [
         "Double Check PDF",
-        "Bản PDF Gốc",
-        "Bản PDF Nhà cung cấp gửi lại",
-        "Bắt đầu đối chiếu",
+        "So sánh hai bản hợp đồng",
+        "So sánh ngay",
+        "Tùy chọn nâng cao",
+        "Xử lý 100% trên máy này · không lưu tài liệu",
         "Giống nhau tuyệt đối (Strict)",
         "Giống nhau nội dung (Normalized)",
         "Tải báo cáo HTML",
-        "Tải JSON",
-        "Thay đổi &amp; Rủi ro",
-        "So sánh từng ký tự",
-        "Đối chiếu trực quan",
-        "Chữ ẩn &amp; Unicode",
+        "JSON",
+        "Chi tiết kỹ thuật",
+        "Điểm khác biệt",
+        "Hình ảnh trang",
+        "Chữ ẩn &amp; ký tự lạ",
     ]
     for snippet in required_copy:
         assert snippet in combined, f"Expected Vietnamese UI copy missing: {snippet}"
@@ -232,15 +243,18 @@ def test_vietnamese_ui_copy_states_and_tabs(
     for state_id in ("state-empty", "state-loading", "state-error", "report-workspace"):
         assert state_id in parsed_html.ids, f"Missing UI state container #{state_id}"
 
-    # Verify all 4 interactive tabs and tabpanels exist
+    # Verify 3 streamlined interactive tabs and tabpanels exist (and removed tab-char-diff is absent)
     for tab_id, panel_id in (
         ("tab-changes", "panel-changes"),
-        ("tab-char-diff", "panel-char-diff"),
         ("tab-visual", "panel-visual"),
         ("tab-anomalies", "panel-anomalies"),
     ):
         assert tab_id in parsed_html.ids
         assert panel_id in parsed_html.ids
+    assert "tab-char-diff" not in parsed_html.ids
+    assert "panel-char-diff" not in parsed_html.ids
+    assert "btn-detail-jump-char" not in parsed_html.ids
+    assert "btn-visual-zoom-fit" not in parsed_html.ids
 
 
 def test_accessibility_semantics_and_responsive_styles(
@@ -257,16 +271,308 @@ def test_accessibility_semantics_and_responsive_styles(
         assert required_role in roles, f"Missing ARIA role='{required_role}'"
 
     tab_elements = [attrs for _, attrs in parsed_html.tags if attrs.get("role") == "tab"]
-    assert len(tab_elements) == 4
+    assert len(tab_elements) == 3
     for tab_attrs in tab_elements:
         assert "aria-selected" in tab_attrs
         assert "aria-controls" in tab_attrs
 
     css = assets["css"]
     assert ":focus-visible" in css, "CSS must define accessible :focus-visible outlines"
+    assert "#curtain-slider:focus-visible" in css, "CSS must show visible focus indicator for Curtain Slider"
+    assert 'data-visual-zoom="125"] .curtain-stage { width: 125%; max-width: none; flex-shrink: 0; }' in css
+    assert 'data-visual-zoom="200"] .curtain-stage { width: 200%; max-width: none; flex-shrink: 0; }' in css
+    assert 'data-visual-zoom="125"] .curtain-viewport' in css and "justify-content: flex-start;" in css
     assert "@media (max-width: 1024px)" in css, "CSS must define tablet responsive breakpoint"
     assert "@media (max-width: 680px)" in css, "CSS must define mobile responsive breakpoint"
     assert "-apple-system" in css and "sans-serif" in css, "CSS must use offline system font stack"
+
+
+def test_t1_design_tokens_a11y_and_contextual_shell(
+    assets: dict[str, str],
+    parsed_html: _HtmlInspector,
+) -> None:
+    """Verify T1 design tokens, a11y baseline (no nested interactive dropzone, 44px), and contextual header/verdict."""
+    css = assets["css"]
+    html = assets["html"]
+
+    # Design tokens (WCAG AA palette from spec.md 2.1)
+    for token_decl in (
+        "--bg: #F5F6F8;",
+        "--surface: #FFFFFF;",
+        "--accent: #2F4BD8;",
+        "--ink: #0F172A;",
+        "--muted: #5B6474;",
+        "--critical-fg: #9B1C12;",
+        "--critical-bg: #FDE8E7;",
+        "--safe-fg: #0A5229;",
+        "--safe-bg: #E7F6EC;",
+        "outline: 3px solid #2F4BD8;",
+        "min-height: 44px;",
+    ):
+        assert token_decl in css, f"Missing expected T1 token/a11y rule in styles.css: {token_decl}"
+
+    # CSP-safe risk distribution bar selectors [data-pct="0"]..[data-pct="100"]
+    assert '.risk-seg[data-pct="0"] { --pct: 0%; }' in css
+    assert '.risk-seg[data-pct="50"] { --pct: 50%; }' in css
+    assert '.risk-seg[data-pct="100"] { --pct: 100%; }' in css
+
+    # No nested interactive dropzones: <section id="dropzone-*"> must NOT carry role="button" or tabindex
+    tags_by_id = {
+        attrs.get("id"): (tag, attrs) for tag, attrs in parsed_html.tags if attrs.get("id")
+    }
+    for dz_id in ("dropzone-original", "dropzone-modified"):
+        tag, attrs = tags_by_id[dz_id]
+        assert tag == "section", f"#{dz_id} should be a semantic <section>, got <{tag}>"
+        assert attrs.get("role") != "button", f"#{dz_id} must not use role='button' (nested interactive control)"
+        assert "tabindex" not in attrs, f"#{dz_id} must not carry tabindex (nested interactive control)"
+
+    # Brand title is not <h1>; upload screen and verdict each own their screen <h1>
+    header_h1 = re.search(r"<header[^>]*>.*?<h1\b.*?</header>", html, re.DOTALL)
+    assert header_h1 is None, "Header brand must use <span>, not <h1>"
+    assert tags_by_id["upload-heading"][0] == "h1"
+    assert tags_by_id["verdict-label"][0] == "h1"
+
+    # Required T1 interactive IDs & datalist
+    for req_id in (
+        "header-status-pills",
+        "header-report-pair",
+        "header-orig-name",
+        "header-mod-name",
+        "header-report-actions",
+        "btn-pick-original",
+        "btn-pick-modified",
+        "upload-mode-pill",
+        "upload-mode-desc",
+        "btn-toggle-advanced",
+        "advanced-options-panel",
+        "ocr-lang-presets",
+        "stat-changes-count",
+        "stat-similarity-value",
+        "stat-anomalies-count",
+        "risk-dist-bar",
+        "risk-seg-critical",
+        "risk-seg-high",
+        "risk-seg-medium",
+        "risk-seg-low",
+    ):
+        assert req_id in parsed_html.ids, f"Missing T1 element #{req_id}"
+
+
+def test_t2_two_tier_diff_and_master_detail_contracts(
+    assets: dict[str, str],
+    parsed_html: _HtmlInspector,
+) -> None:
+    """Verify T2 two-tier diff CSS/JS contracts and Tab 1 & Tab 4 Master/Detail markup."""
+    css = assets["css"]
+    js = assets["js"]
+
+    # Two-tier diff classes & WCAG AA tokens (ADR-02, Results.dc.html)
+    for css_snippet in (
+        "--diff-del-bg: #FDE3E1;",
+        "--diff-del-fg: #8F1409;",
+        "--diff-del-strong-bg: #F7B4AC;",
+        "--diff-del-strong-fg: #6E0D05;",
+        "--diff-ins-bg: #D5F1DF;",
+        "--diff-ins-fg: #0A5229;",
+        "--diff-ins-strong-bg: #9EDFB7;",
+        "--diff-ins-strong-fg: #053A1B;",
+        ".diff-del-strong {",
+        ".diff-ins-strong {",
+        "text-decoration: line-through;",
+        "text-decoration: underline;",
+        "text-underline-offset: 3px;",
+        "grid-template-columns: minmax(340px, 410px) minmax(0, 1fr);",
+        "background: #0F172A;",
+        ".detail-hero-box {",
+        ".detail-hero-diff {",
+        "font-size: 28px;",
+        ".change-side-text {",
+        "font-size: 18px;",
+        "line-height: 1.75;",
+        ".anomalies-workspace",
+        ".anomaly-detail-pane",
+    ):
+        assert css_snippet in css, f"Missing expected T2 CSS rule: {css_snippet}"
+
+    # Two-tier diff reusable helpers in app.js
+    for helper_name in (
+        "computeTwoTierPair",
+        "buildTwoTierTokenRuns",
+        "buildTwoTierChangeData",
+        "visualizeInvisibleWhitespace",
+        "extractLeftWordBoundary",
+        "extractRightWordBoundary",
+        "appendDiffSegs",
+    ):
+        assert helper_name in js, f"Missing T2 two-tier diff helper '{helper_name}' in app.js"
+
+    # Required Tab 1 & Tab 4 Master/Detail HTML IDs
+    for req_id in (
+        "changes-workspace",
+        "changes-master-pane",
+        "change-detail-pane",
+        "detail-risk-badge",
+        "detail-nav-counter",
+        "detail-title",
+        "btn-detail-back",
+        "btn-detail-prev",
+        "btn-detail-next",
+        "btn-detail-review",
+        "btn-detail-jump-visual",
+        "anomalies-empty-state",
+        "anomalies-workspace",
+        "anomalies-master-pane",
+        "anomalies-list",
+        "anomaly-detail-pane",
+        "anomaly-detail-risk",
+        "anomaly-detail-title",
+        "anomaly-detail-body",
+        "btn-anomaly-back",
+        "btn-anomaly-prev",
+        "btn-anomaly-next",
+        "btn-anomaly-jump-visual",
+    ):
+        assert req_id in parsed_html.ids, f"Missing T2 Master/Detail element #{req_id}"
+
+
+def test_t3_parallel_doc_visual_svg_and_responsive_contracts(
+    assets: dict[str, str],
+    parsed_html: _HtmlInspector,
+) -> None:
+    """Verify Visual tab default Overlay layout, 3-button zoom, CSP-safe SVG diff_boxes, sidebar, and responsive rules."""
+    css = assets["css"]
+    js = assets["js"]
+    html = assets["html"]
+
+    # Visual segmented control, #0F172A active page chip, 2-col workspace, CSP-safe SVG bboxes, sidebar & risk dot classes
+    for css_snippet in (
+        ".r-critical {",
+        ".r-high {",
+        ".r-medium {",
+        ".r-low {",
+        ".seg {",
+        ".seg-b.is-active {",
+        ".page-chip.is-active {",
+        "background: #0F172A;",
+        ".visual-workspace {",
+        "grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);",
+        ".visual-canvas-panel {",
+        "background: var(--surface-visual);",
+        ".visual-bbox-svg {",
+        ".visual-bbox-rect.bx-del {",
+        ".visual-bbox-rect.bx-ins {",
+        ".visual-bbox-rect.bx-mod {",
+        ".visual-bbox-rect.bx-sel {",
+        ".visual-regions-aside {",
+        ".reg-on {",
+        # Responsive breakpoints (<= 1024px, <= 960px, <= 680px)
+        "@media (max-width: 1024px)",
+        "@media (max-width: 960px)",
+        "@media (max-width: 680px)",
+    ):
+        assert css_snippet in css, f"Missing expected Visual/Responsive CSS rule: {css_snippet}"
+
+    # Required Visual HTML IDs & Vietnamese copy
+    for req_id in (
+        "visual-page-chips",
+        "select-visual-page",
+        "visual-layout-group",
+        "btn-visual-layout-overlay",
+        "btn-visual-layout-tri",
+        "btn-visual-layout-curtain",
+        "visual-zoom-group",
+        "btn-visual-zoom-out",
+        "btn-visual-zoom-reset",
+        "btn-visual-zoom-in",
+        "select-ondemand-dpi",
+        "btn-load-visual-page",
+        "visual-stage",
+        "visual-legend",
+        "visual-docx-note",
+        "visual-regions-aside",
+        "visual-regions-title",
+        "visual-regions-hint",
+        "visual-regions-list",
+    ):
+        assert req_id in parsed_html.ids, f"Missing Visual HTML element #{req_id}"
+
+    # Segmented control order: Chồng lớp (first & active) | Song song | Kéo màn
+    overlay_idx = html.index('id="btn-visual-layout-overlay"')
+    tri_idx = html.index('id="btn-visual-layout-tri"')
+    curtain_idx = html.index('id="btn-visual-layout-curtain"')
+    assert overlay_idx < tri_idx < curtain_idx, (
+        "Visual segmented control must order Chồng lớp -> Song song -> Kéo màn"
+    )
+    assert "Chồng lớp" in html
+    assert "Song song" in html
+    assert "Kéo màn" in html
+
+    # No duplicate "Vừa khung" button inside #visual-zoom-group (exactly 3 zoom buttons)
+    zoom_match = re.search(r'<div id="visual-zoom-group"[^>]*>(.*?)</div>', html, re.DOTALL)
+    assert zoom_match is not None
+    zoom_buttons = re.findall(r'<button\b', zoom_match.group(1))
+    assert len(zoom_buttons) == 3, f"Expected 3 zoom buttons (−, Vừa khung/%, +), got {len(zoom_buttons)}"
+    assert "btn-visual-zoom-fit" not in html
+
+    # Required Visual JS helpers, default layout = "overlay", & CSP-safe SVG creation
+    for js_snippet in (
+        'layout: "overlay"',
+        'state.visual.layout = "overlay"',
+        "findPageDiffForVisualSlot",
+        "normalizeDiffBox",
+        "buildVisualBboxSvg",
+        "renderVisualRegionsSidebar",
+        "document.createElementNS(",
+        'viewBox", "0 0 1000 1000"',
+        'preserveAspectRatio", "none"',
+    ):
+        assert js_snippet in js, f"Missing Visual JS implementation detail: {js_snippet}"
+
+
+def test_ui_compare_refine_aligned_split_and_list_shrink_guard(
+    assets: dict[str, str],
+) -> None:
+    """Verify 2-column aligned comparison for all change types and flex-shrink: 0 card overlap guard."""
+    css = assets["css"]
+    js = assets["js"]
+
+    # 1. Left-column master list card overlap guard (flex-shrink: 0 on .change-card and .anomaly-item)
+    change_card_rule = re.search(r"\.change-card\s*\{([^}]*)\}", css)
+    assert change_card_rule is not None and "flex-shrink: 0;" in change_card_rule.group(1), (
+        ".change-card must set flex-shrink: 0 to prevent card overlap inside scrollable flex list"
+    )
+    anomaly_item_rule = re.search(r"\.anomaly-item,\s*\.anomaly-item-btn\s*\{([^}]*)\}", css)
+    assert anomaly_item_rule is not None and "flex-shrink: 0;" in anomaly_item_rule.group(1), (
+        ".anomaly-item / .anomaly-item-btn must set flex-shrink: 0 to prevent card overlap"
+    )
+
+    # 2. Direct 2-column aligned comparison & clean multi-line block diff CSS rules
+    for css_snippet in (
+        ".change-pair-grid.compare-align-grid {",
+        ".compare-row {",
+        ".compare-empty-slot {",
+        ".diff-block-lines {",
+        ".diff-block-ins {",
+        "background: #F2FBF5;",
+        "border-left: 4px solid #16A34A;",
+        ".diff-block-del {",
+        "background: #FEF4F3;",
+        "border-left: 4px solid #D92D20;",
+        ".compare-ctx-b",
+    ):
+        assert css_snippet in css, f"Missing UI-compare-refine CSS rule: {css_snippet}"
+
+    # 3. JS helpers for clean block lines, empty slot, aligned context rows & scroll sync
+    for js_snippet in (
+        "buildCleanBlockLines",
+        "buildCompareEmptySlot",
+        "buildCompareContextRow",
+        "bindSyncedDetailScroll",
+        "So sánh trực tiếp Bản gốc (A) và Bản kiểm tra (B)",
+        "Giống nhau · Ngay trước chỗ đổi",
+        "Giống nhau · Ngay sau chỗ đổi",
+    ):
+        assert js_snippet in js, f"Missing UI-compare-refine JS helper/copy: {js_snippet}"
 
 
 def test_backend_api_and_pydantic_schema_alignment(assets: dict[str, str]) -> None:
@@ -355,8 +661,9 @@ def test_backend_api_and_pydantic_schema_alignment(assets: dict[str, str]) -> No
     )
 
     for field_name in sorted(model_fields_to_verify):
-        if field_name in {"slot_index", "ocr_lang"}:
-            # ocr_lang is sent in request; slot_index is derived from page_diffs index
+        if field_name in {"slot_index", "ocr_lang", "inline_tokens"}:
+            # ocr_lang is sent in request; slot_index is derived from page_diffs index;
+            # inline_tokens was specific to the removed "Văn bản song song" tab
             continue
         assert field_name in js, f"Backend model field '{field_name}' not handled in app.js"
 
@@ -525,17 +832,12 @@ def test_app_js_passes_node_syntax_check() -> None:
 
 
 def test_ux_fixes_static_contracts(assets: dict[str, str]) -> None:
-    """Verify static contracts for UX-1, UX-2, UX-3, and UX-5 in app.js."""
+    """Verify static contracts for UX-1, UX-3, and UX-5 in app.js."""
     js = assets["js"]
 
     # UX-1: page slot resolution handles null sides and Font Drift
     assert "resolveSlotIndexForChange" in js
     assert "findSlotIndexForChange" in js
-
-    # UX-2: jump-to-page resolves the matching hunk instead of hardcoding activeHunk = 0
-    assert "findHunkIndexForChange" in js
-    assert "const targetHunk = findHunkIndexForChange(" in js
-    assert "state.charDiff.activeHunk = targetHunk;" in js
 
     # UX-3: visual tab badge computes on-demand count when visual_pages is empty
     assert "visualVerifiedClean" in js
@@ -609,6 +911,10 @@ class MockNode {
     this.style = {};
     this._textContent = "";
     this.value = "";
+    this.max = 100;
+    this.scrollTop = 0;
+    this.scrollHeight = 0;
+    this.clientHeight = 0;
     this.disabled = false;
     this.type = "";
     this.title = "";
@@ -726,6 +1032,9 @@ while ((m = tagRe.exec(htmlText)) !== null) {
   }
   const attrStr = m[2];
   const node = new MockNode(tag);
+  if (tag === "svg") {
+    node.namespaceURI = "http" + "://www.w3.org/2000/svg";
+  }
   const attrRe = /([a-zA-Z0-9_-]+)(?:\s*=\s*"([^"]*)")?/g;
   let am;
   while ((am = attrRe.exec(attrStr)) !== null) {
@@ -754,12 +1063,18 @@ if (warningsBanner) {
   }
 }
 
+const docListeners = new Map();
 const mockDocument = {
   readyState: "complete",
   activeElement: null,
   body: rootBody,
   getElementById(id) { return elementsById.get(id) || null; },
   createElement(tag) { return new MockNode(tag); },
+  createElementNS(ns, tag) {
+    const n = new MockNode(tag);
+    n.namespaceURI = ns;
+    return n;
+  },
   createTextNode(text) {
     const n = new MockNode("#text");
     n.textContent = text;
@@ -772,10 +1087,21 @@ const mockDocument = {
   },
   querySelectorAll(sel) { return rootBody.querySelectorAll(sel); },
   querySelector(sel) { return rootBody.querySelector(sel); },
-  addEventListener() {},
+  addEventListener(type, fn) {
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  },
+  dispatchEvent(event) {
+    const evt = Object.assign({
+      preventDefault() {},
+      stopPropagation() {},
+    }, event);
+    (docListeners.get(evt.type) || []).forEach((fn) => fn.call(mockDocument, evt));
+  },
 };
 
 let queuedReport = null;
+const visualPageCalls = [];
 
 class MockFormData {
   constructor() { this.entries = []; }
@@ -797,7 +1123,7 @@ const sandbox = {
   AbortController: MockAbortController,
   Blob: class MockBlob {},
   URL: { createObjectURL() { return "blob:test"; }, revokeObjectURL() {} },
-  fetch: async (url) => {
+  fetch: async (url, opts) => {
     if (url === "/api/health") {
       return {
         ok: true,
@@ -816,6 +1142,31 @@ const sandbox = {
         ok: true,
         status: 200,
         json: async () => queuedReport,
+      };
+    }
+    if (url === "/api/visual-page") {
+      const entries = opts && opts.body && Array.isArray(opts.body.entries) ? opts.body.entries : [];
+      const map = Object.fromEntries(entries);
+      visualPageCalls.push(map);
+      const previewOnly = map.preview_only === "true";
+      const samplePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          page_original: previewOnly ? null : Number(map.page_original || 1),
+          page_modified: Number(map.page_modified || 1),
+          diff_pixel_ratio: previewOnly ? 0 : 0.75,
+          has_visual_diff: !previewOnly,
+          size_mismatch: false,
+          width: 400,
+          height: 560,
+          diff_boxes: previewOnly ? [] : [{ x0: 0.1, y0: 0.15, x1: 0.45, y1: 0.25 }],
+          original_png_b64: previewOnly ? null : samplePng,
+          modified_png_b64: samplePng,
+          diff_png_b64: previewOnly ? null : samplePng,
+          pixel_exact_match: previewOnly ? null : false,
+        }),
       };
     }
     throw new Error("Unexpected fetch: " + url);
@@ -956,13 +1307,16 @@ function makeBaseReport(overrides) {
     "Đang hiển thị 1 / 1 điểm thay đổi.",
     "UX-1a: Font-drift page filter should match slot 1"
   );
-  const jumpBtn1 = elementsById.get("changes-list").querySelector("button");
-  jumpBtn1.click();
+  const selectBtn1 = elementsById.get("changes-list").querySelector(".change-item-select");
+  assert.ok(selectBtn1, "UX-1a: Master item select button must exist");
+  selectBtn1.click();
+  elementsById.get("btn-detail-jump-visual").click();
   assert.strictEqual(
-    elementsById.get("select-diff-page").value,
+    elementsById.get("select-visual-page").value,
     "1",
-    "UX-1a: Font-drift jump button should navigate to slot 1, not slot 0"
+    "UX-1a: Font-drift jump-to-visual button should navigate to slot 1, not slot 0"
   );
+  elementsById.get("tab-changes").click();
 
   // === UX-1b: docx_via_pdf Font Drift with shifted page_original (pd={1,2}, chg={2,2}, next pd={2,3}) ===
   const fontDriftShiftReport = makeBaseReport({
@@ -997,137 +1351,6 @@ function makeBaseReport(overrides) {
   pageFilter.value = "2";
   pageFilter.dispatchEvent({ type: "change" });
   assert.strictEqual(elementsById.get("changes-filter-summary").textContent, "Đang hiển thị 0 / 1 điểm thay đổi.");
-
-  // === UX-2: Jump to exact hunk index (including duplicate text disambiguation & grouped hunk) ===
-  const page2Tokens = [
-    { op: "equal", text: "Mo dau" },
-    { op: "delete", text: " " }, { op: "insert", text: "  " },                  // hunk 0 (modStart=6)
-    { op: "equal", text: "Dieu 1. " },                                          // modPos=16
-    { op: "delete", text: "Ben A" }, { op: "insert", text: "Ben B" },           // hunk 1 (modStart=16)
-    { op: "equal", text: " thanh toan " },                                      // modPos=33
-    { op: "delete", text: "172.113.984" }, { op: "insert", text: "192.113.984" }, // hunk 2 (modStart=33)
-    { op: "equal", text: " VND. Dieu 5. " },                                    // modPos=58
-    { op: "delete", text: "Ben A" }, { op: "insert", text: "Ben B" },           // hunk 3 (modStart=58)
-    { op: "equal", text: " ky ten." },
-  ];
-  const ux2Report = makeBaseReport({
-    page_diffs: [
-      {
-        slot_index: 0, page_original: 1, page_modified: 1, status: "modified",
-        strict_similarity: 85, normalized_similarity: 85, exact_match: false,
-        change_count: 4, deleted_chars: 22, inserted_chars: 23,
-        inline_tokens: page2Tokens,
-      },
-    ],
-    changes: [
-      {
-        id: "chg-0001", page_original: 1, page_modified: 1, change_type: "replace",
-        original_text: " ", modified_text: "  ",
-        context_before: "Mo dau", context_after: "Dieu 1. ",
-        char_offset_original: 6, char_offset_modified: 6,
-        deleted_chars: 1, inserted_chars: 2,
-        tokens: [{ op: "delete", text: " " }, { op: "insert", text: "  " }],
-        risk_level: "low", risk_codes: [], risk_reasons: [],
-      },
-      {
-        id: "chg-0002", page_original: 1, page_modified: 1, change_type: "replace",
-        original_text: "Ben A", modified_text: "Ben B",
-        context_before: "Dieu 1. ", context_after: " thanh toan ",
-        char_offset_original: 15, char_offset_modified: 16,
-        deleted_chars: 5, inserted_chars: 5,
-        tokens: [{ op: "delete", text: "Ben A" }, { op: "insert", text: "Ben B" }],
-        risk_level: "high", risk_codes: [], risk_reasons: [],
-      },
-      {
-        id: "chg-0003", page_original: 1, page_modified: 1, change_type: "replace",
-        original_text: "172.113.984", modified_text: "192.113.984",
-        context_before: " thanh toan ", context_after: " VND. Dieu 5. ",
-        char_offset_original: 32, char_offset_modified: 33,
-        deleted_chars: 11, inserted_chars: 11,
-        tokens: [{ op: "delete", text: "172.113.984" }, { op: "insert", text: "192.113.984" }],
-        risk_level: "critical", risk_codes: [], risk_reasons: [],
-      },
-      {
-        id: "chg-0004", page_original: 1, page_modified: 1, change_type: "replace",
-        original_text: "Ben A", modified_text: "Ben B",
-        context_before: " VND. Dieu 5. ", context_after: " ky ten.",
-        char_offset_original: 57, char_offset_modified: 58,
-        deleted_chars: 5, inserted_chars: 5,
-        tokens: [{ op: "delete", text: "Ben A" }, { op: "insert", text: "Ben B" }],
-        risk_level: "critical", risk_codes: [], risk_reasons: [],
-      },
-    ],
-  });
-  await runWithReport(ux2Report);
-  const cardsUx2 = elementsById.get("changes-list").querySelectorAll(".change-card");
-  // Sorted by risk then numeric id: chg-0003 (critical), chg-0004 (critical), chg-0002 (high), chg-0001 (low)
-  cardsUx2[0].querySelector("button").click();
-  assert.strictEqual(elementsById.get("hunk-counter").textContent, "3 / 4", "UX-2: chg-0003 must jump to hunk 2 (3 / 4)");
-  const activeNodes2 = elementsById.get("char-diff-viewer").querySelectorAll(".diff-hunk-active");
-  assert.ok(activeNodes2.length > 0 && activeNodes2[0].getAttribute("data-hunk-index") === "2");
-  assert.ok(activeNodes2[0].scrollIntoViewCalls >= 1, "UX-2: target hunk should scroll into view");
-
-  cardsUx2[1].querySelector("button").click();
-  assert.strictEqual(elementsById.get("hunk-counter").textContent, "4 / 4", "UX-2: duplicate-text chg-0004 must jump to hunk 3 (4 / 4), not hunk 1");
-
-  // === UX-2b: docx_vs_pdf global char_offset_original + grouped multi-hunk change ===
-  const ux2GroupedReport = makeBaseReport({
-    metadata: Object.assign(makeBaseReport({}).metadata, {
-      comparison_mode: "docx_vs_pdf",
-      original_format: "docx",
-      checks: Object.assign(makeBaseReport({}).metadata.checks, {
-        visual_status: "skipped_docx_source",
-        visual_diff_applicable: false,
-        visual_exact_match: null,
-      }),
-    }),
-    page_diffs: [
-      {
-        slot_index: 0, page_original: null, page_modified: 2, status: "modified",
-        strict_similarity: 88, normalized_similarity: 88, exact_match: false,
-        change_count: 2, deleted_chars: 3, inserted_chars: 3,
-        inline_tokens: [
-          { op: "equal", text: "Header " },
-          { op: "delete", text: "x" }, { op: "insert", text: "y" },         // hunk 0 (modStart=7)
-          { op: "equal", text: " Gia tri: " },                               // modStart=18
-          { op: "delete", text: "1" }, { op: "insert", text: "2" },         // hunk 1 (modStart=18)
-          { op: "equal", text: "00." },                                      // short equal gap
-          { op: "delete", text: "5" }, { op: "insert", text: "9" },         // hunk 2 (modStart=22)
-        ],
-      },
-    ],
-    changes: [
-      {
-        id: "chg-0010", page_original: null, page_modified: 2, change_type: "replace",
-        original_text: "x", modified_text: "y",
-        context_before: "Header ", context_after: " Gia tri: ",
-        char_offset_original: 4980, char_offset_modified: 7,
-        deleted_chars: 1, inserted_chars: 1,
-        tokens: [{ op: "delete", text: "x" }, { op: "insert", text: "y" }],
-        risk_level: "low", risk_codes: [], risk_reasons: [],
-      },
-      {
-        id: "chg-0011", page_original: null, page_modified: 2, change_type: "replace",
-        original_text: "100.5", modified_text: "200.9",
-        context_before: " Gia tri: ", context_after: "",
-        char_offset_original: 5000, char_offset_modified: 18,
-        deleted_chars: 2, inserted_chars: 2,
-        tokens: [
-          { op: "delete", text: "1" }, { op: "insert", text: "2" },
-          { op: "equal", text: "00." },
-          { op: "delete", text: "5" }, { op: "insert", text: "9" },
-        ],
-        risk_level: "critical", risk_codes: [], risk_reasons: [],
-      },
-    ],
-  });
-  await runWithReport(ux2GroupedReport, "orig.docx");
-  elementsById.get("changes-list").querySelectorAll(".change-card")[0].querySelector("button").click();
-  assert.strictEqual(
-    elementsById.get("hunk-counter").textContent,
-    "2 / 3",
-    "UX-2b: grouped multi-hunk change in docx_vs_pdf must jump to its first hunk (index 1 -> 2 / 3)"
-  );
 
   // === UX-3: Visual tab badge when visual_pages is empty (visual_scope=none) ===
   const ux3DisabledModified = makeBaseReport({
@@ -1294,6 +1517,673 @@ function makeBaseReport(overrides) {
   searchEl.dispatchEvent({ type: "input" });
   assert.strictEqual(listEl.querySelectorAll(".change-card").length, 50, "UX-5b: filter change should reset pagination back to 50");
 
+  // === UX-SHELL & T1: Contextual Header, Advanced Options, Verdict Card, Compact Mode & Risk Bar ===
+  assert.strictEqual(mockDocument.body.classList.contains("has-report"), true, "T1: body.has-report enabled when viewing report");
+  assert.strictEqual(elementsById.get("upload-section").classList.contains("is-collapsed"), true, "UX-SHELL: upload auto-collapses on report");
+  assert.strictEqual(elementsById.get("header-status-pills").classList.contains("hidden"), true, "T1: header hides system pills when viewing report");
+  assert.strictEqual(elementsById.get("header-report-pair").classList.contains("hidden"), false, "T1: header shows file pair when viewing report");
+  assert.strictEqual(elementsById.get("header-report-actions").classList.contains("hidden"), false, "T1: header shows report actions when viewing report");
+  assert.strictEqual(elementsById.get("header-orig-name").textContent, "orig.pdf");
+  assert.strictEqual(elementsById.get("header-mod-name").textContent, "mod.pdf");
+  assert.strictEqual(elementsById.get("verdict-tech-details").classList.contains("hidden"), true, "UX-SHELL: tech drawer closed when complete");
+  elementsById.get("btn-toggle-checks-drawer").click();
+  assert.strictEqual(elementsById.get("verdict-tech-details").classList.contains("hidden"), false, "UX-SHELL: tech drawer opens on toggle");
+  assert.strictEqual(elementsById.get("btn-toggle-checks-drawer").getAttribute("aria-expanded"), "true");
+  elementsById.get("btn-expand-upload").click();
+  assert.strictEqual(elementsById.get("upload-section").classList.contains("is-collapsed"), false, "UX-SHELL: expand opens upload form");
+  assert.strictEqual(mockDocument.body.classList.contains("has-report"), false, "T1: body.has-report off while upload form expanded");
+  assert.strictEqual(elementsById.get("header-status-pills").classList.contains("hidden"), false, "T1: header restores system pills when upload expanded");
+  assert.strictEqual(elementsById.get("report-workspace").classList.contains("hidden"), false, "UX-SHELL: expand preserves report");
+  assert.strictEqual(elementsById.get("file-name-original").textContent, "orig.pdf", "UX-SHELL: expand preserves selected files");
+
+  // Advanced options panel toggle
+  assert.strictEqual(elementsById.get("advanced-options-panel").classList.contains("hidden"), true, "T1: advanced options hidden by default");
+  assert.strictEqual(elementsById.get("btn-toggle-advanced").getAttribute("aria-expanded"), "false");
+  elementsById.get("btn-toggle-advanced").click();
+  assert.strictEqual(elementsById.get("advanced-options-panel").classList.contains("hidden"), false, "T1: advanced options opens on toggle");
+  assert.strictEqual(elementsById.get("btn-toggle-advanced").getAttribute("aria-expanded"), "true");
+  elementsById.get("btn-toggle-advanced").click();
+  assert.strictEqual(elementsById.get("advanced-options-panel").classList.contains("hidden"), true);
+
+  elementsById.get("btn-collapse-upload").click();
+  assert.strictEqual(elementsById.get("upload-section").classList.contains("is-collapsed"), true, "UX-SHELL: collapse re-collapses upload");
+  assert.strictEqual(mockDocument.body.classList.contains("has-report"), true, "T1: body.has-report restored on collapse");
+
+  // T1 Verdict Card: 3 hero stats, Vietnamese similarity comma, CSP-safe risk bar, compact mode on Tab 2/3/4, anomaly warn badge
+  const t1VerdictReport = makeBaseReport({
+    verdict: "HIGH_RISK_ALERT",
+    verdict_label: "CẢNH BÁO RỦI RO CAO",
+    verdict_summary: "Phát hiện thay đổi nghiêm trọng về giá trị hợp đồng.",
+    similarity: {
+      strict_similarity: 95.2,
+      normalized_similarity: 95.8,
+      strict_exact_match: false,
+      normalized_exact_match: false,
+      original_char_count: 1000,
+      modified_char_count: 1005,
+      total_deleted_chars: 18,
+      total_inserted_chars: 23,
+    },
+    risk_summary: { critical: 6, high: 0, medium: 1, low: 1, anomaly_count: 2, total_changes: 8 },
+    page_diffs: [
+      { slot_index: 0, page_original: 1, page_modified: 1, status: "modified", strict_similarity: 95.2, normalized_similarity: 95.8, exact_match: false, change_count: 8, deleted_chars: 18, inserted_chars: 23, inline_tokens: [{ op: "delete", text: "500" }, { op: "insert", text: "550" }] },
+    ],
+    changes: [
+      { id: "chg-0001", page_original: 1, page_modified: 1, change_type: "replace", original_text: "500", modified_text: "550", context_before: "", context_after: "", deleted_chars: 3, inserted_chars: 3, tokens: [{ op: "delete", text: "500" }, { op: "insert", text: "550" }], risk_level: "critical", risk_codes: [], risk_reasons: [] },
+    ],
+    anomalies: [
+      { id: "anom-0001", document_side: "modified", page_num: 1, anomaly_type: "invisible_unicode", risk_level: "high", description: "ZWSP", snippet: "a", codepoints: ["U+200B"], bbox: null },
+      { id: "anom-0002", document_side: "modified", page_num: 1, anomaly_type: "white_or_camouflaged_text", risk_level: "high", description: "White text", snippet: "b", codepoints: [], bbox: null },
+    ],
+  });
+  await runWithReport(t1VerdictReport, "hop_dong_goc.docx");
+  assert.strictEqual(elementsById.get("upload-mode-pill").textContent, "Word ↔ PDF", "T1: Word original updates mode pill");
+  assert.strictEqual(elementsById.get("file-chip-badge-original").textContent, "DOCX", "T1: Word original chip displays DOCX");
+  assert.strictEqual(elementsById.get("btn-swap").disabled, true, "T1: Swap disabled when A is .docx");
+  assert.strictEqual(elementsById.get("verdict-label").textContent, "Không khớp — có 6 thay đổi nghiêm trọng");
+  assert.strictEqual(elementsById.get("stat-changes-count").textContent, "8");
+  assert.strictEqual(elementsById.get("stat-similarity-value").textContent, "95,8%", "T1: similarity uses Vietnamese decimal comma");
+  assert.strictEqual(elementsById.get("stat-anomalies-count").textContent, "2");
+  assert.strictEqual(elementsById.get("stat-anomalies-count").classList.contains("is-warn"), true);
+  assert.strictEqual(elementsById.get("tab-badge-anomalies").classList.contains("is-warn"), true, "T1: anomaly tab badge turns warn when > 0");
+  // Risk bar data-pct sum = 100 and zero-count high segment is hidden
+  assert.strictEqual(elementsById.get("risk-seg-high").classList.contains("hidden"), true);
+  const pctSum =
+    Number(elementsById.get("risk-seg-critical").getAttribute("data-pct")) +
+    Number(elementsById.get("risk-seg-high").getAttribute("data-pct")) +
+    Number(elementsById.get("risk-seg-medium").getAttribute("data-pct")) +
+    Number(elementsById.get("risk-seg-low").getAttribute("data-pct"));
+  assert.strictEqual(pctSum, 100, "T1: CSP-safe risk bar percentages sum to 100");
+  // Compact mode toggles on Tab Visual / Anomalies and restores full mode on Tab Changes
+  assert.strictEqual(elementsById.get("verdict-banner").classList.contains("is-compact"), false, "T1: Tab 1 shows full verdict card");
+  elementsById.get("tab-visual").click();
+  assert.strictEqual(elementsById.get("verdict-banner").classList.contains("is-compact"), true, "T1: Tab Visual switches verdict to compact mode");
+  assert.ok(elementsById.get("verdict-compact-stats").textContent.includes("95,8%"));
+  elementsById.get("tab-changes").click();
+  assert.strictEqual(elementsById.get("verdict-banner").classList.contains("is-compact"), false, "T1: returning to Tab 1 restores full verdict card");
+  // Clicking #btn-jump-anomalies jumps to Tab Anomalies
+  elementsById.get("btn-jump-anomalies").click();
+  assert.strictEqual(elementsById.get("tab-anomalies").classList.contains("is-active"), true, "T1: stat anomaly button jumps to Tab Anomalies");
+  assert.strictEqual(elementsById.get("verdict-banner").classList.contains("is-compact"), true, "T1: Tab Anomalies uses compact verdict mode");
+
+  // === UX-TAB1: Master-Detail + Smart Layout + Focus Mode + Review Checklist ===
+  const longAppendix = ("Phu luc hop dong dieu khoan bo sung chi tiet.\n").repeat(25);
+  const tab1Report = makeBaseReport({
+    metadata: Object.assign(makeBaseReport({}).metadata, { incomplete: true }),
+    page_diffs: [
+      { slot_index: 0, page_original: 1, page_modified: 1, status: "modified", strict_similarity: 92, normalized_similarity: 94, exact_match: false, change_count: 2, deleted_chars: 11, inserted_chars: 11, inline_tokens: [{ op: "delete", text: "500.000.000" }, { op: "insert", text: "550.000.000" }] },
+      { slot_index: 1, page_original: 2, page_modified: 2, status: "modified", strict_similarity: 60, normalized_similarity: 60, exact_match: false, change_count: 2, deleted_chars: 0, inserted_chars: longAppendix.length, inline_tokens: [{ op: "insert", text: longAppendix }] },
+    ],
+    changes: [
+      {
+        id: "chg-0001", page_original: 1, page_modified: 1, change_type: "replace",
+        original_text: "500.000.000", modified_text: "550.000.000",
+        context_before: "Gia tri ", context_after: " VND",
+        deleted_chars: 11, inserted_chars: 11,
+        tokens: [{ op: "delete", text: "500.000.000" }, { op: "insert", text: "550.000.000" }],
+        risk_level: "critical", risk_codes: ["FINANCIAL_OR_PERCENT_CHANGED"], risk_reasons: ["Gia tri hop dong thay doi"],
+      },
+      {
+        id: "chg-0002", page_original: 2, page_modified: 2, change_type: "insert",
+        original_text: "", modified_text: longAppendix,
+        context_before: "Dieu 10.", context_after: "",
+        deleted_chars: 0, inserted_chars: longAppendix.length,
+        tokens: [{ op: "insert", text: longAppendix }],
+        risk_level: "high", risk_codes: ["CLAUSE_ADDED"], risk_reasons: ["Them phu luc moi"],
+      },
+      {
+        id: "chg-0003", page_original: 1, page_modified: 1, change_type: "replace",
+        original_text: " ", modified_text: "  ",
+        context_before: "", context_after: "",
+        deleted_chars: 1, inserted_chars: 2,
+        tokens: [{ op: "delete", text: " " }, { op: "insert", text: "  " }],
+        risk_level: "low", risk_codes: [], risk_reasons: [],
+      },
+      {
+        id: "chg-0004", page_original: 2, page_modified: 2, change_type: "delete",
+        original_text: "Ghi chu phu", modified_text: "",
+        context_before: "", context_after: "",
+        deleted_chars: 11, inserted_chars: 0,
+        tokens: [{ op: "delete", text: "Ghi chu phu" }],
+        risk_level: "low", risk_codes: [], risk_reasons: [],
+      },
+    ],
+  });
+  await runWithReport(tab1Report);
+  // Incomplete report auto-opens tech details drawer
+  assert.strictEqual(elementsById.get("verdict-tech-details").classList.contains("hidden"), false, "UX-SHELL: incomplete report auto-opens tech drawer");
+
+  // Focus Mode defaults to important (2 critical+high, hiding 2 low)
+  assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 2, "Focus Mode: 2 important items visible");
+  assert.strictEqual(elementsById.get("btn-show-all-from-focus").textContent, "Hiện thêm 2 khác biệt định dạng (Thấp)");
+  assert.strictEqual(elementsById.get("detail-nav-counter").textContent, "1 / 2");
+
+  // Default replace view is split (.change-pair-grid), switchable to inline (.inline-diff-box)
+  const detailBody = elementsById.get("change-detail-body");
+  assert.ok(detailBody.querySelector(".change-pair-grid"), "Master-Detail: replace defaults to 2-column split view");
+  detailBody.querySelector('[data-detail-view="inline"]').click();
+  assert.ok(detailBody.querySelector(".inline-diff-box"), "Master-Detail: replace switches to inline view");
+  assert.strictEqual(detailBody.querySelector(".change-pair-grid"), null);
+
+  // Step Next via button -> chg-0002 (long insert) supports BOTH inline & 2-column aligned split view with clean block lines
+  elementsById.get("btn-detail-next").click();
+  assert.strictEqual(elementsById.get("detail-nav-counter").textContent, "2 / 2");
+  // Currently in inline mode from line above: shows .inline-diff-box + clean .diff-block-lines.diff-block-ins
+  assert.ok(detailBody.querySelector(".inline-diff-box"), "Direct Compare: long insert supports inline view");
+  const inlineBlock = detailBody.querySelector(".diff-block-ins");
+  assert.ok(inlineBlock && inlineBlock.classList.contains("diff-block-lines"), "Direct Compare: long insert renders clean block lines in inline view");
+  // Switch back to default 2-column split mode -> aligned A (empty slot) <-> B (clean block lines) + aligned context_before
+  detailBody.querySelector('[data-detail-view="split"]').click();
+  assert.ok(detailBody.querySelector(".change-pair-grid"), "Direct Compare: insert renders 2-column aligned split grid");
+  assert.ok(detailBody.querySelector(".compare-align-grid"), "Direct Compare: insert uses .compare-align-grid");
+  assert.ok(detailBody.querySelector(".change-side-orig").querySelector(".compare-empty-slot"), "Direct Compare: side A renders dashed empty slot for insert");
+  const modBlock = detailBody.querySelector(".change-side-mod").querySelector(".diff-block-lines");
+  assert.ok(modBlock && modBlock.classList.contains("diff-block-ins"), "Direct Compare: side B renders clean .diff-block-ins for long insert");
+  assert.strictEqual(modBlock.querySelectorAll(".diff-ins").length, 0, "Direct Compare: long insert block lines must not apply dense underline <ins> to every line");
+  const ctxBeforeRow = detailBody.querySelector(".compare-row-before");
+  assert.ok(ctxBeforeRow, "Direct Compare: renders aligned context-before row on both sides");
+  assert.strictEqual(ctxBeforeRow.querySelectorAll(".compare-ctx-cell").length, 2, "Direct Compare: context-before anchors both A and B");
+  const scrollBox = detailBody.querySelector(".detail-scroll-box");
+  assert.ok(scrollBox && !scrollBox.classList.contains("is-expanded"), "Direct Compare: long insert starts bounded");
+  const expandBtn = detailBody.querySelector('[data-action="toggle-detail-expand"]');
+  assert.ok(expandBtn && expandBtn.textContent === "Mở rộng toàn bộ");
+  expandBtn.click();
+  assert.ok(detailBody.querySelector(".detail-scroll-box").classList.contains("is-expanded"), "Direct Compare: expand removes max-height");
+  assert.strictEqual(detailBody.querySelector('[data-action="toggle-detail-expand"]').textContent, "Thu gọn");
+
+  // Keyboard shortcut K steps back to 1 / 2 (when not in input)
+  mockDocument.activeElement = null;
+  mockDocument.dispatchEvent({ type: "keydown", key: "k" });
+  assert.strictEqual(elementsById.get("detail-nav-counter").textContent, "1 / 2", "Keyboard K should step to previous item");
+  // Keyboard shortcut ignored while typing in search input
+  mockDocument.activeElement = elementsById.get("filter-change-search");
+  mockDocument.dispatchEvent({ type: "keydown", key: "j" });
+  assert.strictEqual(elementsById.get("detail-nav-counter").textContent, "1 / 2", "Keyboard J must be ignored inside INPUT");
+  mockDocument.activeElement = null;
+
+  // Jump to Visual Tab from detail toolbar (slot 1 for chg-0002 on page 2)
+  elementsById.get("btn-detail-next").click();
+  elementsById.get("btn-detail-jump-visual").click();
+  assert.strictEqual(elementsById.get("tab-visual").classList.contains("is-active"), true, "Jump visual activates Tab 3");
+  assert.strictEqual(elementsById.get("select-visual-page").value, "1", "Jump visual selects matching page slot 1");
+  elementsById.get("tab-changes").click();
+
+  // Review Checklist: toggle via detail button and master checkbox
+  assert.strictEqual(elementsById.get("review-progress-text").textContent, "Đã xem 0 / 2 điểm");
+  assert.strictEqual(elementsById.get("review-progress-bar").value, 0);
+  assert.strictEqual(elementsById.get("btn-detail-review").textContent, "Đánh dấu đã xem");
+  elementsById.get("btn-detail-review").click();
+  assert.strictEqual(elementsById.get("review-progress-text").textContent, "Đã xem 1 / 2 điểm");
+  assert.strictEqual(elementsById.get("review-progress-bar").value, 50);
+  assert.strictEqual(elementsById.get("btn-detail-review").textContent, "✓ Đã xem điểm này");
+  assert.strictEqual(elementsById.get("btn-detail-review").classList.contains("btn-done"), true);
+
+  // Filter Unreviewed hides reviewed item
+  elementsById.get("btn-filter-unreviewed").click();
+  assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 1, "Unreviewed filter hides reviewed item");
+  // Mark remaining item reviewed via master checkbox -> 2 / 2 done badge visible
+  elementsById.get("changes-list").querySelector('[data-action="toggle-review"]').click();
+  assert.strictEqual(elementsById.get("review-progress-text").textContent, "Đã xem 2 / 2 điểm");
+  assert.strictEqual(elementsById.get("review-progress-bar").value, 100);
+  assert.strictEqual(elementsById.get("review-progress-done-badge").classList.contains("hidden"), false, "Done badge visible at 100%");
+
+  // Clear filters resets filters WITHOUT losing reviewedIds
+  elementsById.get("btn-clear-filters").click();
+  assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 4, "Clear filters shows all 4 items");
+  assert.strictEqual(elementsById.get("review-progress-text").textContent, "Đã xem 2 / 4 điểm", "Clear filters preserves reviewedIds");
+
+  // Re-activate Focus Mode chip and test 1-click #btn-show-all-from-focus button
+  mockDocument.querySelector('[data-risk-filter="important"]').click();
+  assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 2);
+  assert.strictEqual(elementsById.get("changes-focus-banner").classList.contains("hidden"), false);
+  elementsById.get("btn-show-all-from-focus").click();
+  assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 4, "Focus show-all button restores all 4 items");
+  assert.strictEqual(elementsById.get("changes-focus-banner").classList.contains("hidden"), true);
+
+  // Focus Mode show-all button test + medium/low-only report defaults to "all" (never empty)
+  const medLowOnlyReport = makeBaseReport({
+    page_diffs: [
+      { slot_index: 0, page_original: 1, page_modified: 1, status: "modified", strict_similarity: 99, normalized_similarity: 99, exact_match: false, change_count: 2, deleted_chars: 2, inserted_chars: 2, inline_tokens: [] },
+    ],
+    changes: [
+      { id: "chg-0001", page_original: 1, page_modified: 1, change_type: "replace", original_text: "a", modified_text: "b", context_before: "", context_after: "", deleted_chars: 1, inserted_chars: 1, tokens: [], risk_level: "medium", risk_codes: [], risk_reasons: [] },
+      { id: "chg-0002", page_original: 1, page_modified: 1, change_type: "replace", original_text: "c", modified_text: "d", context_before: "", context_after: "", deleted_chars: 1, inserted_chars: 1, tokens: [], risk_level: "low", risk_codes: [], risk_reasons: [] },
+    ],
+  });
+  await runWithReport(medLowOnlyReport);
+  assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 2, "Focus Mode: 0 critical/high defaults to all, never empty");
+  assert.strictEqual(elementsById.get("changes-focus-banner").classList.contains("hidden"), true);
+  assert.strictEqual(elementsById.get("review-progress-text").textContent, "Đã xem 0 / 2 điểm", "New comparison resets reviewedIds");
+
+  // === T2: Two-Tier Diff (LCP/LCS, Word/Number Boundary Expansion, Invisible Chars) + Tab 1 Hero + Tab 4 Master/Detail ===
+  const longTextA = "Dieu khoan thanh toan cu: " + "A".repeat(220);
+  const longTextB = "Dieu khoan thanh toan moi: " + "B".repeat(220);
+  const t2Report = makeBaseReport({
+    metadata: Object.assign(makeBaseReport({}).metadata, {
+      comparison_mode: "docx_vs_pdf",
+      original_format: "docx",
+      checks: Object.assign(makeBaseReport({}).metadata.checks, {
+        visual_status: "skipped_docx_source",
+        visual_diff_applicable: false,
+        visual_exact_match: null,
+      }),
+    }),
+    page_diffs: [
+      { slot_index: 0, page_original: null, page_modified: 1, status: "modified", strict_similarity: 90, normalized_similarity: 92, exact_match: false, change_count: 5, deleted_chars: 10, inserted_chars: 10, inline_tokens: [] },
+      { slot_index: 1, page_original: null, page_modified: 2, status: "modified", strict_similarity: 95, normalized_similarity: 95, exact_match: false, change_count: 1, deleted_chars: 2, inserted_chars: 2, inline_tokens: [] },
+    ],
+    changes: [
+      {
+        id: "chg-0001", page_original: null, page_modified: 1, change_type: "replace",
+        original_text: "0", modified_text: "5",
+        context_before: "Tong gia tri hop dong la 5", context_after: "0.000.000 VND.",
+        deleted_chars: 1, inserted_chars: 1,
+        tokens: [{ op: "delete", text: "0" }, { op: "insert", text: "5" }],
+        risk_level: "critical", risk_codes: ["FINANCIAL_OR_PERCENT_CHANGED"], risk_reasons: ["Gia tri hop dong thay doi"],
+      },
+      {
+        id: "chg-0002", page_original: null, page_modified: 1, change_type: "replace",
+        original_text: "(mien phi)", modified_text: "550.000.000 VND",
+        context_before: "Chi phi bao hanh: ", context_after: "",
+        deleted_chars: 10, inserted_chars: 15,
+        tokens: [{ op: "delete", text: "(mien phi)" }, { op: "insert", text: "550.000.000 VND" }],
+        risk_level: "critical", risk_codes: ["FINANCIAL_OR_PERCENT_CHANGED"], risk_reasons: ["Chi phi bao hanh thay doi"],
+      },
+      {
+        id: "chg-0003", page_original: null, page_modified: 1, change_type: "replace",
+        original_text: "", modified_text: "\u200B\u202E",
+        context_before: "Tai lieu bao mat.", context_after: " Het.",
+        deleted_chars: 0, inserted_chars: 2,
+        tokens: [{ op: "insert", text: "\u200B\u202E" }],
+        risk_level: "high", risk_codes: ["INVISIBLE_CHAR"], risk_reasons: ["Chen ky tu vo hinh"],
+      },
+      {
+        id: "chg-0004", page_original: null, page_modified: 1, change_type: "replace",
+        original_text: " \t", modified_text: "\n",
+        context_before: "DIEU 1.", context_after: " GIA TRI",
+        deleted_chars: 2, inserted_chars: 1,
+        tokens: [{ op: "delete", text: " \t" }, { op: "insert", text: "\n" }],
+        risk_level: "high", risk_codes: [], risk_reasons: ["Khac khoang trang"],
+      },
+      {
+        id: "chg-0005", page_original: null, page_modified: 2, change_type: "replace",
+        original_text: longTextA, modified_text: longTextB,
+        context_before: "", context_after: "",
+        deleted_chars: longTextA.length, inserted_chars: longTextB.length,
+        tokens: [{ op: "delete", text: longTextA }, { op: "insert", text: longTextB }],
+        risk_level: "high", risk_codes: [], risk_reasons: ["Sua doan dai"],
+      },
+    ],
+    anomalies: [
+      {
+        id: "anom-0001", document_side: "modified", page_num: 2, anomaly_type: "invisible_unicode",
+        risk_level: "high", description: "Phat hien ky tu Zero-Width Space an",
+        snippet: "Bao mat.\u200B", codepoints: ["U+200B"], bbox: [12.5, 44.0, 120.2, 58.0],
+      },
+      {
+        id: "anom-0002", document_side: "original", page_num: 1, anomaly_type: "docx_vanished_text",
+        risk_level: "critical", description: "Chu an w:vanish trong file Word goc",
+        snippet: "Dieu khoan an trong Word", codepoints: [], bbox: null,
+      },
+    ],
+  });
+  await runWithReport(t2Report, "orig.docx");
+
+  // T2a: Master card renders title + <del class="diff-del"> -> <ins class="diff-ins"> preview without nested buttons
+  const t2Cards = elementsById.get("changes-list").querySelectorAll(".change-card");
+  assert.strictEqual(t2Cards.length, 5);
+  const firstCardSelect = t2Cards[0].querySelector(".change-item-select");
+  assert.strictEqual(firstCardSelect.querySelectorAll("button").length, 0, "T2: no nested buttons inside master select button");
+  assert.ok(firstCardSelect.querySelector(".change-item-title").textContent.includes("1. Gia tri hop dong thay doi"));
+  assert.strictEqual(firstCardSelect.querySelector(".diff-del").textContent, "500.000.000", "T2: master preview expands mid-number boundary");
+  assert.strictEqual(firstCardSelect.querySelector(".diff-ins").textContent, "550.000.000", "T2: master preview expands mid-number boundary");
+
+  // T2b: Detail hero box + 2-tier split panels expand 500.000.000 / 550.000.000 with core 0 / 5 in tier 2
+  const t2DetailBody = elementsById.get("change-detail-body");
+  assert.ok(t2DetailBody.querySelector(".detail-hero-box"), "T2: detail renders hero THAY DOI box");
+  assert.ok(t2DetailBody.querySelector(".detail-diff-legend"), "T2: detail renders 1-line color legend");
+  const origPanel = t2DetailBody.querySelector(".change-side-orig");
+  const modPanel = t2DetailBody.querySelector(".change-side-mod");
+  assert.deepStrictEqual(
+    origPanel.querySelectorAll(".diff-del").map((n) => n.textContent),
+    ["5", "0.000.000"],
+    "T2: tier-1 context expands to 5 and 0.000.000 on side A"
+  );
+  assert.deepStrictEqual(
+    origPanel.querySelectorAll(".diff-del-strong").map((n) => n.textContent),
+    ["0"],
+    "T2: tier-2 core digit 0 highlighted strongly on side A"
+  );
+  assert.deepStrictEqual(
+    modPanel.querySelectorAll(".diff-ins").map((n) => n.textContent),
+    ["5", "0.000.000"],
+    "T2: tier-1 context expands to 5 and 0.000.000 on side B"
+  );
+  assert.deepStrictEqual(
+    modPanel.querySelectorAll(".diff-ins-strong").map((n) => n.textContent),
+    ["5"],
+    "T2: tier-2 core digit 5 highlighted strongly on side B"
+  );
+
+  // T2c: No common prefix/suffix -> entire replaced phrase highlighted at tier 2
+  elementsById.get("btn-detail-next").click();
+  assert.deepStrictEqual(
+    t2DetailBody.querySelector(".change-side-orig").querySelectorAll(".diff-del-strong").map((n) => n.textContent),
+    ["(mien phi)"],
+    "T2: disjoint replacement promotes full phrase to tier 2 on side A"
+  );
+  assert.deepStrictEqual(
+    t2DetailBody.querySelector(".change-side-mod").querySelectorAll(".diff-ins-strong").map((n) => n.textContent),
+    ["550.000.000 VND"],
+    "T2: disjoint replacement promotes full phrase to tier 2 on side B"
+  );
+
+  // T2d: Invisible Unicode chars U+200B & U+202E rendered visually inside .diff-ins-strong without expanding into sentence punctuation
+  elementsById.get("btn-detail-next").click();
+  assert.deepStrictEqual(
+    t2DetailBody.querySelector(".change-side-mod").querySelectorAll(".diff-ins-strong").map((n) => n.textContent),
+    ["⟨U+200B⟩⟨U+202E⟩"],
+    "T2: invisible Unicode tokens render as ⟨U+XXXX⟩ inside .diff-ins-strong"
+  );
+
+  // T2e: Whitespace-only tokens (space, tab, newline) render as ␣, ⇥, ↵ inside tier 2
+  elementsById.get("btn-detail-next").click();
+  assert.deepStrictEqual(
+    t2DetailBody.querySelector(".change-side-orig").querySelectorAll(".diff-del-strong").map((n) => n.textContent),
+    ["␣⇥"],
+    "T2: space and tab render as ␣⇥ inside .diff-del-strong"
+  );
+  assert.deepStrictEqual(
+    t2DetailBody.querySelector(".change-side-mod").querySelectorAll(".diff-ins-strong").map((n) => n.textContent),
+    ["↵"],
+    "T2: newline renders as ↵ inside .diff-ins-strong"
+  );
+
+  // T2f: Long replace (>200 chars) renders safely and applies .is-long to hero diff
+  elementsById.get("btn-detail-next").click();
+  assert.strictEqual(
+    t2DetailBody.querySelector(".detail-hero-diff").classList.contains("is-long"),
+    true,
+    "T2: long replace scales down hero font via .is-long"
+  );
+
+  // T2g: Tab 4 Master/Detail (list, detail pane, invisible snippet marker, codepoints, bbox, jump visual, Word XML, filters, mobile back)
+  elementsById.get("tab-anomalies").click();
+  assert.strictEqual(elementsById.get("anomalies-empty-state").classList.contains("hidden"), true);
+  assert.strictEqual(elementsById.get("anomalies-workspace").classList.contains("hidden"), false);
+  const anomItems = elementsById.get("anomalies-list").querySelectorAll(".anomaly-item-btn");
+  assert.strictEqual(anomItems.length, 2, "T2 Tab 4: renders 2 anomaly items in master list");
+  assert.strictEqual(anomItems[0].getAttribute("aria-current"), "true");
+  assert.strictEqual(elementsById.get("anomaly-detail-title").textContent, "Ký tự Unicode vô hình");
+  const anomDetailBody = elementsById.get("anomaly-detail-body");
+  assert.strictEqual(anomDetailBody.querySelector(".anomaly-invis-mark").textContent, "⟨U+200B⟩", "T2 Tab 4: highlights U+200B in detail snippet");
+  assert.ok(anomDetailBody.textContent.includes("U+200B"), "T2 Tab 4: renders codepoints pill");
+  assert.ok(anomDetailBody.textContent.includes("12.5, 44.0, 120.2, 58.0"), "T2 Tab 4: renders bbox coordinates");
+  assert.strictEqual(elementsById.get("anomaly-detail-footer").classList.contains("hidden"), false, "T2 Tab 4: shows visual jump button for PDF page");
+
+  // Next anomaly -> Word XML (no PDF page -> footer hidden, location says XML Word)
+  elementsById.get("btn-anomaly-next").click();
+  assert.strictEqual(elementsById.get("anomaly-detail-title").textContent, "Chữ ẩn trong Word (w:vanish / webHidden)");
+  assert.ok(elementsById.get("anomaly-detail-location").textContent.includes("XML Word (mục 1)"));
+  assert.strictEqual(elementsById.get("anomaly-detail-footer").classList.contains("hidden"), true, "T2 Tab 4: hides visual jump button for Word XML anomaly");
+
+  // Clicking first anomaly sets mobile detail state; #btn-anomaly-back clears it; jumping to visual selects page slot 1
+  anomItems[0].click();
+  assert.strictEqual(elementsById.get("anomalies-workspace").classList.contains("is-mobile-detail"), true);
+  elementsById.get("btn-anomaly-back").click();
+  assert.strictEqual(elementsById.get("anomalies-workspace").classList.contains("is-mobile-detail"), false);
+  elementsById.get("btn-anomaly-jump-visual").click();
+  assert.strictEqual(elementsById.get("tab-visual").classList.contains("is-active"), true, "T2 Tab 4: jump visual activates Tab 3");
+  assert.strictEqual(elementsById.get("select-visual-page").value, "1", "T2 Tab 4: jump visual selects matching page slot 1");
+
+  // Tab 4 filter by type
+  elementsById.get("tab-anomalies").click();
+  const anomTypeFilter = elementsById.get("filter-anomaly-type");
+  anomTypeFilter.value = "docx_vanished_text";
+  anomTypeFilter.dispatchEvent({ type: "change" });
+  assert.strictEqual(elementsById.get("anomalies-list").querySelectorAll(".anomaly-item-btn").length, 1);
+  assert.strictEqual(elementsById.get("anomalies-filter-summary").textContent, "Đang hiển thị 1 / 2 cảnh báo.");
+
+  // Tab 4 empty state (0 anomalies) renders safe card
+  await runWithReport(medLowOnlyReport);
+  assert.strictEqual(elementsById.get("anomalies-workspace").classList.contains("hidden"), true);
+  assert.strictEqual(elementsById.get("anomalies-empty-state").classList.contains("hidden"), false);
+  assert.ok(elementsById.get("anomalies-empty-state").querySelector(".empty-box-safe"), "T2 Tab 4: 0 anomalies renders safe empty card");
+
+  // === UX-VISUAL (3-Tab): Default Chồng lớp ("overlay") + Song song + Kéo màn (curtainPos=0) + CSP-Safe SVG diff_boxes + Sidebar + 3-Button Zoom + On-Demand ===
+  const samplePngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const visualTabReport = makeBaseReport({
+    page_diffs: [
+      {
+        slot_index: 0, page_original: 1, page_modified: 1, status: "modified",
+        strict_similarity: 95, normalized_similarity: 96, exact_match: false,
+        change_count: 2, deleted_chars: 6, inserted_chars: 6,
+        extraction_method_original: "digital", extraction_method_modified: "ocr",
+        inline_tokens: [],
+      },
+      {
+        slot_index: 1, page_original: null, page_modified: 2, status: "added",
+        strict_similarity: 0, normalized_similarity: 0, exact_match: false,
+        change_count: 1, deleted_chars: 0, inserted_chars: 10,
+        extraction_method_original: "digital", extraction_method_modified: "digital",
+        inline_tokens: [],
+      },
+    ],
+    changes: [
+      {
+        id: "chg-0001", page_original: 1, page_modified: 1, change_type: "replace",
+        original_text: "0", modified_text: "5",
+        context_before: "Gia tri 5", context_after: "0.000 VND",
+        deleted_chars: 1, inserted_chars: 1,
+        tokens: [{ op: "delete", text: "0" }, { op: "insert", text: "5" }],
+        risk_level: "high", risk_codes: ["FINANCIAL_OR_PERCENT_CHANGED"], risk_reasons: ["Gia tri hop dong thay doi"],
+      },
+      {
+        id: "chg-0002", page_original: 1, page_modified: 1, change_type: "replace",
+        original_text: "300", modified_text: "400",
+        context_before: "Dong giua 14\n", context_after: "\nDong cuoi 1",
+        deleted_chars: 3, inserted_chars: 3,
+        tokens: [{ op: "delete", text: "300" }, { op: "insert", text: "400" }],
+        risk_level: "critical", risk_codes: ["FINANCIAL_OR_PERCENT_CHANGED"], risk_reasons: ["Sua con so quan trong"],
+      },
+    ],
+    anomalies: [
+      {
+        id: "anom-0001", document_side: "modified", page_num: 1, anomaly_type: "invisible_unicode",
+        risk_level: "medium", description: "Ky tu ZWSP tren trang 1",
+        snippet: "Dieu 3.\u200B", codepoints: ["U+200B"], bbox: null,
+      },
+    ],
+    visual_pages: [
+      {
+        page_original: 1, page_modified: 1, diff_pixel_ratio: 1.2, has_visual_diff: true,
+        size_mismatch: false, width: 100, height: 100,
+        diff_boxes: [
+          { x0: 0.1, y0: 0.2, x1: 0.5, y1: 0.28 },
+          [0.7, 0.82, 0.95, 0.92],
+          { x0: "bad", y0: 0, x1: 1, y1: 1 },
+        ],
+        pixel_exact_match: false,
+        original_png_b64: samplePngB64, modified_png_b64: samplePngB64, diff_png_b64: samplePngB64,
+      },
+      {
+        page_original: null, page_modified: 2, diff_pixel_ratio: 100, has_visual_diff: true,
+        size_mismatch: false, width: 100, height: 100, diff_boxes: [], pixel_exact_match: false,
+        original_png_b64: null, modified_png_b64: samplePngB64, diff_png_b64: samplePngB64,
+      },
+    ],
+  });
+  await runWithReport(visualTabReport);
+
+  elementsById.get("tab-visual").click();
+  const visualStage = elementsById.get("visual-stage");
+  assert.strictEqual(visualStage.getAttribute("data-visual-zoom"), "fit", "Visual Tab: defaults to fit-to-viewport");
+  assert.strictEqual(elementsById.get("btn-visual-zoom-reset").textContent, "Vừa khung");
+  assert.strictEqual(elementsById.get("btn-visual-zoom-reset").getAttribute("aria-pressed"), "true");
+
+  // Page status strip carries text diff stats & extraction method metadata
+  const statusText = elementsById.get("visual-page-status").textContent;
+  assert.ok(statusText.includes("Văn bản: 2 đổi"), "Visual status strip shows page text diff stats");
+  assert.ok(statusText.includes("Trích xuất: Gốc Digital · Trả về OCR"), "Visual status strip shows extraction methods");
+
+  // Default layout is Chồng lớp ("overlay") -> 1 centered overlay card with .bx-mod SVG rects
+  assert.strictEqual(elementsById.get("btn-visual-layout-overlay").getAttribute("aria-pressed"), "true", "Visual Tab: defaults to Chồng lớp (overlay)");
+  assert.strictEqual(elementsById.get("btn-visual-layout-overlay").classList.contains("is-active"), true);
+  assert.strictEqual(elementsById.get("btn-visual-layout-tri").getAttribute("aria-pressed"), "false");
+  assert.strictEqual(visualStage.querySelectorAll(".visual-card").length, 1, "Visual Overlay: renders 1 centered overlay card");
+  const overlaySvg = visualStage.querySelector(".visual-bbox-svg");
+  assert.ok(overlaySvg, "Visual Overlay: renders CSP-safe SVG diff_boxes");
+  assert.strictEqual(overlaySvg.getAttribute("viewBox"), "0 0 1000 1000");
+  assert.strictEqual(overlaySvg.getAttribute("preserveAspectRatio"), "none");
+  const overlayRects = overlaySvg.querySelectorAll(".visual-bbox-rect");
+  assert.strictEqual(overlayRects.length, 2, "Visual SVG: filters invalid NaN diff_box and renders 2 valid rects");
+  assert.strictEqual(overlayRects[0].classList.contains("bx-mod"), true, "Visual Overlay: SVG rects use .bx-mod");
+  assert.strictEqual(overlayRects[0].getAttribute("x"), "100");
+  assert.strictEqual(overlayRects[0].getAttribute("y"), "200");
+  assert.strictEqual(overlayRects[0].getAttribute("width"), "400");
+  assert.strictEqual(overlayRects[0].getAttribute("height"), "80");
+
+  // Sidebar #visual-regions-aside lists 2 visual boxes + 2 text changes + 1 anomaly = 5 regions (no removed "Xem trong văn bản" sub-buttons)
+  assert.ok(elementsById.get("visual-regions-title").textContent.includes("5 vùng khác biệt"), "Visual Sidebar: counts visual + text + anomaly regions");
+  const sidebarList = elementsById.get("visual-regions-list");
+  assert.strictEqual(sidebarList.querySelectorAll(".reg-sub-btn").length, 0, "Visual Sidebar: removed 'Xem trong văn bản' sub-buttons");
+  const boxRegionBtns = sidebarList.querySelectorAll("[data-visual-box-idx]");
+  assert.strictEqual(boxRegionBtns.length, 2, "Visual Sidebar: lists V1 and V2 visual regions");
+  assert.ok(boxRegionBtns[0].textContent.includes("Đầu trang"));
+  assert.ok(boxRegionBtns[1].textContent.includes("Cuối trang"));
+
+  // Clicking sidebar visual region highlights .bx-sel on overlay SVG rect and .reg-on on button; clicking SVG rect toggles it off
+  boxRegionBtns[0].click();
+  assert.strictEqual(boxRegionBtns[0].classList.contains("reg-on"), true, "Visual Sidebar: selected visual box gains .reg-on");
+  assert.strictEqual(overlayRects[0].classList.contains("bx-sel"), true, "Visual SVG: selecting V1 adds .bx-sel on overlay");
+  overlayRects[0].click();
+  assert.strictEqual(overlayRects[0].classList.contains("bx-sel"), false, "Visual SVG: clicking SVG rect toggles .bx-sel off");
+  assert.strictEqual(boxRegionBtns[0].classList.contains("reg-on"), false);
+
+  // Switch to Song song ("tri") -> 2 side-by-side cards (A & B) with .bx-del / .bx-ins SVG rects
+  elementsById.get("btn-visual-layout-tri").click();
+  assert.strictEqual(elementsById.get("btn-visual-layout-tri").getAttribute("aria-pressed"), "true");
+  const songSongCards = visualStage.querySelectorAll(".visual-card");
+  assert.strictEqual(songSongCards.length, 2, "Visual Song song: renders 2 large cards A & B");
+  const svgOverlays = visualStage.querySelectorAll(".visual-bbox-svg");
+  assert.strictEqual(svgOverlays.length, 2, "Visual SVG: renders SVG diff_boxes overlay on both A and B");
+  const rectsA = svgOverlays[0].querySelectorAll(".visual-bbox-rect");
+  const rectsB = svgOverlays[1].querySelectorAll(".visual-bbox-rect");
+  assert.strictEqual(rectsA.length, 2);
+  assert.strictEqual(rectsA[0].classList.contains("bx-del"), true, "Visual SVG: side A rects use .bx-del");
+  assert.strictEqual(rectsB[0].classList.contains("bx-ins"), true, "Visual SVG: side B rects use .bx-ins");
+  const boxRegionBtnsTri = elementsById.get("visual-regions-list").querySelectorAll("[data-visual-box-idx]");
+  boxRegionBtnsTri[0].click();
+  assert.strictEqual(rectsA[0].classList.contains("bx-sel"), true, "Visual SVG: selecting V1 adds .bx-sel on side A");
+  assert.strictEqual(rectsB[0].classList.contains("bx-sel"), true, "Visual SVG: selecting V1 adds .bx-sel on side B");
+  rectsA[0].click();
+  assert.strictEqual(rectsA[0].classList.contains("bx-sel"), false);
+
+  // Lightbox Modal focus management (focuses #btn-close-modal on open, restores previous focus on close)
+  const firstImgBtn = songSongCards[0].querySelector(".visual-img-btn");
+  firstImgBtn.focus();
+  firstImgBtn.click();
+  assert.strictEqual(elementsById.get("image-modal").classList.contains("hidden"), false, "Visual Modal: opens on image click");
+  assert.strictEqual(mockDocument.activeElement, elementsById.get("btn-close-modal"), "Visual Modal: moves focus to #btn-close-modal");
+  elementsById.get("btn-close-modal").click();
+  assert.strictEqual(elementsById.get("image-modal").classList.contains("hidden"), true, "Visual Modal: closes on button click");
+  assert.strictEqual(mockDocument.activeElement, firstImgBtn, "Visual Modal: restores focus to triggering button");
+
+  // Sidebar anomaly item jumps to Tab Anomalies; sidebar text change item jumps to Tab Changes
+  elementsById.get("visual-regions-list").querySelector('[data-action="visual-open-anomaly"]').click();
+  assert.strictEqual(elementsById.get("tab-anomalies").classList.contains("is-active"), true, "Visual Sidebar: anomaly region jumps to Tab Anomalies");
+  elementsById.get("tab-visual").click();
+  elementsById.get("visual-regions-list").querySelector('[data-action="visual-open-change"]').click();
+  assert.strictEqual(elementsById.get("tab-changes").classList.contains("is-active"), true, "Visual Sidebar: text change region jumps to Tab Changes");
+  elementsById.get("tab-visual").click();
+
+  // Streamlined 3-button zoom controls (− | Vừa khung / % | +)
+  elementsById.get("btn-visual-zoom-in").click();
+  assert.strictEqual(visualStage.getAttribute("data-visual-zoom"), "125");
+  assert.strictEqual(elementsById.get("btn-visual-zoom-reset").textContent, "125%");
+  assert.strictEqual(elementsById.get("btn-visual-zoom-reset").getAttribute("aria-pressed"), "false");
+  elementsById.get("btn-visual-zoom-in").click();
+  assert.strictEqual(visualStage.getAttribute("data-visual-zoom"), "150");
+  elementsById.get("btn-visual-zoom-in").click();
+  assert.strictEqual(visualStage.getAttribute("data-visual-zoom"), "200");
+  assert.strictEqual(elementsById.get("btn-visual-zoom-in").disabled, true);
+  elementsById.get("btn-visual-zoom-reset").click();
+  assert.strictEqual(visualStage.getAttribute("data-visual-zoom"), "fit", "Zoom reset button returns directly to fit");
+  assert.strictEqual(elementsById.get("btn-visual-zoom-reset").textContent, "Vừa khung");
+  assert.strictEqual(elementsById.get("btn-visual-zoom-reset").getAttribute("aria-pressed"), "true");
+  elementsById.get("btn-visual-zoom-out").click();
+  assert.strictEqual(visualStage.getAttribute("data-visual-zoom"), "75");
+  assert.strictEqual(elementsById.get("btn-visual-zoom-out").disabled, true);
+  elementsById.get("btn-visual-zoom-reset").click();
+  assert.strictEqual(visualStage.getAttribute("data-visual-zoom"), "fit");
+
+  // Switch back to Chồng lớp ("overlay")
+  elementsById.get("btn-visual-layout-overlay").click();
+  assert.strictEqual(elementsById.get("btn-visual-layout-overlay").getAttribute("aria-pressed"), "true");
+  assert.strictEqual(visualStage.querySelectorAll(".visual-card").length, 1);
+
+  // Switch to Curtain Slider layout ("curtain")
+  elementsById.get("btn-visual-layout-curtain").click();
+  assert.strictEqual(elementsById.get("btn-visual-layout-curtain").getAttribute("aria-pressed"), "true");
+  const curtainStage = visualStage.querySelector(".curtain-stage");
+  const curtainSlider = visualStage.querySelector("#curtain-slider");
+  const curtainBadge = visualStage.querySelector("#curtain-pct-badge");
+  assert.ok(curtainStage && curtainSlider && curtainBadge, "Tab 3 Curtain: renders stage, slider, and pct badge");
+  assert.strictEqual(curtainStage.getAttribute("data-curtain"), "50");
+  assert.strictEqual(curtainBadge.textContent, "50% Gốc · 50% Trả về");
+
+  curtainSlider.value = "75";
+  curtainSlider.dispatchEvent({ type: "input" });
+  assert.strictEqual(curtainStage.getAttribute("data-curtain"), "75", "Tab 3 Curtain: slider input updates data-curtain attribute");
+  assert.strictEqual(curtainBadge.textContent, "75% Gốc · 25% Trả về");
+
+  visualStage.querySelector('[data-curtain-snap="100"]').click();
+  assert.strictEqual(curtainStage.getAttribute("data-curtain"), "100");
+  assert.strictEqual(curtainBadge.textContent, "100% Gốc · 0% Trả về");
+
+  // Regression: curtainPos = 0 must persist as 0% across page switch & re-render (must not reset to 50%)
+  visualStage.querySelector('[data-curtain-snap="0"]').click();
+  assert.strictEqual(curtainStage.getAttribute("data-curtain"), "0");
+  assert.strictEqual(curtainBadge.textContent, "0% Gốc · 100% Trả về");
+
+  // Page 2 (missing original_png_b64) in Curtain mode shows clean fallback notice instead of broken overlay
+  const visSelect = elementsById.get("select-visual-page");
+  visSelect.value = "1";
+  visSelect.dispatchEvent({ type: "change" });
+  assert.strictEqual(visualStage.querySelector(".curtain-stage"), null);
+  assert.ok(visualStage.querySelector(".empty-box"), "Tab 3 Curtain: shows friendly notice when one side image is missing");
+
+  // Switch back to Page 1 -> curtainPos must remain 0%, not 50%
+  visSelect.value = "0";
+  visSelect.dispatchEvent({ type: "change" });
+  const rerenderedCurtainStage = visualStage.querySelector(".curtain-stage");
+  const rerenderedCurtainSlider = visualStage.querySelector("#curtain-slider");
+  const rerenderedCurtainBadge = visualStage.querySelector("#curtain-pct-badge");
+  assert.ok(rerenderedCurtainStage && rerenderedCurtainSlider && rerenderedCurtainBadge);
+  assert.strictEqual(rerenderedCurtainStage.getAttribute("data-curtain"), "0", "Regression: curtainPos=0 must not reset to 50 on re-render");
+  assert.strictEqual(rerenderedCurtainSlider.value, "0");
+  assert.strictEqual(rerenderedCurtainBadge.textContent, "0% Gốc · 100% Trả về");
+
+  // On-demand visual page load in PDF<->PDF sends preview_only="false"
+  visualPageCalls.length = 0;
+  elementsById.get("btn-load-visual-page").click();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(visualPageCalls.length, 1, "Tab 3 On-Demand: PDF<->PDF calls /api/visual-page");
+  assert.strictEqual(visualPageCalls[0].preview_only, "false");
+
+  // In docx_vs_pdf preview-only mode, layout group is hidden and on-demand load sends preview_only="true"
+  await runWithReport(ux3DocxNone, "orig.docx");
+  assert.strictEqual(elementsById.get("visual-layout-group").classList.contains("hidden"), true, "Tab 3: hides layout/curtain controls in docx_vs_pdf preview-only mode");
+  elementsById.get("tab-visual").click();
+  visualPageCalls.length = 0;
+  elementsById.get("btn-load-visual-page").click();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(visualPageCalls.length, 1, "Tab 3 On-Demand: docx_vs_pdf calls /api/visual-page");
+  assert.strictEqual(visualPageCalls[0].preview_only, "true");
+  assert.strictEqual(visualStage.querySelectorAll(".visual-card").length, 1, "Tab 3 On-Demand: docx_vs_pdf renders preview card");
+
   console.log("ALL_UX_VM_TESTS_PASSED");
 })().catch((err) => {
   console.error(err);
@@ -1312,3 +2202,1343 @@ function makeBaseReport(overrides) {
     )
     assert proc.returncode == 0, f"Node VM UX runtime tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "ALL_UX_VM_TESTS_PASSED" in proc.stdout
+
+
+def test_offline_csp_and_trust_boundary_deep_static_checks(assets: dict[str, str]) -> None:
+    """Deep static checks for 100% offline, CSP strict, zero storage, and trust boundary invariants."""
+    html = assets["html"]
+    css = assets["css"]
+    js = assets["js"]
+
+    # 1. No network protocols (http/https/ws/wss/ftp) or external @import/url(...) anywhere
+    for name, text in (("html", html), ("css", css), ("js", js)):
+        assert not re.search(r"(?:https?|wss?|ftp)://", text, re.IGNORECASE), (
+            f"External protocol URL found in {name}"
+        )
+        assert not re.search(r"@import\b", text, re.IGNORECASE), f"@import found in {name}"
+        assert not re.search(r"\burl\s*\(", text, re.IGNORECASE), f"url(...) found in {name}"
+
+    # 2. All fetch(...) calls in app.js strictly target local /api/... endpoints
+    fetch_urls = re.findall(r"""\bfetch\(\s*["']([^"']+)["']""", js)
+    assert set(fetch_urls) == {"/api/health", "/api/compare", "/api/visual-page", "/api/report/html"}
+
+    # 3. Extra CSP & XSS static checks (no style attribute mutations, cssText, execCommand)
+    for pattern, label in (
+        (r"""setAttribute\(\s*["']style["']""", 'setAttribute("style", ...)'),
+        (r"\.style\s*\[", "element.style[...]"),
+        (r"\bcssText\b", "cssText"),
+        (r"\bexecCommand\b", "document.execCommand"),
+        (r"\binsertAdjacentText\b", "insertAdjacentText"),
+    ):
+        assert not re.search(pattern, js), f"Forbidden pattern '{label}' in app.js"
+
+    # 4. SVG diff_boxes validation and safe attributes
+    assert "Number.isFinite(x0)" in js and "Number.isFinite(y0)" in js
+    assert "Number.isFinite(x1)" in js and "Number.isFinite(y1)" in js
+    assert 'document.createElementNS(svgNs, "svg")' in js
+    assert 'document.createElementNS(svgNs, "rect")' in js
+
+    # 5. All 101 CSP-safe percentage selectors for risk bar & curtain slider exist
+    pct_vals = {int(v) for v in re.findall(r'\.risk-seg\[data-pct="(\d+)"\]', css)}
+    curtain_vals = {int(v) for v in re.findall(r'\.curtain-stage\[data-curtain="(\d+)"\]', css)}
+    assert pct_vals == set(range(101)), f"Missing risk-seg[data-pct] values: {sorted(set(range(101)) - pct_vals)}"
+    assert curtain_vals == set(range(101)), (
+        f"Missing curtain-stage[data-curtain] values: {sorted(set(range(101)) - curtain_vals)}"
+    )
+
+    # 6. Every backend error code is a key inside ERROR_CODE_MESSAGES (not just substring anywhere)
+    block = re.search(r"const ERROR_CODE_MESSAGES = \{(.*?)\};", js, re.DOTALL)
+    assert block is not None, "ERROR_CODE_MESSAGES dictionary missing in app.js"
+    mapped_codes = set(re.findall(r"^\s*([A-Z0-9_]+)\s*:", block.group(1), re.MULTILINE))
+    expected_codes = set(ERROR_STATUS_CODES.keys()) | set(DOCX_ERROR_STATUS_CODES.keys())
+    missing_codes = sorted(expected_codes - mapped_codes)
+    assert missing_codes == [], f"Backend error codes missing from ERROR_CODE_MESSAGES: {missing_codes}"
+
+
+def test_accessibility_wcag_touch_targets_contrast_and_form_labels(
+    assets: dict[str, str],
+    parsed_html: _HtmlInspector,
+) -> None:
+    """Verify no nested interactive controls, >=44px touch targets, WCAG AA contrast, and form labels."""
+    html = assets["html"]
+    css = assets["css"]
+    js = assets["js"]
+
+    # 1. Stack-based nested interactive control audit across all of index.html
+    void_tags = {
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr",
+    }
+    interactive_tags = {"a", "button", "input", "select", "textarea", "label"}
+
+    class _NestingAuditor(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[tuple[str, dict[str, str | None], bool]] = []
+            self.violations: list[str] = []
+
+        def _is_interactive(self, tag: str, attrs: dict[str, str | None]) -> bool:
+            if tag in interactive_tags:
+                return True
+            return attrs.get("role") in {"button", "link", "tab", "checkbox", "radio"}
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            t = tag.lower()
+            attr_map = {k.lower(): v for k, v in attrs}
+            is_inter = self._is_interactive(t, attr_map)
+            if is_inter:
+                for p_tag, p_attrs, p_inter in self.stack:
+                    if p_inter:
+                        self.violations.append(
+                            f"Nested interactive <{t} id={attr_map.get('id')}> inside <{p_tag} id={p_attrs.get('id')}>"
+                        )
+            if t not in void_tags:
+                self.stack.append((t, attr_map, is_inter))
+
+        def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            t = tag.lower()
+            attr_map = {k.lower(): v for k, v in attrs}
+            if self._is_interactive(t, attr_map):
+                for p_tag, p_attrs, p_inter in self.stack:
+                    if p_inter:
+                        self.violations.append(
+                            f"Nested interactive <{t}/> inside <{p_tag} id={p_attrs.get('id')}>"
+                        )
+
+        def handle_endtag(self, tag: str) -> None:
+            t = tag.lower()
+            if t in void_tags:
+                return
+            for i in range(len(self.stack) - 1, -1, -1):
+                if self.stack[i][0] == t:
+                    del self.stack[i:]
+                    break
+
+    auditor = _NestingAuditor()
+    auditor.feed(html)
+    auditor.close()
+    assert auditor.violations == [], f"Nested interactive controls found: {auditor.violations}"
+
+    # 2. No <a href="#">; every <button> has explicit type; JS buttons set .type
+    anchors = [(attrs.get("href"), attrs.get("class")) for tag, attrs in parsed_html.tags if tag == "a"]
+    assert anchors == [("#main-content", "skip-link")], f"Unexpected <a> elements: {anchors}"
+    for tag, attrs in parsed_html.tags:
+        if tag == "button":
+            assert attrs.get("type") in {"button", "submit"}, f"<button id={attrs.get('id')}> missing explicit type"
+    for m in re.finditer(r'el\(\s*"button"\s*,', js):
+        snippet = js[m.start():m.start() + 300]
+        assert ".type =" in snippet, f"Dynamically created button missing .type: {snippet[:120]}"
+
+    # 3. Exactly 2 screen <h1> elements, never inside <header>
+    h1_tags = [attrs.get("id") for tag, attrs in parsed_html.tags if tag == "h1"]
+    assert h1_tags == ["upload-heading", "verdict-label"], f"Unexpected <h1> list: {h1_tags}"
+
+    # 4. Touch target >= 44px across all interactive controls in styles.css
+    css_no_comments = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    # Remove @media blocks to inspect base rules cleanly, and inspect @media blocks separately
+    media_idx = css_no_comments.find("@media")
+    base_css = css_no_comments[:media_idx] if media_idx >= 0 else css_no_comments
+    media_css = css_no_comments[media_idx:] if media_idx >= 0 else ""
+
+    def _rule_dims(css_text: str, target_sel: str) -> tuple[list[int], list[int]]:
+        heights: list[int] = []
+        widths: list[int] = []
+        for rm in re.finditer(r"([^{}]+)\{([^{}]*)\}", css_text):
+            sels = [s.strip() for s in rm.group(1).split(",")]
+            if any(s == target_sel or s.endswith(" " + target_sel) for s in sels):
+                body = rm.group(2)
+                for hm in re.finditer(r"(?:^|;|\s)min-height\s*:\s*(\d+)px", body):
+                    heights.append(int(hm.group(1)))
+                for wm in re.finditer(r"(?:^|;|\s)min-width\s*:\s*(\d+)px", body):
+                    widths.append(int(wm.group(1)))
+        return heights, widths
+
+    for sel in (
+        ".btn", ".btn-sm", ".btn-link", ".btn-swap", ".btn-icon-clear", ".btn-icon-sq",
+        ".btn-tech-link", ".tab-btn", ".filter-chip", ".page-chip", ".seg-b",
+        ".change-check-btn", ".change-item-select", ".reg",
+        ".anomaly-item-btn", ".risk-legend-btn", ".verdict-stat-btn",
+        ".form-field select", ".form-field input", ".toolbar-select",
+    ):
+        heights, _ = _rule_dims(base_css, sel)
+        assert heights and max(heights) >= 44, f"Selector '{sel}' missing base min-height >= 44px (found {heights})"
+
+    for icon_sel in (".btn-swap", ".btn-icon-clear", ".btn-icon-sq", ".change-check-btn", ".verdict-stat-btn"):
+        _, widths = _rule_dims(base_css, icon_sel)
+        assert widths and max(widths) >= 44, f"Icon button '{icon_sel}' missing min-width >= 44px (found {widths})"
+
+    # Responsive breakpoints never lower min-height below 44px
+    for m_h in re.finditer(r"min-height\s*:\s*(\d+)px", media_css):
+        assert int(m_h.group(1)) >= 44, f"Media query sets min-height < 44px: {m_h.group(0)}"
+
+    # 5. WCAG AA >= 4.5:1 contrast check on design color tokens
+    def _srgb(hex_color: str) -> float:
+        h = hex_color.lstrip("#")
+        r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+        def _lin(c: float) -> float:
+            return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+        return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+    def _contrast(fg: str, bg: str) -> float:
+        l1, l2 = _srgb(fg), _srgb(bg)
+        if l1 < l2:
+            l1, l2 = l2, l1
+        return (l1 + 0.05) / (l2 + 0.05)
+
+    aa_pairs = [
+        ("--ink / --surface", "#0F172A", "#FFFFFF"),
+        ("--ink / --bg", "#0F172A", "#F5F6F8"),
+        ("--ink-2 / --surface", "#334155", "#FFFFFF"),
+        ("--muted / --surface", "#5B6474", "#FFFFFF"),
+        ("--muted / --bg", "#5B6474", "#F5F6F8"),
+        ("#FFFFFF / --accent", "#FFFFFF", "#2F4BD8"),
+        ("--accent-ink / --accent-soft", "#1E3399", "#EEF1FD"),
+        ("--critical-fg / --critical-bg", "#9B1C12", "#FDE8E7"),
+        ("--high-fg / --high-bg", "#9A3412", "#FEEBDC"),
+        ("--medium-fg / --medium-bg", "#7C4A03", "#FEF3C7"),
+        ("--low-fg / --low-bg", "#475569", "#EEF0F3"),
+        ("--safe-fg / --safe-bg", "#0A5229", "#E7F6EC"),
+        ("--diff-del-fg / --diff-del-bg", "#8F1409", "#FDE3E1"),
+        ("--diff-del-strong-fg / --diff-del-strong-bg", "#6E0D05", "#F7B4AC"),
+        ("--diff-ins-fg / --diff-ins-bg", "#0A5229", "#D5F1DF"),
+        ("--diff-ins-strong-fg / --diff-ins-strong-bg", "#053A1B", "#9EDFB7"),
+        (".r-critical", "#FFFFFF", "#D92D20"),
+        (".r-high", "#1E1308", "#F28C38"),
+        (".r-medium", "#3A2300", "#E8A317"),
+        (".r-low", "#0F172A", "#A3ACBA"),
+    ]
+    for label, fg, bg in aa_pairs:
+        ratio = _contrast(fg, bg)
+        assert ratio >= 4.5, f"Contrast below WCAG AA 4.5:1 for {label}: {ratio:.2f}:1"
+
+    # 6. Spec 2.2: Every <input> and <select> in index.html must have a real <label for="...">
+    label_fors = {
+        attrs.get("for")
+        for tag, attrs in parsed_html.tags
+        if tag == "label" and attrs.get("for")
+    }
+    unlabeled_controls: list[str] = []
+    for tag, attrs in parsed_html.tags:
+        if tag in {"input", "select", "textarea"}:
+            el_id = attrs.get("id")
+            if not el_id or el_id not in label_fors:
+                unlabeled_controls.append(f"<{tag} id={el_id!r}>")
+    assert unlabeled_controls == [], (
+        f"Spec 2.2 violation — form controls missing <label for='...'>: {unlabeled_controls}"
+    )
+
+
+def test_pre_report_toolbar_handlers_guard_against_null_report_in_node_vm(
+    tmp_path: Path,
+) -> None:
+    """Clicking report toolbar controls before any report exists must not throw TypeError."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node executable not installed in environment")
+
+    node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const htmlText = fs.readFileSync(process.argv[2], "utf8");
+const jsCode = fs.readFileSync(process.argv[3], "utf8");
+
+class ClassList {
+  constructor() { this.set = new Set(); }
+  _sync(s) { this.set = new Set(String(s || "").split(/\s+/).filter(Boolean)); }
+  add(...xs) { xs.forEach((x) => x && this.set.add(x)); }
+  remove(...xs) { xs.forEach((x) => this.set.delete(x)); }
+  contains(x) { return this.set.has(x); }
+  toggle(x, force) {
+    if (force === undefined) {
+      if (this.set.has(x)) { this.set.delete(x); return false; }
+      this.set.add(x); return true;
+    }
+    if (force) { this.set.add(x); return true; }
+    this.set.delete(x); return false;
+  }
+  toString() { return Array.from(this.set).join(" "); }
+}
+
+const elementsById = new Map();
+class MockNode {
+  constructor(tag) {
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.classList = new ClassList();
+    this._textContent = "";
+    this.value = "";
+    this.disabled = false;
+  }
+  get id() { return this.attributes.get("id") || ""; }
+  set id(v) { this.attributes.set("id", String(v)); if (v) elementsById.set(String(v), this); }
+  get className() { return this.classList.toString(); }
+  set className(v) { this.classList._sync(v); }
+  get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join("") : this._textContent; }
+  set textContent(v) { this.children = []; this._textContent = v == null ? "" : String(v); }
+  setAttribute(k, v) {
+    this.attributes.set(String(k), String(v));
+    if (k === "id") elementsById.set(String(v), this);
+    if (k === "class") this.classList._sync(String(v));
+    if (k === "value") this.value = String(v);
+  }
+  getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
+  removeAttribute(k) { this.attributes.delete(k); }
+  appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+  append(...ns) { ns.forEach((n) => this.appendChild(n)); }
+  replaceChildren(...ns) { this.children = []; this._textContent = ""; ns.forEach((n) => this.appendChild(n)); }
+  remove() { if (this.parentNode) { this.parentNode.children = this.parentNode.children.filter((x) => x !== this); this.parentNode = null; } }
+  contains(t) { return this === t || this.children.some((c) => c.contains && c.contains(t)); }
+  addEventListener(t, fn) { if (!this.listeners.has(t)) this.listeners.set(t, []); this.listeners.get(t).push(fn); }
+  dispatchEvent(e) {
+    const evt = Object.assign({ target: this, preventDefault() {}, stopPropagation() {} }, e);
+    (this.listeners.get(evt.type) || []).forEach((fn) => fn.call(this, evt));
+  }
+  click() { this.dispatchEvent({ type: "click" }); }
+  focus() {}
+  scrollIntoView() {}
+  _matches(sel) {
+    if (sel.startsWith("#")) return this.id === sel.slice(1);
+    if (sel.startsWith(".")) return this.classList.contains(sel.slice(1));
+    const eq = /^\[([^=\]]+)="([^"]*)"\]$/.exec(sel);
+    if (eq) return this.getAttribute(eq[1]) === eq[2];
+    const has = /^\[([^\]]+)\]$/.exec(sel);
+    if (has) return this.attributes.has(has[1]);
+    return this.tagName === sel.toUpperCase();
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const visit = (n) => { for (const c of n.children) { if (c.tagName && c._matches(sel)) out.push(c); if (c.children) visit(c); } };
+    visit(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const body = new MockNode("body");
+const tagRe = /<([a-zA-Z0-9-]+)([^>]*)>/g;
+let m;
+while ((m = tagRe.exec(htmlText)) !== null) {
+  const t = m[1].toLowerCase();
+  if (["html", "head", "meta", "link", "script", "title"].includes(t)) continue;
+  const n = new MockNode(t);
+  const attrRe = /([a-zA-Z0-9_-]+)(?:\s*=\s*"([^"]*)")?/g;
+  let am;
+  while ((am = attrRe.exec(m[2])) !== null) n.setAttribute(am[1], am[2] !== undefined ? am[2] : "");
+  body.appendChild(n);
+}
+
+const mockDocument = {
+  readyState: "complete",
+  activeElement: null,
+  body,
+  getElementById: (id) => elementsById.get(id) || null,
+  createElement: (t) => new MockNode(t),
+  createElementNS: (ns, t) => { const n = new MockNode(t); n.namespaceURI = ns; return n; },
+  createTextNode: (txt) => { const n = new MockNode("#text"); n.textContent = txt; return n; },
+  createDocumentFragment: () => { const f = new MockNode("#fragment"); f.isFragment = true; return f; },
+  querySelectorAll: (s) => body.querySelectorAll(s),
+  querySelector: (s) => body.querySelector(s),
+  addEventListener() {},
+};
+
+const sandbox = {
+  document: mockDocument,
+  window: { setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, document: mockDocument },
+  FormData: class {},
+  AbortController: class { constructor() { this.signal = {}; } abort() {} },
+  Blob: class {},
+  URL: { createObjectURL: () => "blob:x", revokeObjectURL() {} },
+  fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+  console, Number, String, Array, Map, Set, Date, Math, RegExp, JSON, Boolean,
+};
+vm.createContext(sandbox);
+vm.runInContext(jsCode, sandbox);
+
+// Regression check: firing toolbar events while state.report === null must not throw TypeError
+const preReportFailures = [];
+for (const [id, evtType] of [
+  ["filter-change-page", "change"],
+  ["btn-filter-unreviewed", "click"],
+  ["select-visual-page", "change"],
+  ["btn-visual-layout-overlay", "click"],
+  ["btn-visual-layout-tri", "click"],
+  ["btn-visual-layout-curtain", "click"],
+  ["filter-anomaly-side", "change"],
+  ["filter-anomaly-type", "change"],
+]) {
+  try {
+    elementsById.get(id).dispatchEvent({ type: evtType });
+  } catch (err) {
+    preReportFailures.push(id + " (" + evtType + "): " + err.name + ": " + err.message);
+  }
+}
+assert.deepStrictEqual(
+  preReportFailures,
+  [],
+  "Handlers threw when state.report === null: " + preReportFailures.join(" | ")
+);
+console.log("NULL_REPORT_GUARD_OK");
+"""
+    runner = tmp_path / "null_report_guard.cjs"
+    runner.write_text(node_script, encoding="utf-8")
+    proc = subprocess.run(
+        [node_bin, str(runner), str(INDEX_HTML), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"Pre-report toolbar handler crashed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "NULL_REPORT_GUARD_OK" in proc.stdout
+
+
+def test_comprehensive_runtime_flows_and_edge_cases_in_node_vm(tmp_path: Path) -> None:
+    """Exercise full UI lifecycle, security/trust boundaries, Tab 1-4 edge cases, cancel/errors & exports in Node VM."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node executable not installed in environment")
+
+    node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const htmlText = fs.readFileSync(process.argv[2], "utf8");
+const jsCode = fs.readFileSync(process.argv[3], "utf8");
+
+class ClassList {
+  constructor() { this.set = new Set(); }
+  _syncFromString(str) { this.set = new Set(String(str || "").split(/\s+/).filter(Boolean)); }
+  add(...names) { names.forEach((n) => { if (n) this.set.add(n); }); }
+  remove(...names) { names.forEach((n) => this.set.delete(n)); }
+  contains(name) { return this.set.has(name); }
+  toggle(name, force) {
+    if (force === undefined) {
+      if (this.set.has(name)) { this.set.delete(name); return false; }
+      this.set.add(name); return true;
+    }
+    if (force) { this.set.add(name); return true; }
+    this.set.delete(name); return false;
+  }
+  toString() { return Array.from(this.set).join(" "); }
+}
+
+const forbiddenStyleError = () => { throw new Error("CSP strict violation: element.style accessed"); };
+
+function buildMockDom(htmlInput) {
+  const idMap = new Map();
+  const docListeners = new Map();
+  let mockDocument = null;
+
+  class MockNode {
+    constructor(tagName) {
+      this.tagName = String(tagName || "DIV").toUpperCase();
+      this.children = [];
+      this.parentNode = null;
+      this.attributes = new Map();
+      this.listeners = new Map();
+      this.classList = new ClassList();
+      this._textContent = "";
+      this.value = "";
+      this.max = 100;
+      this.disabled = false;
+      this.type = "";
+      this.title = "";
+      this.href = "";
+      this.download = "";
+      this.src = "";
+      this.alt = "";
+      this.files = [];
+      this.scrollIntoViewCalls = 0;
+    }
+    get style() { return forbiddenStyleError(); }
+    set style(_v) { return forbiddenStyleError(); }
+    get innerHTML() { throw new Error("XSS guard: innerHTML accessed"); }
+    set innerHTML(_v) { throw new Error("XSS guard: innerHTML assigned"); }
+    get id() { return this.attributes.get("id") || ""; }
+    set id(val) {
+      this.attributes.set("id", String(val));
+      if (val) idMap.set(String(val), this);
+    }
+    get className() { return this.classList.toString(); }
+    set className(val) { this.classList._syncFromString(val); }
+    get textContent() {
+      if (this.children.length === 0) return this._textContent;
+      return this.children.map((c) => c.textContent).join("");
+    }
+    set textContent(val) {
+      this.children = [];
+      this._textContent = val === null || val === undefined ? "" : String(val);
+    }
+    setAttribute(name, val) {
+      const key = String(name);
+      if (key === "style") throw new Error("CSP strict violation: setAttribute('style') called");
+      const s = String(val);
+      this.attributes.set(key, s);
+      if (key === "id") idMap.set(s, this);
+      if (key === "class") this.classList._syncFromString(s);
+      if (key === "value") this.value = s;
+      if (key === "src") this.src = s;
+    }
+    getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
+    removeAttribute(name) {
+      this.attributes.delete(name);
+      if (name === "src") this.src = "";
+    }
+    appendChild(child) {
+      if (child && child.isFragment) {
+        child.children.slice().forEach((c) => this.appendChild(c));
+        child.children = [];
+        return child;
+      }
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    append(...nodes) { nodes.forEach((n) => this.appendChild(n)); }
+    replaceChildren(...nodes) {
+      this.children = [];
+      this._textContent = "";
+      nodes.forEach((n) => this.appendChild(n));
+    }
+    remove() {
+      if (this.parentNode) {
+        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+        this.parentNode = null;
+      }
+    }
+    contains(target) {
+      if (this === target) return true;
+      return this.children.some((c) => c.contains && c.contains(target));
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatchEvent(event) {
+      const evt = Object.assign({
+        target: this,
+        preventDefault() {},
+        stopPropagation() {},
+      }, event);
+      const list = this.listeners.get(evt.type) || [];
+      list.forEach((fn) => fn.call(this, evt));
+    }
+    click() {
+      if (this.tagName === "A" && this.download) {
+        downloadedLinks.push({ href: this.href, download: this.download });
+      }
+      this.dispatchEvent({ type: "click" });
+    }
+    focus() { mockDocument.activeElement = this; }
+    scrollIntoView() { this.scrollIntoViewCalls += 1; }
+    _matchesPart(part) {
+      if (part.startsWith("#")) return this.id === part.slice(1);
+      if (part.startsWith(".")) return this.classList.contains(part.slice(1));
+      const attrPrefix = /^\[([^=\]]+)\^="([^"]*)"\]$/.exec(part);
+      if (attrPrefix) {
+        const val = this.getAttribute(attrPrefix[1]);
+        return val !== null && val.startsWith(attrPrefix[2]);
+      }
+      const attrEq = /^\[([^=\]]+)="([^"]*)"\]$/.exec(part);
+      if (attrEq) return this.getAttribute(attrEq[1]) === attrEq[2];
+      const attrOnly = /^\[([^\]]+)\]$/.exec(part);
+      if (attrOnly) return this.attributes.has(attrOnly[1]);
+      return this.tagName === part.toUpperCase();
+    }
+    _matches(selector) {
+      const tokens = selector.trim().match(/(?:#[^\s.#\[]+|\.[^\s.#\[]+|\[[^\]]+\]|[a-zA-Z0-9_-]+)/g);
+      if (!tokens || tokens.length === 0) return false;
+      return tokens.every((tok) => this._matchesPart(tok));
+    }
+    querySelectorAll(selector) {
+      const out = [];
+      const visit = (node) => {
+        for (const child of node.children) {
+          if (child.tagName && child._matches(selector)) out.push(child);
+          if (child.children) visit(child);
+        }
+      };
+      visit(this);
+      return out;
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  }
+
+  const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+  const rootBody = new MockNode("body");
+  const stack = [{ tag: "body", node: rootBody }];
+  const tokenRe = /<\/?([a-zA-Z0-9-]+)([^>]*)>/g;
+  let tm;
+  while ((tm = tokenRe.exec(htmlInput)) !== null) {
+    const full = tm[0];
+    const tag = tm[1].toLowerCase();
+    if (["html", "head", "meta", "link", "script", "title"].includes(tag)) continue;
+    if (full.startsWith("</")) {
+      if (VOID_TAGS.has(tag)) continue;
+      for (let i = stack.length - 1; i >= 1; i -= 1) {
+        if (stack[i].tag === tag) { stack.length = i; break; }
+      }
+      continue;
+    }
+    const attrStr = tm[2];
+    const selfClosing = attrStr.trim().endsWith("/") || VOID_TAGS.has(tag);
+    const node = new MockNode(tag);
+    if (tag === "svg") node.namespaceURI = "http" + "://www.w3.org/2000/svg";
+    const attrRe = /([a-zA-Z0-9_-]+)(?:\s*=\s*"([^"]*)")?/g;
+    let am;
+    while ((am = attrRe.exec(attrStr)) !== null) {
+      node.setAttribute(am[1], am[2] !== undefined ? am[2] : "");
+    }
+    if (tag === "input" && node.id === "input-ocr-lang" && !node.value) node.value = "vie+eng";
+    if (tag === "select" && !node.value) {
+      if (node.id === "select-ocr-mode") node.value = "auto";
+      if (node.id === "select-visual-scope") node.value = "changed_only";
+      if (node.id === "select-visual-dpi") node.value = "120";
+      if (node.id === "select-docx-mode") node.value = "auto";
+      if (node.id === "select-ondemand-dpi") node.value = "150";
+    }
+    stack[stack.length - 1].node.appendChild(node);
+    if (!selfClosing) {
+      stack.push({ tag, node });
+    }
+  }
+
+  mockDocument = {
+    readyState: "complete",
+    activeElement: null,
+    body: rootBody,
+    get cookie() { throw new Error("Zero storage violation: document.cookie accessed"); },
+    set cookie(_v) { throw new Error("Zero storage violation: document.cookie written"); },
+    getElementById(id) { return idMap.get(id) || null; },
+    createElement(tag) { return new MockNode(tag); },
+    createElementNS(ns, tag) { const n = new MockNode(tag); n.namespaceURI = ns; return n; },
+    createTextNode(text) { const n = new MockNode("#text"); n.textContent = text; return n; },
+    createDocumentFragment() { const f = new MockNode("#fragment"); f.isFragment = true; return f; },
+    querySelectorAll(sel) { return rootBody.querySelectorAll(sel); },
+    querySelector(sel) { return rootBody.querySelector(sel); },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    dispatchEvent(event) {
+      const evt = Object.assign({ preventDefault() {}, stopPropagation() {} }, event);
+      (docListeners.get(evt.type) || []).forEach((fn) => fn.call(mockDocument, evt));
+    },
+  };
+
+  return { idMap, mockDocument };
+}
+
+const mainDom = buildMockDom(htmlText);
+const elementsById = mainDom.idMap;
+const mockDocument = mainDom.mockDocument;
+
+class MockAbortController {
+  constructor() {
+    this._abortListeners = [];
+    this.signal = {
+      aborted: false,
+      addEventListener: (type, fn) => {
+        if (type === "abort") this._abortListeners.push(fn);
+      },
+    };
+  }
+  abort() {
+    if (this.signal.aborted) return;
+    this.signal.aborted = true;
+    this._abortListeners.slice().forEach((fn) => fn());
+  }
+}
+
+class MockFormData {
+  constructor() { this.entries = []; }
+  append(k, v) { this.entries.push([k, v]); }
+}
+
+class MockBlob {
+  constructor(parts, opts) {
+    this.parts = parts;
+    this.type = opts && opts.type ? opts.type : "";
+    this.text = parts.join("");
+  }
+}
+
+let healthHandler = async () => ({
+  ok: true,
+  status: 200,
+  json: async () => ({
+    version: "0.2.0",
+    tesseract_available: true,
+    tesseract_languages: ["fra", "deu", "vie", "jpn", "eng", "chi_sim"],
+    docx_converter_available: true,
+    docx_converter_engine: "libreoffice",
+  }),
+});
+let compareHandler = async () => ({ ok: true, status: 200, json: async () => makeBaseReport({}) });
+let visualHandler = async () => ({ ok: true, status: 200, json: async () => ({}) });
+let htmlReportHandler = async () => ({
+  ok: true,
+  status: 200,
+  headers: { get: (k) => (k.toLowerCase() === "content-disposition" ? 'attachment; filename="../bao-cao\\xss.html"' : null) },
+  text: async () => "<!doctype html><html><body>OK</body></html>",
+});
+
+let compareCallCount = 0;
+let htmlReportBodies = [];
+const createdBlobUrls = [];
+const revokedBlobUrls = [];
+const downloadedLinks = [];
+let nextBlobSeq = 0;
+
+const forbidStorage = (name) => () => { throw new Error("Zero storage violation: " + name + " accessed"); };
+
+const sandbox = {
+  document: mockDocument,
+  window: {
+    document: mockDocument,
+    setInterval() { return 1; },
+    clearInterval() {},
+    setTimeout(fn) { fn(); return 1; },
+    get localStorage() { return forbidStorage("localStorage")(); },
+    get sessionStorage() { return forbidStorage("sessionStorage")(); },
+    get indexedDB() { return forbidStorage("indexedDB")(); },
+  },
+  get localStorage() { return forbidStorage("localStorage")(); },
+  get sessionStorage() { return forbidStorage("sessionStorage")(); },
+  get indexedDB() { return forbidStorage("indexedDB")(); },
+  FormData: MockFormData,
+  AbortController: MockAbortController,
+  Blob: MockBlob,
+  URL: {
+    createObjectURL(blob) {
+      const u = "blob:test-" + (++nextBlobSeq);
+      createdBlobUrls.push({ url: u, blob });
+      return u;
+    },
+    revokeObjectURL(u) { revokedBlobUrls.push(u); },
+  },
+  fetch: async (url, opts) => {
+    if (url === "/api/health") return healthHandler(opts);
+    if (url === "/api/compare") {
+      compareCallCount += 1;
+      return compareHandler(opts);
+    }
+    if (url === "/api/visual-page") return visualHandler(opts);
+    if (url === "/api/report/html") {
+      htmlReportBodies.push(opts && opts.body ? JSON.parse(opts.body) : null);
+      return htmlReportHandler(opts);
+    }
+    throw new Error("Unexpected fetch URL: " + url);
+  },
+  console, Number, String, Array, Map, Set, Date, Math, RegExp, JSON, Boolean, Error,
+};
+vm.createContext(sandbox);
+
+function makeBaseReport(overrides) {
+  return Object.assign({
+    verdict: "REVIEW_REQUIRED",
+    verdict_label: "CẦN RÀ SOÁT",
+    verdict_summary: "Tóm tắt đối chiếu",
+    metadata: {
+      compared_at: "2026-12-16T00:00:00Z",
+      original_filename: "orig.pdf",
+      modified_filename: "mod.pdf",
+      original_page_count: 1,
+      modified_page_count: 1,
+      page_count_diff: 0,
+      ocr_mode: "auto",
+      ocr_lang: "vie+eng",
+      ocr_used_pages: [],
+      warnings: [],
+      incomplete: false,
+      comparison_mode: "pdf_vs_pdf",
+      original_format: "pdf",
+      modified_format: "pdf",
+      docx_mode: "auto",
+      docx_converter_engine: null,
+      checks: {
+        visual_status: "completed",
+        visual_diff_applicable: true,
+        visual_exact_match: true,
+        page_sizes_match: true,
+        ocr_required: false,
+        ocr_complete: true,
+        extraction_incomplete: false,
+        diff_incomplete: false,
+        hidden_text_incomplete: false,
+        png_budget_exhausted: false,
+        link_inspection_complete: true,
+        link_changes: [],
+        unverified_interactive_content: [],
+      },
+    },
+    similarity: {
+      strict_similarity: 100.0,
+      normalized_similarity: 100.0,
+      strict_exact_match: true,
+      normalized_exact_match: true,
+      original_char_count: 100,
+      modified_char_count: 100,
+      total_deleted_chars: 0,
+      total_inserted_chars: 0,
+    },
+    risk_summary: { critical: 0, high: 0, medium: 0, low: 0, anomaly_count: 0, total_changes: 0 },
+    page_diffs: [],
+    changes: [],
+    anomalies: [],
+    visual_pages: [],
+  }, overrides);
+}
+
+const flush = async () => {
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+};
+
+function selectFiles(origFile, modFile) {
+  const origInput = elementsById.get("input-original");
+  const modInput = elementsById.get("input-modified");
+  if (origFile) {
+    origInput.files = [origFile];
+    origInput.dispatchEvent({ type: "change" });
+  }
+  if (modFile) {
+    modInput.files = [modFile];
+    modInput.dispatchEvent({ type: "change" });
+  }
+}
+
+(async () => {
+  vm.runInContext(jsCode, sandbox);
+  await flush();
+
+  // === A. Health & DOCX Converter Header States ===
+  assert.strictEqual(elementsById.get("health-text").textContent, "Máy chủ sẵn sàng · OCR (vie, eng (+4))");
+  assert.ok(elementsById.get("health-pill").title.includes("fra") && elementsById.get("health-pill").title.includes("chi_sim"));
+  assert.strictEqual(elementsById.get("docx-converter-text").textContent, "Word → PDF: LibreOffice (1:1)");
+  // Initially only upload-heading is visible (report-workspace is hidden)
+  assert.strictEqual(elementsById.get("upload-section").classList.contains("is-collapsed"), false);
+  assert.strictEqual(elementsById.get("report-workspace").classList.contains("hidden"), true);
+  assert.strictEqual(elementsById.get("header-status-pills").classList.contains("hidden"), false);
+  assert.strictEqual(elementsById.get("header-report-pair").classList.contains("hidden"), true);
+
+  // Test missing Tesseract + no DOCX converter, ms_word <=4 langs, and /api/health failure in isolated contexts
+  const testHealthVariant = async (variantFetch) => {
+    const vDom = buildMockDom(htmlText);
+    const vCtx = {
+      document: vDom.mockDocument,
+      window: { document: vDom.mockDocument, setInterval: () => 1, clearInterval() {}, setTimeout: (fn) => { fn(); return 1; } },
+      FormData: MockFormData,
+      AbortController: MockAbortController,
+      Blob: MockBlob,
+      URL: { createObjectURL: () => "blob:v", revokeObjectURL() {} },
+      fetch: variantFetch,
+      console, Number, String, Array, Map, Set, Date, Math, RegExp, JSON, Boolean, Error,
+    };
+    vm.createContext(vCtx);
+    vm.runInContext(jsCode, vCtx);
+    await flush();
+    return vDom.idMap;
+  };
+
+  const vNoOcrNoWord = await testHealthVariant(async () => ({
+    ok: true, status: 200,
+    json: async () => ({ version: "0.3.0", tesseract_available: false, tesseract_languages: [], docx_converter_available: false, docx_converter_engine: null }),
+  }));
+  assert.strictEqual(vNoOcrNoWord.get("health-text").textContent, "Máy chủ sẵn sàng · Không có Tesseract OCR");
+  assert.strictEqual(vNoOcrNoWord.get("health-pill").classList.contains("status-pill-warn"), true);
+  assert.strictEqual(vNoOcrNoWord.get("docx-converter-text").textContent, "Word (.docx): Thuần văn bản");
+
+  const vMsWord = await testHealthVariant(async () => ({
+    ok: true, status: 200,
+    json: async () => ({ version: "0.3.1", tesseract_available: true, tesseract_languages: ["eng", "vie"], docx_converter_available: true, docx_converter_engine: "ms_word" }),
+  }));
+  assert.strictEqual(vMsWord.get("health-text").textContent, "Máy chủ sẵn sàng · OCR (vie, eng)");
+  assert.strictEqual(vMsWord.get("docx-converter-text").textContent, "Word → PDF: Microsoft Word (1:1)");
+
+  const vOffline = await testHealthVariant(async () => { throw new Error("Conn refused"); });
+  assert.strictEqual(vOffline.get("health-text").textContent, "Không kết nối được API cục bộ (/api/health)");
+  assert.strictEqual(vOffline.get("health-pill").classList.contains("status-pill-error"), true);
+  assert.strictEqual(vOffline.get("docx-converter-text").textContent, "Word → PDF: chưa kết nối");
+
+  // === B. Client-Side Upload Validation, Swap, Clear, Reset ===
+  const origInput = elementsById.get("input-original");
+  const modInput = elementsById.get("input-modified");
+
+  // .doc on A
+  selectFiles({ name: "legacy.doc", size: 100, type: "application/msword" }, null);
+  assert.strictEqual(elementsById.get("error-code-badge").textContent, "UNSUPPORTED_DOC_FORMAT");
+  assert.strictEqual(elementsById.get("state-error").classList.contains("hidden"), false);
+  elementsById.get("btn-dismiss-error").click();
+  assert.strictEqual(elementsById.get("state-error").classList.contains("hidden"), true);
+  assert.strictEqual(elementsById.get("state-empty").classList.contains("hidden"), false);
+
+  // .docm on A
+  selectFiles({ name: "macro.docm", size: 100, type: "" }, null);
+  assert.strictEqual(elementsById.get("error-code-badge").textContent, "MACRO_ENABLED_DOCX");
+  elementsById.get("btn-dismiss-error").click();
+
+  // .docx, .doc, .docm on B -> MODIFIED_MUST_BE_PDF
+  for (const badName of ["partner.docx", "partner.doc", "partner.docm"]) {
+    selectFiles(null, { name: badName, size: 100, type: "" });
+    assert.strictEqual(elementsById.get("error-code-badge").textContent, "MODIFIED_MUST_BE_PDF");
+    elementsById.get("btn-dismiss-error").click();
+  }
+
+  // 0-byte file -> EMPTY_FILE
+  selectFiles({ name: "empty.pdf", size: 0, type: "application/pdf" }, null);
+  assert.strictEqual(elementsById.get("error-code-badge").textContent, "EMPTY_FILE");
+  elementsById.get("btn-dismiss-error").click();
+
+  // > 50 MB file -> FILE_TOO_LARGE
+  selectFiles({ name: "huge.pdf", size: 50 * 1024 * 1024 + 1, type: "application/pdf" }, null);
+  assert.strictEqual(elementsById.get("error-code-badge").textContent, "FILE_TOO_LARGE");
+  elementsById.get("btn-dismiss-error").click();
+
+  // Valid PDFs + Swap A <-> B
+  selectFiles(
+    { name: "ban_A.pdf", size: 2048, type: "application/pdf" },
+    { name: "ban_B.pdf", size: 4096, type: "application/pdf" }
+  );
+  assert.strictEqual(elementsById.get("btn-swap").disabled, false);
+  assert.strictEqual(elementsById.get("btn-compare").disabled, false);
+  elementsById.get("btn-swap").click();
+  assert.strictEqual(elementsById.get("file-name-original").textContent, "ban_B.pdf");
+  assert.strictEqual(elementsById.get("file-name-modified").textContent, "ban_A.pdf");
+
+  // .docx on A disables swap; even if click dispatched, B stays PDF
+  selectFiles({ name: "goc.docx", size: 1024, type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }, null);
+  assert.strictEqual(elementsById.get("btn-swap").disabled, true);
+  elementsById.get("btn-swap").click();
+  assert.strictEqual(elementsById.get("file-name-original").textContent, "goc.docx");
+  assert.strictEqual(elementsById.get("file-name-modified").textContent, "ban_A.pdf");
+
+  // Clear original & Reset all
+  elementsById.get("btn-clear-original").click();
+  assert.strictEqual(elementsById.get("btn-compare").disabled, true);
+  assert.strictEqual(elementsById.get("dropzone-empty-original").classList.contains("hidden"), false);
+
+  elementsById.get("select-ocr-mode").value = "force";
+  elementsById.get("btn-reset").click();
+  assert.strictEqual(elementsById.get("select-ocr-mode").value, "auto");
+  assert.strictEqual(elementsById.get("file-name-modified").textContent, "");
+
+  // Invalid ocr_lang -> INVALID_OCR_LANG without calling /api/compare
+  selectFiles({ name: "a.pdf", size: 512, type: "application/pdf" }, { name: "b.pdf", size: 512, type: "application/pdf" });
+  elementsById.get("input-ocr-lang").value = "vie;rm";
+  compareCallCount = 0;
+  elementsById.get("compare-form").dispatchEvent({ type: "submit" });
+  assert.strictEqual(elementsById.get("error-code-badge").textContent, "INVALID_OCR_LANG");
+  assert.strictEqual(compareCallCount, 0, "Invalid ocr_lang must abort client-side before fetch");
+  elementsById.get("input-ocr-lang").value = "vie+eng";
+  elementsById.get("btn-dismiss-error").click();
+
+  // === C. AbortError Cancel (pre-report -> state-empty) ===
+  compareHandler = (opts) => new Promise((_resolve, reject) => {
+    opts.signal.addEventListener("abort", () => {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      reject(err);
+    });
+  });
+  elementsById.get("compare-form").dispatchEvent({ type: "submit" });
+  assert.strictEqual(elementsById.get("state-loading").classList.contains("hidden"), false);
+  elementsById.get("btn-cancel-compare").click();
+  await flush();
+  assert.strictEqual(elementsById.get("state-loading").classList.contains("hidden"), true);
+  assert.strictEqual(elementsById.get("state-empty").classList.contains("hidden"), false);
+  assert.strictEqual(elementsById.get("state-error").classList.contains("hidden"), true);
+  assert.strictEqual(elementsById.get("btn-compare").disabled, false);
+
+  // === D. Backend HTTP Error, Retry Recovery & Network Error ===
+  let attempt = 0;
+  compareHandler = async () => {
+    attempt += 1;
+    if (attempt === 1) {
+      return {
+        ok: false,
+        status: 422,
+        json: async () => ({ error_code: "ENCRYPTED_PDF", detail: "PDF locked" }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => makeBaseReport({
+        verdict: "SAFE_EXACT_MATCH",
+        verdict_summary: "Hai văn bản khớp hoàn toàn.",
+      }),
+    };
+  };
+  elementsById.get("compare-form").dispatchEvent({ type: "submit" });
+  await flush();
+  assert.strictEqual(elementsById.get("state-error").classList.contains("hidden"), false);
+  assert.strictEqual(elementsById.get("error-code-badge").textContent, "ENCRYPTED_PDF");
+  assert.ok(elementsById.get("error-message").textContent.includes("mật khẩu"));
+  assert.strictEqual(elementsById.get("error-detail").textContent, "PDF locked");
+
+  // Retry succeeds -> SAFE_EXACT_MATCH report
+  elementsById.get("btn-retry").click();
+  await flush();
+  assert.strictEqual(elementsById.get("report-workspace").classList.contains("hidden"), false);
+  assert.strictEqual(elementsById.get("verdict-label").textContent, "Khớp hoàn toàn — không phát hiện thay đổi");
+  assert.strictEqual(elementsById.get("stat-similarity-value").textContent, "100%");
+  assert.strictEqual(elementsById.get("risk-dist-bar").classList.contains("hidden"), true);
+  assert.ok(elementsById.get("changes-list").querySelector(".empty-box-safe"));
+
+  // Cancel while previous report exists -> restores report-workspace cleanly
+  compareHandler = (opts) => new Promise((_resolve, reject) => {
+    opts.signal.addEventListener("abort", () => {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      reject(err);
+    });
+  });
+  elementsById.get("btn-expand-upload").click();
+  elementsById.get("compare-form").dispatchEvent({ type: "submit" });
+  elementsById.get("btn-cancel-compare").click();
+  await flush();
+  assert.strictEqual(elementsById.get("report-workspace").classList.contains("hidden"), false);
+  assert.strictEqual(elementsById.get("state-error").classList.contains("hidden"), true);
+
+  // On-demand verdict downgrade when SAFE_EXACT_MATCH finds visual diff
+  visualHandler = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      page_original: 1,
+      page_modified: 1,
+      diff_pixel_ratio: 2.345,
+      has_visual_diff: true,
+      size_mismatch: false,
+      width: 595,
+      height: 842,
+      diff_boxes: [{ x0: 0.2, y0: 0.3, x1: 0.4, y1: 0.35 }],
+      original_png_b64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      modified_png_b64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      diff_png_b64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      pixel_exact_match: false,
+    }),
+  });
+  const safeWithPage = makeBaseReport({
+    verdict: "SAFE_EXACT_MATCH",
+    metadata: Object.assign(makeBaseReport({}).metadata, {
+      checks: Object.assign(makeBaseReport({}).metadata.checks, { visual_status: "disabled", visual_exact_match: null }),
+    }),
+    page_diffs: [{ slot_index: 0, page_original: 1, page_modified: 1, status: "matched", strict_similarity: 100, normalized_similarity: 100, exact_match: true, change_count: 0, deleted_chars: 0, inserted_chars: 0, inline_tokens: [] }],
+  });
+  compareHandler = async () => ({ ok: true, status: 200, json: async () => safeWithPage });
+  elementsById.get("compare-form").dispatchEvent({ type: "submit" });
+  await flush();
+  elementsById.get("tab-visual").click();
+  elementsById.get("btn-load-visual-page").click();
+  await flush();
+  assert.ok(elementsById.get("verdict-banner").classList.contains("verdict-review"), "SAFE_EXACT_MATCH must downgrade to REVIEW_REQUIRED on visual diff");
+  assert.strictEqual(elementsById.get("warnings-banner").classList.contains("hidden"), false);
+
+  // === E. XSS Payload Safety, Invalid Base64 Rejection, Diff Box Clamping & Risk Bar ===
+  const xssStr = '<img src=x onerror=alert(1)><script>alert(1)</script>';
+  const validPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const xssAndEdgeReport = makeBaseReport({
+    verdict: "HIGH_RISK_ALERT",
+    verdict_summary: xssStr,
+    metadata: Object.assign(makeBaseReport({}).metadata, {
+      original_filename: xssStr + ".docx",
+      modified_filename: "b_" + xssStr + ".pdf",
+      comparison_mode: "docx_via_pdf",
+      original_format: "docx",
+      docx_converter_engine: "libreoffice",
+      warnings: [xssStr],
+      checks: Object.assign(makeBaseReport({}).metadata.checks, {
+        ocr_complete: false,
+        page_sizes_match: null,
+      }),
+    }),
+    risk_summary: { critical: 1, high: 1, medium: 1, low: 1000, anomaly_count: 10, total_changes: 1003 },
+    page_diffs: [
+      {
+        slot_index: 0,
+        page_original: null,
+        page_modified: 1,
+        status: "modified",
+        strict_similarity: 92,
+        normalized_similarity: 94,
+        exact_match: false,
+        change_count: 3,
+        deleted_chars: 12,
+        inserted_chars: 15,
+        inline_tokens: [
+          { op: "equal", text: "Gia tri 5" },
+          { op: "delete", text: "0" },
+          { op: "insert", text: "5" },
+          { op: "equal", text: "0.000.000.\n" },
+          { op: "delete", text: "Dong A1\nDong A2" },
+          { op: "insert", text: "Dong B1" },
+          { op: "equal", text: "\nKet thuc." },
+        ],
+      },
+    ],
+    changes: [
+      {
+        id: "chg-0001", page_original: null, page_modified: 1, change_type: "replace",
+        original_text: "0", modified_text: "5",
+        context_before: "Gia tri 5", context_after: "0.000.000. Dieu 2",
+        deleted_chars: 1, inserted_chars: 1,
+        tokens: [{ op: "delete", text: "0" }, { op: "insert", text: "5" }],
+        risk_level: "critical", risk_codes: ["FINANCIAL"], risk_reasons: [xssStr],
+      },
+      {
+        id: "chg-0002", page_original: null, page_modified: 1, change_type: "delete",
+        original_text: "Dieu khoan bi xoa hoan toan", modified_text: "",
+        context_before: "Truoc", context_after: "Sau",
+        deleted_chars: 26, inserted_chars: 0,
+        tokens: [{ op: "delete", text: "Dieu khoan bi xoa hoan toan" }],
+        risk_level: "high", risk_codes: [], risk_reasons: ["Xoa dieu khoan"],
+      },
+      {
+        id: "chg-0003", page_original: null, page_modified: 1, change_type: "page_removed",
+        original_text: xssStr, modified_text: "",
+        context_before: "", context_after: "",
+        deleted_chars: xssStr.length, inserted_chars: 0,
+        tokens: [],
+        risk_level: "medium", risk_codes: [], risk_reasons: ["Xoa trang"],
+      },
+    ],
+    anomalies: [
+      "white_or_camouflaged_text",
+      "tiny_font_text",
+      "off_page_text",
+      "invisible_render_mode",
+      "invisible_unicode",
+      "bidi_override",
+      "homoglyph_char",
+      "docx_vanished_text",
+      "docx_track_changes",
+      "docx_hidden_comment",
+    ].map((t, idx) => ({
+      id: "anom-" + String(idx + 1).padStart(4, "0"),
+      document_side: idx >= 7 ? "original" : "modified",
+      page_num: 1,
+      anomaly_type: t,
+      risk_level: "high",
+      description: xssStr + " " + t,
+      snippet: "Text\u200C\u200D\uFEFF\u2066" + xssStr,
+      codepoints: ["U+200C", "U+200D"],
+      bbox: [10, 20, 30, 40],
+    })),
+    visual_pages: [
+      {
+        page_original: 1, page_modified: 1, diff_pixel_ratio: 1.5, has_visual_diff: true,
+        size_mismatch: false, width: 400, height: 600,
+        diff_boxes: [
+          { x0: 0.8, y0: 0.9, x1: 0.2, y1: 0.3 },        // reversed -> x=200, y=300, w=600, h=600
+          [-0.5, -0.2, 1.5, 1.2],                         // clamped -> x=0, y=0, w=1000, h=1000
+          [0.5, 0.5, 0.5001, 0.5001],                     // tiny -> w>=4, h>=4
+          { x0: Infinity, y0: 0, x1: 1, y1: 1 },          // rejected
+          null,
+        ],
+        original_png_b64: validPng,
+        modified_png_b64: "invalid!base64<script>",       // rejected by BASE64_RE
+        diff_png_b64: "bad=padding=",                   // rejected by BASE64_RE
+        pixel_exact_match: false,
+      },
+    ],
+  });
+
+  compareHandler = async () => ({ ok: true, status: 200, json: async () => xssAndEdgeReport });
+  selectFiles(
+    { name: xssStr + ".docx", size: 1024, type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+    { name: "b_" + xssStr + ".pdf", size: 1024, type: "application/pdf" }
+  );
+  elementsById.get("compare-form").dispatchEvent({ type: "submit" });
+  await flush();
+
+  // XSS check: zero <script> elements injected into DOM; malicious strings exist as textContent
+  assert.strictEqual(mockDocument.querySelectorAll("script").length, 0);
+  assert.strictEqual(elementsById.get("header-orig-name").textContent, xssStr + ".docx");
+  assert.strictEqual(elementsById.get("verdict-summary").textContent, xssStr);
+  assert.ok(elementsById.get("warnings-list").textContent.includes(xssStr));
+
+  // Incomplete check (ocr_complete: false) auto-opens tech drawer
+  assert.strictEqual(elementsById.get("verdict-tech-details").classList.contains("hidden"), false);
+
+  // Risk bar extreme skew {1,1,1,1000} sums to 100 and all 4 segments >= 1%
+  const skewPcts = ["critical", "high", "medium", "low"].map((k) =>
+    Number(elementsById.get("risk-seg-" + k).getAttribute("data-pct"))
+  );
+  assert.strictEqual(skewPcts.reduce((a, b) => a + b, 0), 100);
+  assert.ok(skewPcts.every((p) => p >= 1));
+
+  // Sentence period excluded in two-tier boundary expansion ("500.000.000" -> not swallowing ". Dieu 2")
+  const detailOrigDel = elementsById.get("change-detail-body").querySelector(".change-side-orig").querySelectorAll(".diff-del").map((n) => n.textContent);
+  assert.deepStrictEqual(detailOrigDel, ["5", "0.000.000"]);
+
+  // Pure delete & page_removed in Tab 1 detail -> 2-column aligned comparison (A deleted content <-> B empty slot)
+  elementsById.get("btn-detail-next").click();
+  const delDetailBody = elementsById.get("change-detail-body");
+  assert.ok(delDetailBody.querySelector(".change-pair-grid"), "Direct Compare: delete renders 2-column aligned grid");
+  assert.ok(delDetailBody.querySelector(".change-side-orig").querySelector(".diff-del"), "Direct Compare: short delete shows inline <del> on side A");
+  assert.ok(delDetailBody.querySelector(".change-side-mod").querySelector(".compare-empty-slot"), "Direct Compare: delete shows dashed empty slot on side B");
+  assert.ok(delDetailBody.textContent.includes("− Xoá 26 ký tự"));
+
+  // ArrowDown / ArrowUp / J / K keyboard navigation & Tablist ArrowRight/ArrowLeft/Home/End
+  mockDocument.activeElement = null;
+  mockDocument.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+  assert.strictEqual(elementsById.get("detail-nav-counter").textContent, "3 / 3");
+  mockDocument.dispatchEvent({ type: "keydown", key: "ArrowUp" });
+  assert.strictEqual(elementsById.get("detail-nav-counter").textContent, "2 / 3");
+  // Ignored when ctrlKey pressed or inside SELECT/TEXTAREA
+  mockDocument.dispatchEvent({ type: "keydown", key: "ArrowDown", ctrlKey: true });
+  assert.strictEqual(elementsById.get("detail-nav-counter").textContent, "2 / 3");
+  mockDocument.activeElement = elementsById.get("filter-change-page");
+  mockDocument.dispatchEvent({ type: "keydown", key: "j" });
+  assert.strictEqual(elementsById.get("detail-nav-counter").textContent, "2 / 3");
+  mockDocument.activeElement = null;
+
+  // Risk legend quick jump button
+  mockDocument.querySelector('[data-jump-risk="medium"]').click();
+  assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 1);
+
+  // Tablist keyboard navigation (3 tabs: tab-changes <-> tab-visual <-> tab-anomalies)
+  elementsById.get("tab-changes").dispatchEvent({ type: "keydown", key: "ArrowRight" });
+  assert.strictEqual(elementsById.get("tab-visual").classList.contains("is-active"), true);
+  elementsById.get("tab-visual").dispatchEvent({ type: "keydown", key: "End" });
+  assert.strictEqual(elementsById.get("tab-anomalies").classList.contains("is-active"), true);
+  elementsById.get("tab-anomalies").dispatchEvent({ type: "keydown", key: "Home" });
+  assert.strictEqual(elementsById.get("tab-changes").classList.contains("is-active"), true);
+  elementsById.get("tab-changes").dispatchEvent({ type: "keydown", key: "ArrowLeft" });
+  assert.strictEqual(elementsById.get("tab-anomalies").classList.contains("is-active"), true);
+
+  // Tab Anomalies: all 10 AnomalyTypes + side filter + empty filter state + prev/next boundaries
+  const anomItems = elementsById.get("anomalies-list").querySelectorAll(".anomaly-item-btn");
+  assert.strictEqual(anomItems.length, 10);
+  assert.strictEqual(elementsById.get("btn-anomaly-prev").disabled, true);
+  assert.strictEqual(elementsById.get("btn-anomaly-next").disabled, false);
+  // None should fall back to raw enum key as title
+  for (let i = 0; i < 10; i += 1) {
+    const title = elementsById.get("anomaly-detail-title").textContent;
+    assert.ok(!/^[a-z_]+$/.test(title), "Anomaly title fell back to raw enum: " + title);
+    if (i < 9) elementsById.get("btn-anomaly-next").click();
+  }
+  assert.strictEqual(elementsById.get("btn-anomaly-next").disabled, true);
+  elementsById.get("filter-anomaly-side").value = "original";
+  elementsById.get("filter-anomaly-side").dispatchEvent({ type: "change" });
+  assert.strictEqual(elementsById.get("anomalies-list").querySelectorAll(".anomaly-item-btn").length, 3);
+  elementsById.get("filter-anomaly-type").value = "invisible_unicode";
+  elementsById.get("filter-anomaly-type").dispatchEvent({ type: "change" });
+  assert.strictEqual(elementsById.get("anomalies-list").querySelectorAll(".anomaly-item-btn").length, 0);
+  assert.ok(elementsById.get("anomalies-list").querySelector(".empty-box"));
+
+  // Tab Visual: Word hybrid docx_via_pdf + default Overlay fallback when diff_png_b64 invalid + BASE64_RE rejection + SVG clamping + Escape/Backdrop Modal
+  elementsById.get("tab-visual").click();
+  assert.strictEqual(elementsById.get("visual-layout-group").classList.contains("hidden"), false, "docx_via_pdf keeps layout controls visible");
+  assert.strictEqual(elementsById.get("btn-visual-layout-overlay").getAttribute("aria-pressed"), "true", "Visual tab defaults to Chồng lớp (overlay)");
+  const visualImgs = elementsById.get("visual-stage").querySelectorAll("img");
+  assert.strictEqual(visualImgs.length, 1, "Invalid base64 modified & diff PNGs must be rejected by BASE64_RE and fallback to valid origSrc");
+  assert.ok(elementsById.get("visual-stage").textContent.includes("A · Word đã chuyển sang PDF"));
+  const svgRects = elementsById.get("visual-stage").querySelectorAll(".visual-bbox-rect");
+  assert.strictEqual(svgRects.length, 3, "Only 3 valid diff_boxes rendered");
+  assert.strictEqual(svgRects[0].getAttribute("x"), "200");
+  assert.strictEqual(svgRects[0].getAttribute("y"), "300");
+  assert.strictEqual(svgRects[0].getAttribute("width"), "600");
+  assert.strictEqual(svgRects[0].getAttribute("height"), "600");
+  assert.strictEqual(svgRects[1].getAttribute("x"), "0");
+  assert.strictEqual(svgRects[1].getAttribute("width"), "1000");
+  assert.strictEqual(svgRects[2].getAttribute("width"), "4");
+
+  // Keyboard Enter/Space on SVG rect toggles .bx-sel
+  svgRects[0].dispatchEvent({ type: "keydown", key: "Enter" });
+  assert.strictEqual(svgRects[0].classList.contains("bx-sel"), true);
+  svgRects[0].dispatchEvent({ type: "keydown", key: " " });
+  assert.strictEqual(svgRects[0].classList.contains("bx-sel"), false);
+
+  // Modal open via "Phóng to" button, J/K ignored while open, close via Escape & Backdrop
+  const zoomOpenBtn = elementsById.get("visual-stage").querySelector('[aria-label^="Phóng to "]');
+  zoomOpenBtn.focus();
+  zoomOpenBtn.click();
+  assert.strictEqual(elementsById.get("image-modal").classList.contains("hidden"), false);
+  assert.strictEqual(mockDocument.activeElement, elementsById.get("btn-close-modal"));
+  mockDocument.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.strictEqual(elementsById.get("image-modal").classList.contains("hidden"), true);
+  assert.strictEqual(elementsById.get("image-modal-img").getAttribute("src"), null);
+  assert.strictEqual(mockDocument.activeElement, zoomOpenBtn);
+
+  zoomOpenBtn.click();
+  elementsById.get("image-modal-backdrop").click();
+  assert.strictEqual(elementsById.get("image-modal").classList.contains("hidden"), true);
+
+  // On-demand visual error handling
+  visualHandler = async () => ({
+    ok: false,
+    status: 504,
+    json: async () => ({ error_code: "PDF_TIMEOUT", detail: "Timeout" }),
+  });
+  elementsById.get("btn-load-visual-page").click();
+  await flush();
+  assert.ok(elementsById.get("visual-stage").querySelector(".warning-banner").textContent.includes("vượt quá thời gian"));
+
+  // HTML & JSON Exports (including Content-Disposition filename sanitization)
+  elementsById.get("btn-download-html").click();
+  await flush();
+  assert.strictEqual(htmlReportBodies.length, 1);
+  assert.strictEqual(downloadedLinks[0].download, ".._bao-cao_xss.html");
+  assert.strictEqual(revokedBlobUrls.length, 1);
+
+  elementsById.get("btn-download-json").click();
+  assert.strictEqual(downloadedLinks[1].download, "bao-cao-doi-chieu-pdf.json");
+  assert.strictEqual(revokedBlobUrls.length, 2);
+
+  // === F. Pagination Step-Through Beyond Index 50 ===
+  const sixtyChanges = Array.from({ length: 60 }, (_, idx) => ({
+    id: "chg-" + String(idx + 1).padStart(4, "0"),
+    page_original: 1, page_modified: 1, change_type: "replace",
+    original_text: "a" + idx, modified_text: "b" + idx, context_before: "", context_after: "",
+    deleted_chars: 2, inserted_chars: 2, tokens: [], risk_level: "low", risk_codes: [], risk_reasons: [],
+  }));
+  compareHandler = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => makeBaseReport({
+      page_diffs: [{ slot_index: 0, page_original: 1, page_modified: 1, status: "modified", strict_similarity: 80, normalized_similarity: 80, exact_match: false, change_count: 60, deleted_chars: 120, inserted_chars: 120, inline_tokens: [] }],
+      changes: sixtyChanges,
+    }),
+  });
+  elementsById.get("compare-form").dispatchEvent({ type: "submit" });
+  await flush();
+  assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 50);
+  for (let s = 0; s < 50; s += 1) {
+    elementsById.get("btn-detail-next").click();
+  }
+  assert.strictEqual(elementsById.get("detail-nav-counter").textContent, "51 / 60");
+  assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 60, "Stepping past batch boundary auto-expands list");
+
+  // Network error on submit
+  compareHandler = async () => { throw new TypeError("Failed to fetch"); };
+  elementsById.get("compare-form").dispatchEvent({ type: "submit" });
+  await flush();
+  assert.strictEqual(elementsById.get("error-code-badge").textContent, "NETWORK_ERROR");
+
+  console.log("ALL_COMPREHENSIVE_VM_TESTS_PASSED");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    runner_script = tmp_path / "comprehensive_vm_runner.cjs"
+    runner_script.write_text(node_script, encoding="utf-8")
+    proc = subprocess.run(
+        [node_bin, str(runner_script), str(INDEX_HTML), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"Comprehensive Node VM runtime tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "ALL_COMPREHENSIVE_VM_TESTS_PASSED" in proc.stdout
+

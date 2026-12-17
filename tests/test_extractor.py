@@ -1876,3 +1876,200 @@ class TestRealWorldContractExtractionFixes:
         rep_b = ComparisonService().compare_bytes(data_mixed, data_mixed, ocr_mode="off", visual_dpi=72)
         assert any("/Outlines /Dest" in item for item in rep_b.metadata.checks.unverified_interactive_content)
         assert rep_b.verdict is Verdict.REVIEW_REQUIRED
+
+
+class TestSameBaselineFormLeaderMerging:
+    """Regression tests for FIX-DOTS: merging split tab-leader form lines on the same baseline."""
+
+    def test_is_leader_fragment_text_recognizes_leaders_and_rejects_text(self) -> None:
+        is_leader = extractor_module._is_leader_fragment_text
+        assert is_leader(".......") is True
+        assert is_leader(" . . . . ") is True
+        assert is_leader("______") is True
+        assert is_leader("———") is True
+        assert is_leader("–––") is True
+        assert is_leader("---") is True
+        assert is_leader("………") is True
+        assert is_leader("..") is False
+        assert is_leader("  ") is False
+        assert is_leader("") is False
+        assert is_leader("abc....") is False
+        assert is_leader("1.2.3.") is False
+
+    def test_form_line_with_dot_leader_drawn_last_and_slight_font_diff_merges_left_to_right(self) -> None:
+        from conftest import _register_page_font
+
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=595.0, height=842.0)
+            uni_font = _register_page_font(page)
+            page.insert_text((50.0, 80.0), "ĐƠN XIN XÁC NHẬN", fontname=uni_font, fontsize=12.0)
+
+            # Line 1: draw left text, then right text, then dots LAST in stream with slightly smaller size/different font
+            # so bbox[1] (ascender top) differs while baseline origin_y stays on the same form line.
+            left_text = "Tên tôi là: Lê Chí Quốc Hùng"
+            dots_text = "......."
+            right_text = "Sinh ngày 29 / 03 / 2002"
+            page.insert_text((50.0, 120.0), left_text, fontname=uni_font, fontsize=12.0)
+            # Measure actual rendered bbox of left text from text dict to place dots cleanly after it.
+            left_x1 = max(
+                float(s["bbox"][2])
+                for b in page.get_text("dict")["blocks"]
+                if b.get("type") == 0
+                for ln in b.get("lines", ())
+                for s in ln.get("spans", ())
+                if "Lê Chí Quốc Hùng" in s.get("text", "")
+            )
+            dots_x0 = left_x1 + 1.5
+            # Draw right text BEFORE dots (content-stream inversion).
+            dots_width = pymupdf.get_text_length(dots_text, fontname="times-roman", fontsize=11.0)
+            right_x0 = dots_x0 + dots_width + 2.0
+            page.insert_text((right_x0, 120.0), right_text, fontname=uni_font, fontsize=12.0)
+            page.insert_text((dots_x0, 120.4), dots_text, fontname="tiro", fontsize=11.0)
+
+            page.insert_text((50.0, 150.0), "Địa chỉ: TP. Hồ Chí Minh", fontname=uni_font, fontsize=12.0)
+            data = pdf.tobytes()
+
+        extracted = extract_document(data, filename="form_dots.pdf", ocr_mode=OcrMode.OFF)
+        lines = extracted.pages[0].raw_text.splitlines()
+        assert lines == [
+            "ĐƠN XIN XÁC NHẬN",
+            "Tên tôi là: Lê Chí Quốc Hùng.......Sinh ngày 29 / 03 / 2002",
+            "Địa chỉ: TP. Hồ Chí Minh",
+        ]
+
+    def test_two_column_same_y_lines_are_not_merged(self) -> None:
+        # Both direct helper call and full PDF extraction must keep parallel columns separate.
+        synthetic = [
+            extractor_module._ExtractedLine(
+                text="DAI DIEN BEN A",
+                bbox=(110.0, 170.0, 205.0, 182.0),
+                origin_y=180.0,
+                size=11.0,
+                fragments=[
+                    extractor_module._SpanFragment("DAI DIEN BEN A", (110.0, 170.0, 205.0, 182.0), 180.0, 11.0, "helv", 0)
+                ],
+                order_index=0,
+            ),
+            extractor_module._ExtractedLine(
+                text="DAI DIEN BEN B",
+                bbox=(370.0, 170.0, 465.0, 182.0),
+                origin_y=180.0,
+                size=11.0,
+                fragments=[
+                    extractor_module._SpanFragment("DAI DIEN BEN B", (370.0, 170.0, 465.0, 182.0), 180.0, 11.0, "helv", 1)
+                ],
+                order_index=1,
+            ),
+            extractor_module._ExtractedLine(
+                text="Ong/ TRAN TRI QUOC",
+                bbox=(110.0, 255.0, 230.0, 267.0),
+                origin_y=265.0,
+                size=11.0,
+                fragments=[
+                    extractor_module._SpanFragment("Ong/ TRAN TRI QUOC", (110.0, 255.0, 230.0, 267.0), 265.0, 11.0, "helv", 2)
+                ],
+                order_index=2,
+            ),
+            extractor_module._ExtractedLine(
+                text="Ong/ NGUYEN HUU KHOA",
+                bbox=(370.0, 255.0, 505.0, 267.0),
+                origin_y=265.0,
+                size=11.0,
+                fragments=[
+                    extractor_module._SpanFragment("Ong/ NGUYEN HUU KHOA", (370.0, 255.0, 505.0, 267.0), 265.0, 11.0, "helv", 3)
+                ],
+                order_index=3,
+            ),
+        ]
+        merged = extractor_module._merge_same_baseline_form_lines(synthetic, 595.0, 842.0)
+        assert [line.text for line in merged] == [
+            "DAI DIEN BEN A",
+            "DAI DIEN BEN B",
+            "Ong/ TRAN TRI QUOC",
+            "Ong/ NGUYEN HUU KHOA",
+        ]
+
+        # Forensic guards: off-page, tiny font (< 4pt), large font ratio (> 1.8), and overlapping text must not merge.
+        forensic_lines = [
+            extractor_module._ExtractedLine(
+                text="Main text",
+                bbox=(50.0, 90.0, 120.0, 102.0),
+                origin_y=100.0,
+                size=11.0,
+                fragments=[],
+                order_index=0,
+            ),
+            extractor_module._ExtractedLine(
+                text="Overlaid text",
+                bbox=(55.0, 90.0, 125.0, 102.0),
+                origin_y=100.0,
+                size=11.0,
+                fragments=[],
+                order_index=1,
+            ),
+            extractor_module._ExtractedLine(
+                text=".......",
+                bbox=(121.0, 96.0, 150.0, 100.0),
+                origin_y=100.0,
+                size=2.0,
+                fragments=[],
+                order_index=2,
+            ),
+            extractor_module._ExtractedLine(
+                text="Offpage",
+                bbox=(700.0, 90.0, 760.0, 102.0),
+                origin_y=100.0,
+                size=11.0,
+                fragments=[],
+                order_index=3,
+            ),
+        ]
+        merged_forensic = extractor_module._merge_same_baseline_form_lines(forensic_lines, 595.0, 842.0)
+        assert len(merged_forensic) == 4
+
+    def test_bordered_table_cell_merges_dot_leader_within_cell_only(self) -> None:
+        from conftest import _register_page_font
+
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=595.0, height=842.0)
+            uni_font = _register_page_font(page)
+
+            # Draw a 2x2 bordered table.
+            col_xs = [50.0, 120.0, 540.0]
+            row_ys = [80.0, 120.0, 180.0]
+            for y in row_ys:
+                page.draw_line((col_xs[0], y), (col_xs[-1], y), color=(0, 0, 0), width=1.0)
+            for x in col_xs:
+                page.draw_line((x, row_ys[0]), (x, row_ys[-1]), color=(0, 0, 0), width=1.0)
+
+            # Row 0: headers
+            page.insert_text((60.0, 105.0), "STT", fontname=uni_font, fontsize=11.0)
+            page.insert_text((130.0, 105.0), "Thông tin cá nhân", fontname=uni_font, fontsize=11.0)
+
+            # Row 1: cell (1, 0) has "01"; cell (1, 1) has dot-leader form line with dots drawn last.
+            page.insert_text((60.0, 155.0), "01", fontname=uni_font, fontsize=11.0)
+            page.insert_text((130.0, 155.0), "Họ tên: Lê Chí Quốc Hùng", fontname=uni_font, fontsize=11.0)
+            left_x1 = max(
+                float(s["bbox"][2])
+                for b in page.get_text("dict")["blocks"]
+                if b.get("type") == 0
+                for ln in b.get("lines", ())
+                for s in ln.get("spans", ())
+                if "Họ tên:" in s.get("text", "")
+            )
+            dots_x0 = left_x1 + 1.5
+            dots_text = "......."
+            dots_w = pymupdf.get_text_length(dots_text, fontname="times-roman", fontsize=11.0)
+            page.insert_text((dots_x0 + dots_w + 2.0, 155.0), "Sinh ngày 29/03/2002", fontname=uni_font, fontsize=11.0)
+            page.insert_text((dots_x0, 155.0), dots_text, fontname="tiro", fontsize=11.0)
+
+            data = pdf.tobytes()
+
+        extracted = extract_document(data, filename="table_dots.pdf", ocr_mode=OcrMode.OFF)
+        lines = extracted.pages[0].raw_text.splitlines()
+        assert lines == [
+            "STT",
+            "Thông tin cá nhân",
+            "01",
+            "Họ tên: Lê Chí Quốc Hùng.......Sinh ngày 29/03/2002",
+        ]

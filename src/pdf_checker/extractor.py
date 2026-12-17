@@ -843,7 +843,201 @@ def _remerge_split_vietnamese_lines(lines: list[_ExtractedLine]) -> list[_Extrac
     if not changed:
         return lines
 
-    rebuilt.sort(key=lambda item: (item.order_index, round(item.bbox[1], 1), item.bbox[0]))
+    rebuilt.sort(key=lambda item: (item.order_index, round(item.origin_y, 1), item.bbox[0]))
+    for new_idx, line in enumerate(rebuilt):
+        line.order_index = new_idx
+    return rebuilt
+
+
+_LEADER_CHARS: frozenset[str] = frozenset("._…-–—")
+
+
+def _is_leader_fragment_text(text: str) -> bool:
+    """Return True if text consists solely of repeated leader chars (>= 3) and whitespace."""
+    if not text:
+        return False
+    leader_count = 0
+    for ch in text:
+        if ch in _LEADER_CHARS:
+            leader_count += 1
+        elif ch.isspace():
+            continue
+        else:
+            return False
+    return leader_count >= 3
+
+
+def _has_leader_boundary(left_text: str, right_text: str) -> bool:
+    """Return True if either side is a leader fragment or ends/starts with a >= 3 leader run."""
+    if _is_leader_fragment_text(left_text) or _is_leader_fragment_text(right_text):
+        return True
+    trailing = 0
+    for ch in reversed(left_text.rstrip()):
+        if ch in _LEADER_CHARS:
+            trailing += 1
+            if trailing >= 3:
+                return True
+        else:
+            break
+    leading = 0
+    for ch in right_text.lstrip():
+        if ch in _LEADER_CHARS:
+            leading += 1
+            if leading >= 3:
+                return True
+        else:
+            break
+    return False
+
+
+def _merge_same_baseline_form_lines(
+    lines: list[_ExtractedLine],
+    page_width: float,
+    page_height: float,
+) -> list[_ExtractedLine]:
+    """Re-merge same-baseline form line fragments (including dot/dash leaders) in L->R order."""
+    if len(lines) < 2:
+        return lines
+
+    eligible_indices: list[int] = []
+    passthrough_lines: list[_ExtractedLine] = []
+
+    for idx, line in enumerate(lines):
+        is_non_empty = bool(line.text.strip())
+        is_finite = all(math.isfinite(c) for c in line.bbox) and math.isfinite(line.origin_y)
+        in_x = page_width <= 0.0 or (line.bbox[2] > 0.0 and line.bbox[0] < page_width)
+        in_y = page_height <= 0.0 or (line.bbox[3] > 0.0 and line.bbox[1] < page_height)
+        is_normal_size = line.size >= 4.0
+        if is_non_empty and is_finite and in_x and in_y and is_normal_size:
+            eligible_indices.append(idx)
+        else:
+            passthrough_lines.append(line)
+
+    if len(eligible_indices) < 2:
+        return lines
+
+    sorted_indices = sorted(
+        eligible_indices,
+        key=lambda idx: (lines[idx].origin_y, lines[idx].bbox[0], lines[idx].order_index, idx),
+    )
+
+    clusters: list[list[int]] = []
+    for idx in sorted_indices:
+        line = lines[idx]
+        if not clusters:
+            clusters.append([idx])
+            continue
+        anchor = lines[clusters[-1][0]]
+        min_size = min(anchor.size, line.size)
+        tol = max(1.5, 0.22 * min_size)
+        if abs(line.origin_y - anchor.origin_y) <= tol:
+            clusters[-1].append(idx)
+        else:
+            clusters.append([idx])
+
+    rebuilt: list[_ExtractedLine] = list(passthrough_lines)
+    changed = False
+
+    for cluster in clusters:
+        if len(cluster) < 2:
+            rebuilt.append(lines[cluster[0]])
+            continue
+
+        cluster_lines = sorted(
+            (lines[idx] for idx in cluster),
+            key=lambda item: (item.bbox[0], item.bbox[2], item.order_index),
+        )
+
+        runs: list[list[_ExtractedLine]] = []
+        run_max_x1 = 0.0
+        for curr in cluster_lines:
+            if not runs:
+                runs.append([curr])
+                run_max_x1 = curr.bbox[2]
+                continue
+
+            prev = runs[-1][-1]
+            min_s = min(prev.size, curr.size)
+            max_s = max(prev.size, curr.size)
+            gap = curr.bbox[0] - run_max_x1
+
+            is_leader_edge = _has_leader_boundary(prev.text, curr.text)
+            leader_max_gap = min(max(24.0, 2.0 * min_s), max(28.0, 0.045 * page_width))
+            non_leader_max_gap = max(8.0, 0.7 * min_s)
+            max_gap = leader_max_gap if is_leader_edge else non_leader_max_gap
+
+            can_merge = (
+                min_s > 0.0
+                and (max_s / min_s) <= 1.8
+                and gap >= -max(2.0, 0.25 * min_s)
+                and gap <= max_gap
+            )
+            if can_merge:
+                runs[-1].append(curr)
+                run_max_x1 = max(run_max_x1, curr.bbox[2])
+            else:
+                runs.append([curr])
+                run_max_x1 = curr.bbox[2]
+
+        if not any(len(run) > 1 for run in runs):
+            rebuilt.extend(lines[idx] for idx in sorted(cluster))
+            continue
+
+        changed = True
+        for run in runs:
+            if len(run) == 1:
+                rebuilt.append(run[0])
+                continue
+
+            parts: list[str] = [run[0].text]
+            prev_seg = run[0]
+            prev_max_x1 = run[0].bbox[2]
+            for curr_seg in run[1:]:
+                gap = curr_seg.bbox[0] - prev_max_x1
+                min_s = min(prev_seg.size, curr_seg.size)
+                left_text = prev_seg.text
+                right_text = curr_seg.text
+                has_edge_ws = (
+                    (bool(left_text) and left_text[-1].isspace())
+                    or (bool(right_text) and right_text[0].isspace())
+                )
+                if not has_edge_ws:
+                    if _has_leader_boundary(left_text, right_text):
+                        if gap >= max(5.0, 0.45 * min_s):
+                            parts.append(" ")
+                    elif gap >= max(1.8, 0.18 * min_s):
+                        parts.append(" ")
+                parts.append(right_text)
+                prev_seg = curr_seg
+                prev_max_x1 = max(prev_max_x1, curr_seg.bbox[2])
+
+            merged_frags = [frag for item in run for frag in item.fragments]
+            rx0 = min(item.bbox[0] for item in run)
+            ry0 = min(item.bbox[1] for item in run)
+            rx1 = max(item.bbox[2] for item in run)
+            ry1 = max(item.bbox[3] for item in run)
+            avg_origin_y = (
+                sum(frag.origin_y for frag in merged_frags) / len(merged_frags)
+                if merged_frags
+                else sum(item.origin_y for item in run) / len(run)
+            )
+            max_size = max(item.size for item in run)
+            run_min_order = min(item.order_index for item in run)
+            rebuilt.append(
+                _ExtractedLine(
+                    text="".join(parts),
+                    bbox=(rx0, ry0, rx1, ry1),
+                    origin_y=avg_origin_y,
+                    size=max_size,
+                    fragments=merged_frags,
+                    order_index=run_min_order,
+                )
+            )
+
+    if not changed:
+        return lines
+
+    rebuilt.sort(key=lambda item: (item.order_index, round(item.origin_y, 1), item.bbox[0]))
     for new_idx, line in enumerate(rebuilt):
         line.order_index = new_idx
     return rebuilt
@@ -1020,11 +1214,11 @@ def _try_order_two_column_slice(
         else:
             right_all.append(line)
 
-    before_all.sort(key=lambda line: (round(line.bbox[1], 1), line.bbox[0], line.order_index))
-    left_all.sort(key=lambda line: (round(line.bbox[1], 1), line.bbox[0], line.order_index))
-    right_all.sort(key=lambda line: (round(line.bbox[1], 1), line.bbox[0], line.order_index))
-    after_all.sort(key=lambda line: (round(line.bbox[1], 1), line.bbox[0], line.order_index))
-    off_page_all.sort(key=lambda line: (round(line.bbox[1], 1), line.bbox[0], line.order_index))
+    before_all.sort(key=lambda line: (round(line.origin_y, 1), line.bbox[0], line.order_index))
+    left_all.sort(key=lambda line: (round(line.origin_y, 1), line.bbox[0], line.order_index))
+    right_all.sort(key=lambda line: (round(line.origin_y, 1), line.bbox[0], line.order_index))
+    after_all.sort(key=lambda line: (round(line.origin_y, 1), line.bbox[0], line.order_index))
+    off_page_all.sort(key=lambda line: (round(line.origin_y, 1), line.bbox[0], line.order_index))
     return [*before_all, *left_all, *right_all, *after_all, *off_page_all]
 
 
@@ -1079,10 +1273,11 @@ def _order_extracted_lines(
     tables = _extract_page_tables(page)
 
     if not tables:
-        ordered = _order_non_table_lines_with_columns(lines, page_width, page_height)
+        merged = _merge_same_baseline_form_lines(lines, page_width, page_height)
+        ordered = _order_non_table_lines_with_columns(merged, page_width, page_height)
         return [line.text for line in ordered]
 
-    table_buckets: list[list[tuple[int, int, float, float, int, str]]] = [[] for _ in tables]
+    table_cell_buckets: list[dict[tuple[int, int], list[_ExtractedLine]]] = [{} for _ in tables]
     non_table_lines: list[_ExtractedLine] = []
     tol = 2.0
 
@@ -1110,9 +1305,7 @@ def _order_extracted_lines(
         unique_cells = {rc for rc, _ in frag_cells}
         if len(unique_cells) <= 1 or len(line.fragments) <= 1:
             row_idx, col_idx = _find_best_table_cell(lcx, lcy, cells)
-            table_buckets[matched_table_idx].append(
-                (row_idx, col_idx, line.bbox[1], line.bbox[0], line.order_index, line.text)
-            )
+            table_cell_buckets[matched_table_idx].setdefault((row_idx, col_idx), []).append(line)
         else:
             grouped: dict[tuple[int, int], list[_SpanFragment]] = {}
             for rc, frag in frag_cells:
@@ -1120,14 +1313,28 @@ def _order_extracted_lines(
             for (row_idx, col_idx), frags in grouped.items():
                 frags.sort(key=lambda item: (item.bbox[0], item.bbox[2]))
                 cell_text = _merge_horizontal_run_fragments(frags)
-                min_y = min(item.bbox[1] for item in frags)
-                min_x = min(item.bbox[0] for item in frags)
-                table_buckets[matched_table_idx].append(
-                    (row_idx, col_idx, min_y, min_x, line.order_index, cell_text)
+                cell_bbox = (
+                    min(item.bbox[0] for item in frags),
+                    min(item.bbox[1] for item in frags),
+                    max(item.bbox[2] for item in frags),
+                    max(item.bbox[3] for item in frags),
+                )
+                cell_origin_y = sum(item.origin_y for item in frags) / len(frags)
+                cell_size = max((item.size for item in frags), default=line.size)
+                table_cell_buckets[matched_table_idx].setdefault((row_idx, col_idx), []).append(
+                    _ExtractedLine(
+                        text=cell_text,
+                        bbox=cell_bbox,
+                        origin_y=cell_origin_y,
+                        size=cell_size,
+                        fragments=frags,
+                        order_index=line.order_index,
+                    )
                 )
 
     # Interleave non-table segments (with 2-column awareness) and table segments vertically.
-    non_table_lines.sort(key=lambda item: (round(item.bbox[1], 1), item.bbox[0], item.order_index))
+    non_table_lines = _merge_same_baseline_form_lines(non_table_lines, page_width, page_height)
+    non_table_lines.sort(key=lambda item: (round(item.origin_y, 1), item.bbox[0], item.order_index))
 
     output_lines: list[str] = []
     nt_cursor = 0
@@ -1141,9 +1348,11 @@ def _order_extracted_lines(
             ordered_before = _order_non_table_lines_with_columns(before_segment, page_width, page_height)
             output_lines.extend(item.text for item in ordered_before)
 
-        bucket = table_buckets[t_idx]
-        bucket.sort(key=lambda item: (item[0], item[1], round(item[2], 1), item[3], item[4]))
-        output_lines.extend(item[5] for item in bucket)
+        cell_map = table_cell_buckets[t_idx]
+        for cell_key in sorted(cell_map):
+            cell_lines = _merge_same_baseline_form_lines(cell_map[cell_key], page_width, page_height)
+            cell_lines.sort(key=lambda item: (round(item.origin_y, 1), item.bbox[0], item.order_index))
+            output_lines.extend(item.text for item in cell_lines)
 
     if nt_cursor < len(non_table_lines):
         after_segment = non_table_lines[nt_cursor:]

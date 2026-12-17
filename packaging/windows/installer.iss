@@ -8,13 +8,13 @@
 ;   - tesseract\         (bundled Tesseract OCR engine, vie+eng tessdata & licenses)
 ;
 ; Compile via:
-;   ISCC.exe /DMyAppVersion=0.1.0 packaging\windows\installer.iss
+;   ISCC.exe /DMyAppVersion=0.2.0 packaging\windows\installer.iss
 
 #ifndef MyAppName
   #define MyAppName "Double Check PDF"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.2.0"
 #endif
 #ifndef MyAppPublisher
   #define MyAppPublisher "Double Check PDF"

@@ -1303,3 +1303,67 @@ class TestBugC1AndBugC2Regressions:
         assert result.similarity.normalized_similarity > 90.0
         assert result.page_diffs[0].normalized_similarity > 90.0
         _assert_token_reconstruction(result, doc_a, doc_b)
+
+
+class TestFormDotLeaderDiffRegression:
+    """FIX-DOTS: Replacing text with dot-leaders on one form line must yield exactly 1 DiffChange."""
+
+    @pytest.mark.parametrize("sinh_ngay_shift_pt", [0.0, 1.5, -1.5])
+    def test_replacing_name_with_dot_leaders_yields_single_medium_replace_change(
+        self,
+        sinh_ngay_shift_pt: float,
+    ) -> None:
+        import pymupdf
+        from conftest import _register_page_font
+        from pdf_checker.extractor import extract_document
+        from pdf_checker.models import OcrMode, RiskLevel
+        from pdf_checker.risk_analyzer import analyze_changes
+
+        def _build_form_pdf(*, include_name: bool, right_shift: float = 0.0) -> bytes:
+            with pymupdf.open() as pdf:
+                page = pdf.new_page(width=595.0, height=842.0)
+                uni_font = _register_page_font(page)
+                page.insert_text((50.0, 80.0), "GIẤY ĐĂNG KÝ THÔNG TIN", fontname=uni_font, fontsize=12.0)
+
+                left_text = "Tên tôi là: Lê Chí Quốc Hùng" if include_name else "Tên tôi là: "
+                page.insert_text((50.0, 120.0), left_text, fontname=uni_font, fontsize=12.0)
+                left_x1 = max(
+                    float(s["bbox"][2])
+                    for b in page.get_text("dict")["blocks"]
+                    if b.get("type") == 0
+                    for ln in b.get("lines", ())
+                    for s in ln.get("spans", ())
+                    if "Tên tôi là:" in s.get("text", "")
+                )
+
+                dots_x0 = left_x1 + 1.5
+                right_x0 = 360.0 + right_shift
+                dot_w = pymupdf.get_text_length(".", fontname="times-roman", fontsize=11.0)
+                dot_count = max(7, int((right_x0 - dots_x0 - 2.0) / dot_w))
+                dots_text = "." * dot_count
+
+                # Draw "Sinh ngày ..." BEFORE the dot-leader (exact out-of-order stream scenario).
+                page.insert_text((right_x0, 120.0), "Sinh ngày 29 / 03 / 2002", fontname=uni_font, fontsize=12.0)
+                page.insert_text((dots_x0, 120.0), dots_text, fontname="tiro", fontsize=11.0)
+                page.insert_text((50.0, 150.0), "Địa chỉ thường trú: TP. Hồ Chí Minh", fontname=uni_font, fontsize=12.0)
+                return pdf.tobytes()
+
+        pdf_orig = _build_form_pdf(include_name=True, right_shift=0.0)
+        pdf_mod = _build_form_pdf(include_name=False, right_shift=sinh_ngay_shift_pt)
+
+        doc_orig = extract_document(pdf_orig, filename="Test01.pdf", ocr_mode=OcrMode.OFF)
+        doc_mod = extract_document(pdf_mod, filename="Test02.pdf", ocr_mode=OcrMode.OFF)
+
+        result = compute_diff(doc_orig, doc_mod)
+        classified = analyze_changes(result.changes)
+
+        assert len(result.changes) == 1
+        assert len(classified) == 1
+        chg = classified[0]
+        assert chg.id == "chg-0001"
+        assert chg.change_type == ChangeType.REPLACE
+        assert chg.risk_level == RiskLevel.MEDIUM
+        assert "Lê Chí Quốc Hùng" in chg.original_text
+        assert chg.modified_text and set(chg.modified_text.strip()) == {"."}
+        assert not any(c.risk_level == RiskLevel.LOW for c in classified)
+        _assert_token_reconstruction(result, doc_orig, doc_mod)

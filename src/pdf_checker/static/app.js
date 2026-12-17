@@ -3,6 +3,12 @@
 (function () {
   const MAX_CLIENT_FILE_BYTES = 50 * 1024 * 1024;
   const CHANGES_BATCH_SIZE = 50;
+  const TWO_TIER_MAX_LEN = 200;
+  const WORD_NUM_CHAR_RE = /[0-9A-Za-z\u00C0-\u024F\u1E00-\u1EFF.,/%-]/;
+  const WORD_NUM_CORE_RE = /[0-9A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/;
+  const INVISIBLE_CODEPOINT_RE = /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\u00AD]/;
+  const INVISIBLE_OR_WS_ONLY_RE = /^[\s\u00A0\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\u00AD]+$/;
+  const VISUAL_ZOOM_LEVELS = ["75", "100", "125", "150", "200"];
   const OCR_LANG_RE = /^[a-z]{3}(?:\+[a-z]{3})*$/;
   const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
   const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -40,6 +46,23 @@
     replace: "Thay đổi nội dung",
     page_added: "Thêm trang mới",
     page_removed: "Xoá trang",
+  };
+
+  const CHANGE_TYPE_SHORT_LABELS = {
+    insert: "+ Thêm",
+    delete: "- Xoá",
+    replace: "Sửa",
+    page_added: "+ Trang",
+    page_removed: "- Trang",
+  };
+
+  const RISK_CHIP_BASE_LABELS = {
+    important: "Cần rà soát",
+    all: "Tất cả",
+    critical: "Nghiêm trọng",
+    high: "Cao",
+    medium: "Trung bình",
+    low: "Thấp",
   };
 
   const PAGE_STATUS_LABELS = {
@@ -144,29 +167,43 @@
     visualRequests: new Map(),
     comparisonRunId: 0,
     activeTab: "tab-changes",
+    uploadCollapsed: false,
+    advancedOptionsOpen: false,
+    techDetailsExpanded: false,
+    reviewedIds: new Set(),
     changeFilters: {
       risk: "all",
       page: "all",
       search: "",
+      onlyUnreviewed: false,
+    },
+    changeDetail: {
+      selectedId: null,
+      viewMode: "split",
+      expandedIds: new Set(),
+      mobileView: "list",
+      currentFiltered: [],
     },
     changesPagination: {
       limit: CHANGES_BATCH_SIZE,
       filterKey: "",
     },
-    charDiff: {
-      slotIndex: 0,
-      mode: "side",
-      activeHunk: -1,
-      hunkCount: 0,
-    },
     visual: {
       slotIndex: 0,
-      layout: "tri",
+      layout: "overlay",
+      zoomMode: "fit",
+      curtainPos: 50,
+      selectedBoxIdx: null,
       errorMessage: null,
     },
     anomalyFilters: {
       side: "all",
       type: "all",
+    },
+    anomalyDetail: {
+      selectedId: null,
+      mobileView: "list",
+      currentFiltered: [],
     },
     compareAbortController: null,
     htmlExportAbortController: null,
@@ -210,6 +247,138 @@
     return num.toFixed(2) + "%";
   }
 
+  function formatPercentVi(val) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) {
+      return "0,0%";
+    }
+    if (num >= 100) {
+      return "100%";
+    }
+    if (num >= 99.95) {
+      return "99,9%";
+    }
+    return num.toFixed(1).replace(".", ",") + "%";
+  }
+
+  function formatShortDateTime(isoString) {
+    if (!isoString) {
+      return "";
+    }
+    const parsed = new Date(isoString);
+    if (Number.isNaN(parsed.getTime())) {
+      return String(isoString);
+    }
+    try {
+      return parsed.toLocaleString("vi-VN", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch (_err) {
+      return String(isoString);
+    }
+  }
+
+  function computeRiskDistPcts(counts) {
+    const keys = ["critical", "high", "medium", "low"];
+    const total = keys.reduce(function (acc, key) {
+      return acc + Math.max(0, Number(counts[key] || 0));
+    }, 0);
+    const result = { critical: 0, high: 0, medium: 0, low: 0 };
+    if (total <= 0) {
+      return result;
+    }
+    const nonZeroKeys = keys.filter(function (key) {
+      return Number(counts[key] || 0) > 0;
+    });
+    const raw = {};
+    let sum = 0;
+    nonZeroKeys.forEach(function (key) {
+      raw[key] = (Number(counts[key]) / total) * 100;
+      result[key] = Math.max(1, Math.floor(raw[key]));
+      sum += result[key];
+    });
+    if (sum < 100) {
+      const sortedByRemainder = nonZeroKeys.slice().sort(function (a, b) {
+        return (raw[b] - Math.floor(raw[b])) - (raw[a] - Math.floor(raw[a]));
+      });
+      let remaining = 100 - sum;
+      let idx = 0;
+      while (remaining > 0 && sortedByRemainder.length > 0) {
+        const key = sortedByRemainder[idx % sortedByRemainder.length];
+        result[key] += 1;
+        remaining -= 1;
+        idx += 1;
+      }
+    } else if (sum > 100) {
+      const sortedBySize = nonZeroKeys.slice().sort(function (a, b) {
+        return result[b] - result[a];
+      });
+      let excess = sum - 100;
+      let idx = 0;
+      while (excess > 0 && sortedBySize.length > 0) {
+        const key = sortedBySize[idx % sortedBySize.length];
+        if (result[key] > 1) {
+          result[key] -= 1;
+          excess -= 1;
+        }
+        idx += 1;
+        if (idx > 200) {
+          break;
+        }
+      }
+    }
+    return result;
+  }
+
+  function formatVerdictHeading(report) {
+    const risk = (report && report.risk_summary) || {};
+    const critical = Number(risk.critical || 0);
+    const high = Number(risk.high || 0);
+    const totalChanges = Number(risk.total_changes || 0);
+    const anomalyCount = Number(risk.anomaly_count || 0);
+    const verdict = report && report.verdict;
+
+    if (verdict === "SAFE_EXACT_MATCH") {
+      return "Khớp hoàn toàn — không phát hiện thay đổi";
+    }
+    if (verdict === "HIGH_RISK_ALERT") {
+      if (critical > 0) {
+        return "Không khớp — có " + critical + " thay đổi nghiêm trọng";
+      }
+      if (high > 0) {
+        return "Không khớp — có " + high + " thay đổi rủi ro cao";
+      }
+      if (anomalyCount > 0) {
+        return "Cảnh báo rủi ro cao — có " + anomalyCount + " chữ ẩn, ký tự lạ";
+      }
+    }
+    if (verdict === "REVIEW_REQUIRED") {
+      if (totalChanges > 0) {
+        return "Cần rà soát — có " + totalChanges + " điểm khác biệt";
+      }
+      if (anomalyCount > 0) {
+        return "Cần rà soát — có " + anomalyCount + " chữ ẩn, ký tự lạ";
+      }
+    }
+    return (report && report.verdict_label) || VERDICT_FALLBACK_LABELS[verdict] || "CẦN RÀ SOÁT";
+  }
+
+  function formatNumberVi(val) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) {
+      return "0";
+    }
+    try {
+      return Math.round(num).toLocaleString("vi-VN");
+    } catch (_err) {
+      return String(Math.round(num));
+    }
+  }
+
   function formatDateTime(isoString) {
     if (!isoString) {
       return "—";
@@ -229,6 +398,25 @@
       });
     } catch (_err) {
       return String(isoString);
+    }
+  }
+
+  function formatTimeOnly(isoString) {
+    if (!isoString) {
+      return "";
+    }
+    const parsed = new Date(isoString);
+    if (Number.isNaN(parsed.getTime())) {
+      return "";
+    }
+    try {
+      return parsed.toLocaleTimeString("vi-VN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+    } catch (_err) {
+      return "";
     }
   }
 
@@ -407,6 +595,65 @@
     return "data:image/png;base64," + b64;
   }
 
+  function setAdvancedOptionsOpen(open) {
+    state.advancedOptionsOpen = Boolean(open);
+    const panel = byId("advanced-options-panel");
+    const btn = byId("btn-toggle-advanced");
+    panel.classList.toggle("hidden", !state.advancedOptionsOpen);
+    btn.classList.toggle("is-open", state.advancedOptionsOpen);
+    btn.setAttribute("aria-expanded", state.advancedOptionsOpen ? "true" : "false");
+  }
+
+  function updateUploadReturnBar() {
+    const showBack = Boolean(state.report) && !state.uploadCollapsed;
+    const hasAnyFile = Boolean(state.files.original || state.files.modified);
+    byId("btn-collapse-upload").classList.toggle("hidden", !showBack);
+    byId("upload-return-bar").classList.toggle("hidden", !showBack && !hasAnyFile);
+  }
+
+  function setUploadCollapsed(collapsed) {
+    state.uploadCollapsed = Boolean(collapsed) && Boolean(state.report);
+    if (document.body && document.body.classList) {
+      document.body.classList.toggle("has-report", state.uploadCollapsed);
+    }
+    byId("upload-section").classList.toggle("is-collapsed", state.uploadCollapsed);
+    byId("header-status-pills").classList.toggle("hidden", state.uploadCollapsed);
+    byId("header-report-pair").classList.toggle("hidden", !state.uploadCollapsed);
+    byId("header-report-actions").classList.toggle("hidden", !state.uploadCollapsed);
+    updateUploadReturnBar();
+  }
+
+  function updateCollapsedUploadBar(meta) {
+    const safeMeta = meta || {};
+    const origName =
+      safeMeta.original_filename ||
+      (state.comparedFiles.original && state.comparedFiles.original.name) ||
+      (state.files.original && state.files.original.name) ||
+      "Bản Gốc";
+    const modName =
+      safeMeta.modified_filename ||
+      (state.comparedFiles.modified && state.comparedFiles.modified.name) ||
+      (state.files.modified && state.files.modified.name) ||
+      "Bản Trả về";
+
+    const origEl = byId("header-orig-name");
+    origEl.textContent = origName;
+    origEl.title = origName;
+
+    const modEl = byId("header-mod-name");
+    modEl.textContent = modName;
+    modEl.title = modName;
+  }
+
+  function setTechDetailsExpanded(expanded) {
+    state.techDetailsExpanded = Boolean(expanded);
+    const drawer = byId("verdict-tech-details");
+    const toggleBtn = byId("btn-toggle-checks-drawer");
+    drawer.classList.toggle("hidden", !state.techDetailsExpanded);
+    toggleBtn.setAttribute("aria-expanded", state.techDetailsExpanded ? "true" : "false");
+    toggleBtn.textContent = state.techDetailsExpanded ? "Ẩn chi tiết kỹ thuật" : "Chi tiết kỹ thuật";
+  }
+
   function setViewState(view) {
     const emptyEl = byId("state-empty");
     const loadingEl = byId("state-loading");
@@ -417,6 +664,10 @@
     loadingEl.classList.toggle("hidden", view !== "loading");
     errorEl.classList.toggle("hidden", view !== "error");
     workspaceEl.classList.toggle("hidden", view !== "success");
+
+    if (view === "empty") {
+      setUploadCollapsed(false);
+    }
   }
 
   function showError(title, message, errorCode, detail) {
@@ -434,6 +685,7 @@
       detailEl.classList.add("hidden");
     }
 
+    setUploadCollapsed(false);
     setViewState("error");
     byId("state-error").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
@@ -547,7 +799,7 @@
         throw new Error("HTTP " + response.status);
       }
       const data = await response.json();
-      const version = data && data.version ? "v" + String(data.version) : "v0.1.0";
+      const version = data && data.version ? "v" + String(data.version) : "v0.2.0";
       footerVersion.textContent = "Phiên bản " + version;
 
       const langs = Array.isArray(data && data.tesseract_languages) ? data.tesseract_languages : [];
@@ -613,6 +865,7 @@
   function updateDropzoneUI(side) {
     const file = state.files[side];
     const dropzone = byId("dropzone-" + side);
+    const emptyBox = byId("dropzone-empty-" + side);
     const infoBox = byId("file-info-" + side);
     const nameEl = byId("file-name-" + side);
     const sizeEl = byId("file-size-" + side);
@@ -623,6 +876,7 @@
     if (file) {
       dropzone.classList.add("has-file");
       dropzone.classList.toggle("has-word-file", fileIsWord);
+      emptyBox.classList.add("hidden");
       infoBox.classList.remove("hidden");
       nameEl.textContent = file.name;
       nameEl.title = file.name;
@@ -630,34 +884,34 @@
 
       if (side === "original") {
         formatBadge.textContent = fileIsWord ? "WORD (.DOCX)" : "PDF";
-        formatBadge.className = "format-badge " + (fileIsWord ? "format-badge-word" : "format-badge-pdf");
-        chipBadge.textContent = fileIsWord ? "WORD" : "PDF";
-        chipBadge.className = "format-chip-badge " + (fileIsWord ? "format-chip-word" : "format-chip-pdf");
+        chipBadge.textContent = fileIsWord ? "DOCX" : "PDF";
+        chipBadge.className = "file-type-doc " + (fileIsWord ? "file-type-docx" : "file-type-pdf");
       } else {
-        formatBadge.textContent = "PDF";
-        formatBadge.className = "format-badge format-badge-pdf";
+        formatBadge.textContent = "Chỉ PDF";
         chipBadge.textContent = "PDF";
-        chipBadge.className = "format-chip-badge format-chip-pdf";
+        chipBadge.className = "file-type-doc file-type-pdf";
       }
     } else {
       dropzone.classList.remove("has-file", "has-word-file");
+      emptyBox.classList.remove("hidden");
       infoBox.classList.add("hidden");
       nameEl.textContent = "";
       sizeEl.textContent = "";
       byId("input-" + side).value = "";
       if (side === "original") {
-        formatBadge.textContent = "PDF / WORD";
-        formatBadge.className = "format-badge format-badge-neutral";
+        formatBadge.textContent = "Word (.docx) hoặc PDF";
         chipBadge.textContent = "PDF";
-        chipBadge.className = "format-chip-badge";
+        chipBadge.className = "file-type-doc file-type-pdf";
       } else {
-        formatBadge.textContent = "CHỈ PDF";
-        formatBadge.className = "format-badge format-badge-pdf";
+        formatBadge.textContent = "Chỉ PDF";
+        chipBadge.textContent = "PDF";
+        chipBadge.className = "file-type-doc file-type-pdf";
       }
     }
     updateDocxModeUI();
     updateSwapButtonState();
     updateSubmitState();
+    updateUploadReturnBar();
   }
 
   function updateSwapButtonState() {
@@ -667,15 +921,15 @@
 
     if (origIsWord) {
       btnSwap.disabled = true;
-      btnSwap.title = "Không thể đổi chỗ khi Ô 1 là tệp Word (.docx) vì Ô 2 · Bản trả về bắt buộc phải là tệp PDF.";
+      btnSwap.title = "Không thể đổi chỗ khi Bản A là tệp Word (.docx) vì Bản B bắt buộc phải là tệp PDF.";
       btnSwap.setAttribute(
         "aria-label",
-        "Đổi chỗ bị vô hiệu hóa vì Ô 1 đang là tệp Word (.docx) và Ô 2 chỉ chấp nhận tệp PDF"
+        "Đổi chỗ bị vô hiệu hóa vì Bản A đang là tệp Word (.docx) và Bản B chỉ chấp nhận tệp PDF"
       );
     } else {
       btnSwap.disabled = isBusy;
-      btnSwap.title = "Đổi chỗ 2 file";
-      btnSwap.setAttribute("aria-label", "Đổi vị trí giữa bản Gốc và bản PDF Đối chiếu");
+      btnSwap.title = "Đổi chỗ A ↔ B";
+      btnSwap.setAttribute("aria-label", "Đổi chỗ bản A và bản B");
     }
   }
 
@@ -683,26 +937,48 @@
     const field = byId("field-docx-mode");
     const help = byId("docx-mode-help");
     const modeSelect = byId("select-docx-mode");
+    const modePill = byId("upload-mode-pill");
+    const modeDesc = byId("upload-mode-desc");
+    const origNote = byId("dropzone-note-original");
     const origIsWord = isWordFile(state.files.original);
     field.classList.toggle("is-highlighted", origIsWord);
 
     if (!origIsWord) {
-      help.textContent = "Áp dụng khi Ô 1 là tệp Word (.docx). Bỏ qua khi đối chiếu PDF ↔ PDF.";
+      modePill.textContent = "PDF ↔ PDF";
+      modeDesc.textContent = "Tự nhận chế độ theo định dạng file. Cài đặt mặc định phù hợp với hầu hết hợp đồng.";
+      help.textContent = "Áp dụng khi Bản A là tệp Word (.docx). Bỏ qua khi đối chiếu PDF ↔ PDF.";
+      if (origNote) {
+        origNote.textContent = "Bản PDF gốc sẽ được đối chiếu từng ký tự, chữ ẩn và hình ảnh từng trang.";
+      }
       return;
     }
 
+    modePill.textContent = "Word ↔ PDF";
     if (modeSelect.value === "text_only") {
+      modeDesc.textContent = "Đang chọn đối chiếu văn bản thuần siêu nhanh + quét pháp y XML Word + xem trước PDF.";
       help.textContent =
         "Chế độ văn bản thuần: chạy nhanh hoàn toàn bằng Python, quét pháp y XML Word và hiển thị xem trước trang PDF trả về (không dựng ảnh Overlay pixel).";
+      if (origNote) {
+        origNote.textContent = "Bản Word sẽ được quét pháp y XML và đối chiếu văn bản với bản PDF trả về.";
+      }
     } else if (state.health.docxConverterAvailable) {
       const engineLabel = getConverterEngineLabel(state.health.docxConverterEngine);
+      modeDesc.textContent =
+        "Tự nhận chế độ theo định dạng file. Sẽ chuyển Word → PDF bằng " + engineLabel + " để so 1:1.";
       help.textContent =
         "Đang chọn bản gốc Word (.docx): hệ thống sẽ dùng " +
         engineLabel +
         " cục bộ để chuyển sang PDF và đối chiếu ảnh 1:1 (tự động lùi về văn bản thuần nếu gặp lỗi).";
+      if (origNote) {
+        origNote.textContent = "Bản Word sẽ được tự chuyển sang PDF để so cả chữ lẫn hình ảnh từng trang.";
+      }
     } else {
+      modeDesc.textContent = "Chưa có MS Word / LibreOffice — hệ thống sẽ đối chiếu văn bản thuần + xem trước PDF.";
       help.textContent =
         "Đang chọn bản gốc Word (.docx): máy chưa có Microsoft Word hoặc LibreOffice nên chế độ Tự động sẽ đối chiếu văn bản thuần + xem trước PDF trả về.";
+      if (origNote) {
+        origNote.textContent = "Bản Word sẽ được quét pháp y XML và đối chiếu văn bản với bản PDF trả về.";
+      }
     }
   }
 
@@ -722,26 +998,24 @@
     } else if (bothSelected) {
       if (origIsWord) {
         if (docxMode === "text_only") {
-          hint.textContent =
-            "Đã sẵn sàng đối chiếu Word (.docx) ↔ PDF ở chế độ văn bản thuần siêu nhanh. Nhấn nút để bắt đầu.";
+          hint.textContent = "Sẵn sàng đối chiếu Word ↔ PDF (văn bản thuần). Thường mất vài giây.";
         } else if (state.health.docxConverterAvailable) {
           hint.textContent =
-            "Đã sẵn sàng đối chiếu Word (.docx) → PDF (1:1 qua " +
+            "Thường mất 5–20 giây (chuyển Word → PDF bằng " +
             getConverterEngineLabel(state.health.docxConverterEngine) +
-            ") với bản PDF trả về.";
+            ").";
         } else {
-          hint.textContent =
-            "Đã sẵn sàng đối chiếu Word (.docx) ↔ PDF (chưa có Word/LibreOffice nên hệ thống sẽ đối chiếu văn bản thuần + xem trước PDF).";
+          hint.textContent = "Sẵn sàng đối chiếu Word ↔ PDF (văn bản thuần + xem trước PDF).";
         }
       } else {
-        hint.textContent = "Đã sẵn sàng đối chiếu 2 bản PDF. Nhấn nút để bắt đầu kiểm tra.";
+        hint.textContent = "Thường mất 5–20 giây cho hợp đồng 10 trang.";
       }
     } else if (state.files.original) {
-      hint.textContent = "Còn thiếu: Bản PDF Nhà cung cấp gửi lại.";
+      hint.textContent = "Thêm bản B để bắt đầu.";
     } else if (state.files.modified) {
-      hint.textContent = "Còn thiếu: Bản Gốc (Word .docx hoặc PDF) trước khi gửi ký.";
+      hint.textContent = "Thêm bản A để bắt đầu.";
     } else {
-      hint.textContent = "Vui lòng chọn Bản Gốc (.docx hoặc .pdf) và Bản PDF trả về (tối đa 50 MB / file) để bắt đầu.";
+      hint.textContent = "Chọn bản A (.docx hoặc .pdf) và bản B (.pdf, tối đa 50 MB) để bắt đầu.";
     }
   }
 
@@ -815,21 +1089,25 @@
   function setupDropzone(side) {
     const dropzone = byId("dropzone-" + side);
     const input = byId("input-" + side);
+    const pickBtn = byId("btn-pick-" + side);
     const clearBtn = byId("btn-clear-" + side);
 
-    dropzone.addEventListener("click", function (event) {
-      if (event.target === clearBtn || clearBtn.contains(event.target)) {
-        return;
-      }
+    pickBtn.addEventListener("click", function (event) {
+      event.stopPropagation();
       input.click();
     });
 
-    dropzone.addEventListener("keydown", function (event) {
-      if (event.key === "Enter" || event.key === " ") {
-        if (event.target === clearBtn) {
-          return;
-        }
-        event.preventDefault();
+    dropzone.addEventListener("click", function (event) {
+      if (
+        event.target === input ||
+        event.target === clearBtn ||
+        clearBtn.contains(event.target) ||
+        event.target === pickBtn ||
+        pickBtn.contains(event.target)
+      ) {
+        return;
+      }
+      if (!state.files[side]) {
         input.click();
       }
     });
@@ -911,9 +1189,19 @@
     state.report = null;
     state.visualMap.clear();
     state.visual.errorMessage = null;
+    state.reviewedIds.clear();
+    state.changeDetail = {
+      selectedId: null,
+      viewMode: "split",
+      expandedIds: new Set(),
+      mobileView: "list",
+      currentFiltered: [],
+    };
     state.lastFocusedBeforeModal = null;
     closeImageModal();
+    setTechDetailsExpanded(false);
     setViewState("empty");
+    setUploadCollapsed(false);
     updateSubmitState();
   }
 
@@ -921,11 +1209,17 @@
     invalidateSelectedPair();
     state.files.original = null;
     state.files.modified = null;
-    state.changeFilters = { risk: "all", page: "all", search: "" };
+    state.changeFilters = { risk: "all", page: "all", search: "", onlyUnreviewed: false };
     state.changesPagination = { limit: CHANGES_BATCH_SIZE, filterKey: "" };
     state.anomalyFilters = { side: "all", type: "all" };
-    state.charDiff = { slotIndex: 0, mode: "side", activeHunk: -1, hunkCount: 0 };
-    state.visual = { slotIndex: 0, layout: "tri", errorMessage: null };
+    state.visual = {
+      slotIndex: 0,
+      layout: "overlay",
+      zoomMode: "fit",
+      curtainPos: 50,
+      selectedBoxIdx: null,
+      errorMessage: null,
+    };
 
     byId("select-ocr-mode").value = "auto";
     byId("input-ocr-lang").value = "vie+eng";
@@ -1046,7 +1340,8 @@
       loadReportIntoState(report);
       renderReport();
       setViewState("success");
-      byId("verdict-banner").scrollIntoView({ behavior: "smooth", block: "start" });
+      setUploadCollapsed(true);
+      byId("report-workspace").scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (err) {
       if (runId !== state.comparisonRunId) {
         return;
@@ -1252,9 +1547,27 @@
       state.visualMap.set(visualKey(vp.page_original, vp.page_modified), vp);
     });
 
-    state.changeFilters = { risk: "all", page: "all", search: "" };
+    state.reviewedIds.clear();
+    state.changeDetail = {
+      selectedId: null,
+      viewMode: "split",
+      expandedIds: new Set(),
+      mobileView: "list",
+      currentFiltered: [],
+    };
+    state.changeFilters = {
+      risk: getDefaultRiskFilter(report.changes),
+      page: "all",
+      search: "",
+      onlyUnreviewed: false,
+    };
     state.changesPagination = { limit: CHANGES_BATCH_SIZE, filterKey: "" };
     state.anomalyFilters = { side: "all", type: "all" };
+    state.anomalyDetail = {
+      selectedId: null,
+      mobileView: "list",
+      currentFiltered: [],
+    };
     byId("filter-change-search").value = "";
     byId("filter-anomaly-side").value = "all";
     byId("filter-anomaly-type").value = "all";
@@ -1264,13 +1577,6 @@
       return p.status !== "matched";
     });
     const initialSlot = firstChangedSlot >= 0 ? firstChangedSlot : 0;
-
-    state.charDiff = {
-      slotIndex: initialSlot,
-      mode: "side",
-      activeHunk: -1,
-      hunkCount: 0,
-    };
 
     const visualSlots = getVisualSlots();
     const firstVisualDiffSlot = visualSlots.findIndex(function (p) {
@@ -1291,7 +1597,10 @@
           : Math.min(initialSlot, Math.max(0, visualSlots.length - 1));
     state.visual = {
       slotIndex: initialVisualSlot,
-      layout: "tri",
+      layout: "overlay",
+      zoomMode: "fit",
+      curtainPos: 50,
+      selectedBoxIdx: null,
       errorMessage: null,
     };
 
@@ -1363,7 +1672,13 @@
     }
     cancelHtmlExport();
     renderVerdictAndMetadata(meta);
-    renderWarnings(meta, renderComparisonChecks(meta));
+    renderKpis();
+    const incomplete = renderComparisonChecks(meta);
+    if (incomplete) {
+      setTechDetailsExpanded(true);
+    }
+    updateCollapsedUploadBar(meta);
+    renderWarnings(meta, incomplete);
   }
 
   /* ---------------- Rendering: Verdict & KPIs ---------------- */
@@ -1373,13 +1688,15 @@
     }
     const meta = state.report.metadata || {};
     renderVerdictAndMetadata(meta);
-    renderWarnings(meta, renderComparisonChecks(meta));
+    const incomplete = renderComparisonChecks(meta);
+    setTechDetailsExpanded(incomplete);
+    updateCollapsedUploadBar(meta);
+    renderWarnings(meta, incomplete);
     renderKpis();
     updateTabBadges();
     populatePageSelectors();
     syncRiskFilterChipUI();
     renderChangesTab();
-    renderCharDiffTab();
     renderVisualTab();
     renderAnomaliesTab();
   }
@@ -1387,25 +1704,25 @@
   function renderVerdictAndMetadata(meta) {
     const report = state.report;
     const banner = byId("verdict-banner");
-    banner.className = "verdict-banner " + (VERDICT_CLASS_MAP[report.verdict] || "verdict-review");
+    const verdictClass = VERDICT_CLASS_MAP[report.verdict] || "verdict-review";
+    banner.className = "verdict-banner " + verdictClass + (state.activeTab !== "tab-changes" ? " is-compact" : "");
+
+    byId("verdict-icon-danger").classList.toggle("hidden", report.verdict !== "HIGH_RISK_ALERT");
+    byId("verdict-icon-safe").classList.toggle("hidden", report.verdict !== "SAFE_EXACT_MATCH");
+    byId("verdict-icon-review").classList.toggle(
+      "hidden",
+      report.verdict === "HIGH_RISK_ALERT" || report.verdict === "SAFE_EXACT_MATCH"
+    );
 
     const mode = meta.comparison_mode || "pdf_vs_pdf";
     const modeBadge = byId("verdict-mode-badge");
     let modeText = COMPARISON_MODE_LABELS[mode] || mode;
-    let modeClass = "mode-badge mode-badge-pdf";
-    if (mode === "docx_via_pdf") {
-      modeClass = "mode-badge mode-badge-hybrid";
-      if (meta.docx_converter_engine) {
-        modeText = "Word → PDF (1:1 · " + getConverterEngineLabel(meta.docx_converter_engine) + ")";
-      }
-    } else if (mode === "docx_vs_pdf") {
-      modeClass = "mode-badge mode-badge-text";
+    if (mode === "docx_via_pdf" && meta.docx_converter_engine) {
+      modeText = "Word → PDF (" + getConverterEngineLabel(meta.docx_converter_engine) + ")";
     }
     modeBadge.textContent = modeText;
-    modeBadge.className = modeClass;
 
-    byId("verdict-label").textContent =
-      report.verdict_label || VERDICT_FALLBACK_LABELS[report.verdict] || "CẦN RÀ SOÁT";
+    byId("verdict-label").textContent = formatVerdictHeading(report);
     byId("verdict-summary").textContent = report.verdict_summary || "";
 
     const origFmt = meta.original_format || "pdf";
@@ -1419,8 +1736,10 @@
     const modPages = Number(meta.modified_page_count || 0);
     const diffPages = Number(meta.page_count_diff || 0);
     let pageSummary = "";
+    let shortPageSummary = "";
     if (mode === "docx_vs_pdf") {
       pageSummary = "Luồng văn bản Word ↔ " + modPages + " trang PDF trả về";
+      shortPageSummary = modPages + " trang PDF";
     } else {
       const origPrefix = mode === "docx_via_pdf" ? origPages + " trang Word→PDF" : origPages + " trang gốc";
       pageSummary = origPrefix + " ↔ " + modPages + " trang trả về";
@@ -1429,8 +1748,12 @@
       } else if (diffPages < 0) {
         pageSummary += " (" + diffPages + " trang)";
       }
+      shortPageSummary = origPages === modPages ? modPages + " trang" : origPages + " ↔ " + modPages + " trang";
     }
     byId("meta-pages").textContent = pageSummary;
+
+    const shortTime = formatShortDateTime(meta.compared_at);
+    byId("verdict-meta-info").textContent = shortTime ? shortPageSummary + " · " + shortTime : shortPageSummary;
 
     const ocrLabel = OCR_MODE_LABELS[meta.ocr_mode] || String(meta.ocr_mode || "auto");
     let configSummary = ocrLabel;
@@ -1446,7 +1769,7 @@
     if (mode === "docx_vs_pdf") {
       modeInfoTitle.textContent = "Chế độ đối chiếu Word (.docx) ↔ PDF văn bản thuần (Tầng 2)";
       modeInfoBody.textContent =
-        "Hệ thống đã quét pháp y XML Word (chữ ẩn, Track Changes, Comment, liên kết) và đối chiếu toàn luồng văn bản với PDF trả về. Vì chưa có ảnh gốc dựng từ Word nên không đối chiếu pixel 1:1 — hãy xem nhanh ảnh PDF trả về ở tab Đối chiếu trực quan để xác nhận chữ ký/con dấu.";
+        "Hệ thống đã quét pháp y XML Word (chữ ẩn, Track Changes, Comment, liên kết) và đối chiếu toàn luồng văn bản với PDF trả về. Vì chưa có ảnh gốc dựng từ Word nên không đối chiếu pixel 1:1 — hãy xem nhanh ảnh PDF trả về ở tab Hình ảnh trang để xác nhận chữ ký/con dấu.";
       modeInfoBanner.classList.remove("hidden");
     } else {
       modeInfoTitle.textContent = "";
@@ -1502,13 +1825,12 @@
       ["Kiểm tra văn bản", textLabel],
       ["Kích thước trang", pageSizeLabel],
     ];
-    const banner = byId("verdict-banner");
-    let details = banner.querySelector("#comparison-checks");
+    let details = byId("comparison-checks");
     if (!details) {
       details = el("dl", "meta-strip");
       details.id = "comparison-checks";
       details.setAttribute("aria-label", "Trạng thái kiểm tra");
-      banner.appendChild(details);
+      byId("verdict-tech-details").appendChild(details);
     }
     details.replaceChildren();
     for (const [label, value] of rows) {
@@ -1546,47 +1868,73 @@
 
     const strictVal = Number(sim.strict_similarity || 0);
     const normVal = Number(sim.normalized_similarity || 0);
-
-    byId("kpi-strict-value").textContent = formatPercent(strictVal);
-    const strictBar = byId("kpi-strict-bar");
-    strictBar.style.width = Math.max(0, Math.min(100, strictVal)) + "%";
-    strictBar.className =
-      "progress-fill " + (sim.strict_exact_match ? "progress-fill-safe" : strictVal >= 98 ? "progress-fill-warn" : "progress-fill-danger");
-
-    const strictBadge = byId("kpi-strict-badge");
-    strictBadge.textContent = sim.strict_exact_match ? "Khớp tuyệt đối" : "Có sai khác";
-    strictBadge.className = "pill-mini " + (sim.strict_exact_match ? "pill-safe" : "pill-warn");
-
-    byId("kpi-strict-sub").textContent =
-      "Xoá " + Number(sim.total_deleted_chars || 0) + " ký tự · Thêm " + Number(sim.total_inserted_chars || 0) + " ký tự";
-
-    byId("kpi-norm-value").textContent = formatPercent(normVal);
-    const normBar = byId("kpi-norm-bar");
-    normBar.style.width = Math.max(0, Math.min(100, normVal)) + "%";
-    normBar.className = "progress-fill " + (sim.normalized_exact_match ? "progress-fill-safe" : "progress-fill-secondary");
-
-    const normBadge = byId("kpi-norm-badge");
-    normBadge.textContent = sim.normalized_exact_match ? "Khớp nội dung" : "Khác nội dung";
-    normBadge.className = "pill-mini " + (sim.normalized_exact_match ? "pill-safe" : "pill-warn");
-
-    byId("kpi-norm-sub").textContent =
-      "Gốc: " + Number(sim.original_char_count || 0) + " · Trả về: " + Number(sim.modified_char_count || 0) + " ký tự";
-
-    byId("kpi-changes-total").textContent = String(Number(risk.total_changes || 0));
-    byId("kpi-count-critical").textContent = String(Number(risk.critical || 0));
-    byId("kpi-count-high").textContent = String(Number(risk.high || 0));
-    byId("kpi-count-medium").textContent = String(Number(risk.medium || 0));
-    byId("kpi-count-low").textContent = String(Number(risk.low || 0));
-
+    const totalChanges = Number(risk.total_changes || 0);
+    const criticalCount = Number(risk.critical || 0);
+    const highCount = Number(risk.high || 0);
+    const mediumCount = Number(risk.medium || 0);
+    const lowCount = Number(risk.low || 0);
     const anomalyCount = Number(risk.anomaly_count || 0);
-    byId("kpi-anomaly-value").textContent = String(anomalyCount);
-    const anomalyBadge = byId("kpi-anomaly-badge");
-    anomalyBadge.textContent = anomalyCount === 0 ? "Sạch" : "Cần kiểm tra";
-    anomalyBadge.className = "pill-mini " + (anomalyCount === 0 ? "pill-safe" : "pill-danger");
-    byId("kpi-anomaly-sub").textContent =
-      anomalyCount === 0
-        ? "Không phát hiện chữ ẩn, Track Changes, font siêu nhỏ hay ký tự đánh lừa."
-        : "Phát hiện " + anomalyCount + " dấu hiệu chữ ẩn, Track Changes/Comment hoặc Unicode bất thường.";
+
+    // 3 hero stats in verdict banner
+    byId("stat-changes-count").textContent = formatNumberVi(totalChanges);
+
+    const simEl = byId("stat-similarity-value");
+    simEl.textContent = formatPercentVi(normVal);
+    simEl.title =
+      "Giống nội dung (Normalized): " +
+      formatPercent(normVal) +
+      " · Giống tuyệt đối (Strict): " +
+      formatPercent(strictVal);
+
+    const anomEl = byId("stat-anomalies-count");
+    anomEl.textContent = formatNumberVi(anomalyCount);
+    anomEl.classList.toggle("is-warn", anomalyCount > 0);
+
+    // Compact 1-line summary for Tabs 2/3/4
+    byId("verdict-compact-stats").textContent =
+      formatNumberVi(totalChanges) +
+      " điểm khác biệt · " +
+      formatPercentVi(normVal) +
+      " nội dung giống · " +
+      formatNumberVi(anomalyCount) +
+      " chữ ẩn, ký tự lạ";
+
+    // CSP-safe Risk Distribution Bar ([data-pct="0..100"])
+    const distBar = byId("risk-dist-bar");
+    const riskCounts = {
+      critical: criticalCount,
+      high: highCount,
+      medium: mediumCount,
+      low: lowCount,
+    };
+    const totalRisk = criticalCount + highCount + mediumCount + lowCount;
+    const pcts = computeRiskDistPcts(riskCounts);
+    distBar.classList.toggle("hidden", totalRisk <= 0);
+    ["critical", "high", "medium", "low"].forEach(function (level) {
+      const seg = byId("risk-seg-" + level);
+      const count = riskCounts[level];
+      seg.setAttribute("data-pct", String(pcts[level]));
+      seg.classList.toggle("hidden", count <= 0);
+      byId("legend-count-" + level).textContent = formatNumberVi(count);
+    });
+
+    // Technical details drawer metrics (Strict %, Normalized %, char counts)
+    byId("tech-strict-value").textContent =
+      formatPercent(strictVal) + " · " + (sim.strict_exact_match ? "Khớp tuyệt đối" : "Có sai khác");
+    byId("tech-norm-value").textContent =
+      formatPercent(normVal) + " · " + (sim.normalized_exact_match ? "Khớp nội dung" : "Khác nội dung");
+    byId("tech-chars-diff").textContent =
+      "Xoá " +
+      formatNumberVi(sim.total_deleted_chars || 0) +
+      " · Thêm " +
+      formatNumberVi(sim.total_inserted_chars || 0) +
+      " ký tự";
+    byId("tech-chars-total").textContent =
+      "Bản A: " +
+      formatNumberVi(sim.original_char_count || 0) +
+      " · Bản B: " +
+      formatNumberVi(sim.modified_char_count || 0) +
+      " ký tự";
   }
 
   function updateTabBadges() {
@@ -1656,9 +2004,10 @@
     }
 
     byId("tab-badge-changes").textContent = String(changes.length);
-    byId("tab-badge-pages").textContent = String(pages.length);
     byId("tab-badge-visual").textContent = String(visualBadgeCount);
-    byId("tab-badge-anomalies").textContent = String(anomalies.length);
+    const anomBadge = byId("tab-badge-anomalies");
+    anomBadge.textContent = String(anomalies.length);
+    anomBadge.classList.toggle("is-warn", anomalies.length > 0);
   }
 
   function populatePageSelectors() {
@@ -1668,20 +2017,12 @@
     changePageSelect.replaceChildren();
     changePageSelect.appendChild(createOption("all", "Tất cả các trang (" + pageDiffs.length + ")"));
 
-    const charDiffSelect = byId("select-diff-page");
-    charDiffSelect.replaceChildren();
-
     const visualSelect = byId("select-visual-page");
     visualSelect.replaceChildren();
 
     pageDiffs.forEach(function (pd, index) {
       const pairLabel = formatPagePair(pd.page_original, pd.page_modified);
-      const statusLabel = PAGE_STATUS_LABELS[pd.status] || pd.status;
-      const optionText =
-        pairLabel + " — " + statusLabel + " (" + formatPercent(pd.strict_similarity) + ")";
-
       changePageSelect.appendChild(createOption(String(index), pairLabel + " (" + pd.change_count + " thay đổi)"));
-      charDiffSelect.appendChild(createOption(String(index), optionText));
     });
 
     const visualSlots = getVisualSlots();
@@ -1692,7 +2033,6 @@
     });
 
     changePageSelect.value = state.changeFilters.page;
-    charDiffSelect.value = String(state.charDiff.slotIndex);
     visualSelect.value = String(state.visual.slotIndex);
   }
 
@@ -1704,10 +2044,9 @@
   }
 
   /* ---------------- Tabs & Keyboard Navigation ---------------- */
-  const TAB_IDS = ["tab-changes", "tab-char-diff", "tab-visual", "tab-anomalies"];
+  const TAB_IDS = ["tab-changes", "tab-visual", "tab-anomalies"];
   const TAB_PANEL_MAP = {
     "tab-changes": "panel-changes",
-    "tab-char-diff": "panel-char-diff",
     "tab-visual": "panel-visual",
     "tab-anomalies": "panel-anomalies",
   };
@@ -1726,6 +2065,10 @@
       btn.setAttribute("tabindex", isSelected ? "0" : "-1");
       panel.classList.toggle("hidden", !isSelected);
     });
+    const verdictBanner = byId("verdict-banner");
+    if (verdictBanner) {
+      verdictBanner.classList.toggle("is-compact", tabId !== "tab-changes");
+    }
   }
 
   function setupTabs() {
@@ -1756,6 +2099,55 @@
   }
 
   /* ---------------- Tab 1: Changes & Risks ---------------- */
+  function getDefaultRiskFilter(changes) {
+    if (!Array.isArray(changes) || changes.length === 0) {
+      return "all";
+    }
+    let importantCount = 0;
+    let lowCount = 0;
+    changes.forEach(function (chg) {
+      if (!chg) {
+        return;
+      }
+      if (chg.risk_level === "critical" || chg.risk_level === "high") {
+        importantCount += 1;
+      } else if (chg.risk_level === "low") {
+        lowCount += 1;
+      }
+    });
+    return importantCount > 0 && lowCount > 0 ? "important" : "all";
+  }
+
+  function updateRiskChipCounts(changes) {
+    const list = Array.isArray(changes) ? changes : [];
+    const counts = {
+      all: list.length,
+      important: 0,
+      critical: 0,
+      high: 0,
+      medium: 0,
+      low: 0,
+    };
+    list.forEach(function (chg) {
+      if (!chg) {
+        return;
+      }
+      const level = chg.risk_level;
+      if (level === "critical" || level === "high") {
+        counts.important += 1;
+      }
+      if (Object.prototype.hasOwnProperty.call(counts, level)) {
+        counts[level] += 1;
+      }
+    });
+    document.querySelectorAll("[data-risk-filter]").forEach(function (chip) {
+      const key = chip.getAttribute("data-risk-filter");
+      const baseLabel = RISK_CHIP_BASE_LABELS[key] || key;
+      const count = Object.prototype.hasOwnProperty.call(counts, key) ? counts[key] : 0;
+      chip.textContent = baseLabel + " (" + count + ")";
+    });
+  }
+
   function syncRiskFilterChipUI() {
     const chips = document.querySelectorAll("[data-risk-filter]");
     chips.forEach(function (chip) {
@@ -1764,6 +2156,844 @@
       chip.classList.toggle("is-selected", selected);
       chip.setAttribute("aria-pressed", selected ? "true" : "false");
     });
+    const unreviewedBtn = byId("btn-filter-unreviewed");
+    const onlyUnreviewed = Boolean(state.changeFilters.onlyUnreviewed);
+    unreviewedBtn.classList.toggle("is-selected", onlyUnreviewed);
+    unreviewedBtn.setAttribute("aria-pressed", onlyUnreviewed ? "true" : "false");
+  }
+
+  function updateFocusBanner(allChanges) {
+    const banner = byId("changes-focus-banner");
+    const textEl = byId("changes-focus-text");
+    const btn = byId("btn-show-all-from-focus");
+    const list = Array.isArray(allChanges) ? allChanges : [];
+
+    if (state.changeFilters.risk !== "important" || list.length === 0) {
+      banner.classList.add("hidden");
+      return;
+    }
+
+    let importantCount = 0;
+    let lowCount = 0;
+    let mediumCount = 0;
+    list.forEach(function (chg) {
+      if (!chg) {
+        return;
+      }
+      if (chg.risk_level === "critical" || chg.risk_level === "high") {
+        importantCount += 1;
+      } else if (chg.risk_level === "low") {
+        lowCount += 1;
+      } else if (chg.risk_level === "medium") {
+        mediumCount += 1;
+      }
+    });
+    const hiddenCount = lowCount + mediumCount;
+    if (hiddenCount <= 0) {
+      banner.classList.add("hidden");
+      return;
+    }
+
+    textEl.textContent =
+      "Đang tập trung vào " +
+      importantCount +
+      " điểm trọng yếu (Nghiêm trọng + Cao) · Đang ẩn " +
+      hiddenCount +
+      " khác biệt mức thấp/trung bình.";
+    btn.textContent =
+      lowCount > 0
+        ? "Hiện thêm " + lowCount + " khác biệt định dạng (Thấp)"
+        : "Hiện tất cả " + list.length + " điểm thay đổi";
+    banner.classList.remove("hidden");
+  }
+
+  /* ---------------- Two-Tier Diff Engine (ADR-02, shared by Tab 1 & Tab 2) ---------------- */
+  function formatCodepointGlyph(ch) {
+    if (ch === " ") {
+      return "␣";
+    }
+    if (ch === "\t") {
+      return "⇥";
+    }
+    if (ch === "\n" || ch === "\r") {
+      return "↵";
+    }
+    if (ch === "\u00A0" || INVISIBLE_CODEPOINT_RE.test(ch)) {
+      const cp = ch.codePointAt(0);
+      return "⟨U+" + cp.toString(16).toUpperCase().padStart(4, "0") + "⟩";
+    }
+    return ch;
+  }
+
+  function visualizeInvisibleWhitespace(text) {
+    if (typeof text !== "string" || text.length === 0) {
+      return "";
+    }
+    const normalized = text.replace(/\r\n/g, "\n");
+    const chars = Array.from(normalized);
+    let out = "";
+    for (let i = 0; i < chars.length; i += 1) {
+      out += formatCodepointGlyph(chars[i]);
+    }
+    return out;
+  }
+
+  function visualizeInvisibleInSnippet(text) {
+    if (typeof text !== "string" || text.length === 0) {
+      return "";
+    }
+    if (INVISIBLE_OR_WS_ONLY_RE.test(text)) {
+      return visualizeInvisibleWhitespace(text);
+    }
+    const chars = Array.from(text);
+    let out = "";
+    for (let i = 0; i < chars.length; i += 1) {
+      const ch = chars[i];
+      if (INVISIBLE_CODEPOINT_RE.test(ch) || ch === "\u00A0") {
+        out += formatCodepointGlyph(ch);
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  }
+
+  function appendVisualizedSnippet(container, text) {
+    if (typeof text !== "string" || text.length === 0) {
+      container.appendChild(el("span", "diff-context", "(Không có trích đoạn)"));
+      return;
+    }
+    if (INVISIBLE_OR_WS_ONLY_RE.test(text)) {
+      container.appendChild(el("span", "anomaly-invis-mark", visualizeInvisibleWhitespace(text)));
+      return;
+    }
+    const chars = Array.from(text);
+    let buf = "";
+    for (let i = 0; i < chars.length; i += 1) {
+      const ch = chars[i];
+      if (INVISIBLE_CODEPOINT_RE.test(ch) || ch === "\u00A0") {
+        if (buf) {
+          container.appendChild(document.createTextNode(buf));
+          buf = "";
+        }
+        container.appendChild(el("span", "anomaly-invis-mark", formatCodepointGlyph(ch)));
+      } else {
+        buf += ch;
+      }
+    }
+    if (buf) {
+      container.appendChild(document.createTextNode(buf));
+    }
+  }
+
+  function mergeAdjacentDiffSegs(segs) {
+    const out = [];
+    for (let i = 0; i < segs.length; i += 1) {
+      const seg = segs[i];
+      if (!seg || !seg.text) {
+        continue;
+      }
+      const prev = out[out.length - 1];
+      if (prev && prev.op === seg.op && prev.tier === seg.tier) {
+        prev.text += seg.text;
+      } else {
+        out.push({
+          text: seg.text,
+          tier: seg.tier,
+          op: seg.op,
+          isInvisible: Boolean(seg.isInvisible),
+        });
+      }
+    }
+    return out;
+  }
+
+  function buildStyledDiffSegments(text, baseTier, op, preserveBaseTierForWs) {
+    if (typeof text !== "string" || text.length === 0) {
+      return [];
+    }
+    if (INVISIBLE_OR_WS_ONLY_RE.test(text)) {
+      return [
+        {
+          text: visualizeInvisibleWhitespace(text),
+          tier: preserveBaseTierForWs ? baseTier : 2,
+          op: op,
+          isInvisible: true,
+        },
+      ];
+    }
+    const chars = Array.from(text);
+    const segs = [];
+    let buf = "";
+    for (let i = 0; i < chars.length; i += 1) {
+      const ch = chars[i];
+      if (INVISIBLE_CODEPOINT_RE.test(ch)) {
+        if (buf) {
+          segs.push({ text: buf, tier: baseTier, op: op, isInvisible: false });
+          buf = "";
+        }
+        segs.push({
+          text: formatCodepointGlyph(ch),
+          tier: 2,
+          op: op,
+          isInvisible: true,
+        });
+      } else {
+        buf += ch;
+      }
+    }
+    if (buf) {
+      segs.push({ text: buf, tier: baseTier, op: op, isInvisible: false });
+    }
+    return mergeAdjacentDiffSegs(segs);
+  }
+
+  function computeTwoTierPair(origText, modText) {
+    const orig = typeof origText === "string" ? origText : "";
+    const mod = typeof modText === "string" ? modText : "";
+    if (!orig && !mod) {
+      return { origSegs: [], modSegs: [] };
+    }
+    if (!orig) {
+      return {
+        origSegs: [],
+        modSegs: buildStyledDiffSegments(mod, 1, "insert", false),
+      };
+    }
+    if (!mod) {
+      return {
+        origSegs: buildStyledDiffSegments(orig, 1, "delete", false),
+        modSegs: [],
+      };
+    }
+    if (orig.length > TWO_TIER_MAX_LEN || mod.length > TWO_TIER_MAX_LEN) {
+      return {
+        origSegs: buildStyledDiffSegments(orig, 1, "delete", false),
+        modSegs: buildStyledDiffSegments(mod, 1, "insert", false),
+      };
+    }
+
+    const a = Array.from(orig);
+    const b = Array.from(mod);
+    let lcp = 0;
+    while (lcp < a.length && lcp < b.length && a[lcp] === b[lcp]) {
+      lcp += 1;
+    }
+    let lcs = 0;
+    while (
+      lcs < a.length - lcp &&
+      lcs < b.length - lcp &&
+      a[a.length - 1 - lcs] === b[b.length - 1 - lcs]
+    ) {
+      lcs += 1;
+    }
+
+    const prefix = lcp > 0 ? a.slice(0, lcp).join("") : "";
+    const origCore = a.slice(lcp, a.length - lcs).join("");
+    const modCore = b.slice(lcp, b.length - lcs).join("");
+    const suffix = lcs > 0 ? a.slice(a.length - lcs).join("") : "";
+    const allWsOrInvis = INVISIBLE_OR_WS_ONLY_RE.test(orig) && INVISIBLE_OR_WS_ONLY_RE.test(mod);
+
+    const origSegs = [];
+    const modSegs = [];
+    if (prefix) {
+      buildStyledDiffSegments(prefix, 1, "delete", allWsOrInvis).forEach(function (s) {
+        origSegs.push(s);
+      });
+      buildStyledDiffSegments(prefix, 1, "insert", allWsOrInvis).forEach(function (s) {
+        modSegs.push(s);
+      });
+    }
+    if (origCore) {
+      buildStyledDiffSegments(origCore, 2, "delete", false).forEach(function (s) {
+        origSegs.push(s);
+      });
+    }
+    if (modCore) {
+      buildStyledDiffSegments(modCore, 2, "insert", false).forEach(function (s) {
+        modSegs.push(s);
+      });
+    }
+    if (suffix) {
+      buildStyledDiffSegments(suffix, 1, "delete", allWsOrInvis).forEach(function (s) {
+        origSegs.push(s);
+      });
+      buildStyledDiffSegments(suffix, 1, "insert", allWsOrInvis).forEach(function (s) {
+        modSegs.push(s);
+      });
+    }
+    return {
+      origSegs: mergeAdjacentDiffSegs(origSegs),
+      modSegs: mergeAdjacentDiffSegs(modSegs),
+    };
+  }
+
+  function extractLeftWordBoundary(text) {
+    if (typeof text !== "string" || text.length === 0) {
+      return { keep: text || "", expanded: "" };
+    }
+    const chars = Array.from(text);
+    let idx = chars.length;
+    while (idx > 0 && WORD_NUM_CHAR_RE.test(chars[idx - 1])) {
+      idx -= 1;
+    }
+    // Trim leading non-alphanumeric punctuation (e.g. a lone "." or "-" after space)
+    while (idx < chars.length && !WORD_NUM_CORE_RE.test(chars[idx])) {
+      idx += 1;
+    }
+    if (idx >= chars.length) {
+      return { keep: text, expanded: "" };
+    }
+    return {
+      keep: chars.slice(0, idx).join(""),
+      expanded: chars.slice(idx).join(""),
+    };
+  }
+
+  function extractRightWordBoundary(text, nextStartsWithWordNum) {
+    if (typeof text !== "string" || text.length === 0) {
+      return { expanded: "", rest: text || "" };
+    }
+    const chars = Array.from(text);
+    let idx = 0;
+    while (idx < chars.length && WORD_NUM_CHAR_RE.test(chars[idx])) {
+      idx += 1;
+    }
+    if (idx === 0) {
+      return { expanded: "", rest: text };
+    }
+    // Strip sentence-ending punctuation (., ,, -) unless bridging directly into another word/number diff
+    if (!nextStartsWithWordNum || idx < chars.length) {
+      while (idx > 0 && (chars[idx - 1] === "." || chars[idx - 1] === "," || chars[idx - 1] === "-")) {
+        idx -= 1;
+      }
+    }
+    if (idx === 0) {
+      return { expanded: "", rest: text };
+    }
+    return {
+      expanded: chars.slice(0, idx).join(""),
+      rest: chars.slice(idx).join(""),
+    };
+  }
+
+  function diffRunStartsWithWordNum(run) {
+    const d = run.deleted || "";
+    const i = run.inserted || "";
+    const dFirst = d.length > 0 ? Array.from(d)[0] : "";
+    const iFirst = i.length > 0 ? Array.from(i)[0] : "";
+    if (dFirst && /\s/.test(dFirst) && (!iFirst || /\s/.test(iFirst))) {
+      return false;
+    }
+    return (dFirst !== "" && WORD_NUM_CHAR_RE.test(dFirst)) || (iFirst !== "" && WORD_NUM_CHAR_RE.test(iFirst));
+  }
+
+  function diffRunEndsWithWordNum(run) {
+    const d = run.deleted || "";
+    const i = run.inserted || "";
+    const dChars = d.length > 0 ? Array.from(d) : [];
+    const iChars = i.length > 0 ? Array.from(i) : [];
+    const dLast = dChars.length > 0 ? dChars[dChars.length - 1] : "";
+    const iLast = iChars.length > 0 ? iChars[iChars.length - 1] : "";
+    if (dLast && /\s/.test(dLast) && (!iLast || /\s/.test(iLast))) {
+      return false;
+    }
+    return (dLast !== "" && WORD_NUM_CHAR_RE.test(dLast)) || (iLast !== "" && WORD_NUM_CHAR_RE.test(iLast));
+  }
+
+  function buildTwoTierTokenRuns(tokens, contextBefore, contextAfter, allowContextExpand) {
+    const rawRuns = [];
+    let hunkIdx = -1;
+    const list = Array.isArray(tokens) ? tokens : [];
+
+    for (let i = 0; i < list.length; i += 1) {
+      const tok = list[i];
+      if (!tok || typeof tok.text !== "string" || tok.text.length === 0) {
+        continue;
+      }
+      if (tok.op === "delete" || tok.op === "insert") {
+        const last = rawRuns[rawRuns.length - 1];
+        if (last && last.kind === "diff") {
+          if (tok.op === "delete") {
+            last.deleted += tok.text;
+          } else {
+            last.inserted += tok.text;
+          }
+        } else {
+          hunkIdx += 1;
+          rawRuns.push({
+            kind: "diff",
+            deleted: tok.op === "delete" ? tok.text : "",
+            inserted: tok.op === "insert" ? tok.text : "",
+            hunk: hunkIdx,
+          });
+        }
+      } else {
+        const last = rawRuns[rawRuns.length - 1];
+        if (last && last.kind === "equal") {
+          last.text += tok.text;
+        } else {
+          rawRuns.push({ kind: "equal", text: tok.text });
+        }
+      }
+    }
+
+    let ctxBeforeRest = typeof contextBefore === "string" ? contextBefore : "";
+    let ctxAfterRest = typeof contextAfter === "string" ? contextAfter : "";
+
+    for (let idx = 0; idx < rawRuns.length; idx += 1) {
+      const run = rawRuns[idx];
+      if (run.kind !== "diff") {
+        continue;
+      }
+      const isShort = run.deleted.length <= TWO_TIER_MAX_LEN && run.inserted.length <= TWO_TIER_MAX_LEN;
+      const isPureWsOrInvis =
+        (!run.deleted || INVISIBLE_OR_WS_ONLY_RE.test(run.deleted)) &&
+        (!run.inserted || INVISIBLE_OR_WS_ONLY_RE.test(run.inserted));
+      if (!isShort || isPureWsOrInvis) {
+        continue;
+      }
+
+      if (diffRunStartsWithWordNum(run)) {
+        if (idx > 0 && rawRuns[idx - 1].kind === "equal") {
+          const leftSplit = extractLeftWordBoundary(rawRuns[idx - 1].text);
+          if (leftSplit.expanded) {
+            rawRuns[idx - 1].text = leftSplit.keep;
+            run.deleted = leftSplit.expanded + run.deleted;
+            run.inserted = leftSplit.expanded + run.inserted;
+          }
+        } else if (idx === 0 && allowContextExpand && ctxBeforeRest) {
+          const leftSplit = extractLeftWordBoundary(ctxBeforeRest);
+          if (leftSplit.expanded) {
+            ctxBeforeRest = leftSplit.keep;
+            run.deleted = leftSplit.expanded + run.deleted;
+            run.inserted = leftSplit.expanded + run.inserted;
+          }
+        }
+      }
+
+      if (diffRunEndsWithWordNum(run)) {
+        if (idx < rawRuns.length - 1 && rawRuns[idx + 1].kind === "equal") {
+          const afterNext = rawRuns[idx + 2];
+          const nextStartsWord = Boolean(afterNext && afterNext.kind === "diff" && diffRunStartsWithWordNum(afterNext));
+          const rightSplit = extractRightWordBoundary(rawRuns[idx + 1].text, nextStartsWord);
+          if (rightSplit.expanded) {
+            rawRuns[idx + 1].text = rightSplit.rest;
+            run.deleted += rightSplit.expanded;
+            run.inserted += rightSplit.expanded;
+          }
+        } else if (idx === rawRuns.length - 1 && allowContextExpand && ctxAfterRest) {
+          const rightSplit = extractRightWordBoundary(ctxAfterRest, false);
+          if (rightSplit.expanded) {
+            ctxAfterRest = rightSplit.rest;
+            run.deleted += rightSplit.expanded;
+            run.inserted += rightSplit.expanded;
+          }
+        }
+      }
+    }
+
+    const items = [];
+    for (let idx = 0; idx < rawRuns.length; idx += 1) {
+      const run = rawRuns[idx];
+      if (run.kind === "equal") {
+        if (run.text) {
+          items.push({ kind: "equal", text: run.text });
+        }
+      } else {
+        const pair = computeTwoTierPair(run.deleted, run.inserted);
+        items.push({
+          kind: "diff",
+          deleted: run.deleted,
+          inserted: run.inserted,
+          origSegs: pair.origSegs,
+          modSegs: pair.modSegs,
+          hunk: run.hunk,
+        });
+      }
+    }
+
+    return {
+      contextBeforeRest: ctxBeforeRest,
+      contextAfterRest: ctxAfterRest,
+      items: items,
+    };
+  }
+
+  function buildTwoTierChangeData(chg, allowContextExpand) {
+    const tokens = Array.isArray(chg && chg.tokens) && chg.tokens.length > 0
+      ? chg.tokens
+      : (function () {
+          const fallback = [];
+          if (chg && chg.original_text) {
+            fallback.push({ op: "delete", text: String(chg.original_text) });
+          }
+          if (chg && chg.modified_text) {
+            fallback.push({ op: "insert", text: String(chg.modified_text) });
+          }
+          return fallback;
+        })();
+
+    const result = buildTwoTierTokenRuns(
+      tokens,
+      chg && chg.context_before ? String(chg.context_before) : "",
+      chg && chg.context_after ? String(chg.context_after) : "",
+      Boolean(allowContextExpand)
+    );
+
+    // Aggregate hero segments across the change items
+    const heroOrigSegs = [];
+    const heroModSegs = [];
+    let firstDiff = -1;
+    let lastDiff = -1;
+    for (let i = 0; i < result.items.length; i += 1) {
+      if (result.items[i].kind === "diff") {
+        if (firstDiff < 0) {
+          firstDiff = i;
+        }
+        lastDiff = i;
+      }
+    }
+    if (firstDiff >= 0) {
+      for (let i = firstDiff; i <= lastDiff; i += 1) {
+        const item = result.items[i];
+        if (item.kind === "equal") {
+          heroOrigSegs.push({ text: item.text, tier: 1, op: "delete", isInvisible: false });
+          heroModSegs.push({ text: item.text, tier: 1, op: "insert", isInvisible: false });
+        } else {
+          item.origSegs.forEach(function (s) {
+            heroOrigSegs.push(s);
+          });
+          item.modSegs.forEach(function (s) {
+            heroModSegs.push(s);
+          });
+        }
+      }
+    }
+
+    return {
+      contextBeforeRest: result.contextBeforeRest,
+      contextAfterRest: result.contextAfterRest,
+      items: result.items,
+      heroOrigSegs: mergeAdjacentDiffSegs(heroOrigSegs),
+      heroModSegs: mergeAdjacentDiffSegs(heroModSegs),
+    };
+  }
+
+  function truncateDiffSegs(segs, maxLen) {
+    const out = [];
+    let used = 0;
+    for (let i = 0; i < segs.length; i += 1) {
+      const seg = segs[i];
+      if (!seg || !seg.text) {
+        continue;
+      }
+      const chars = Array.from(seg.text);
+      if (used + chars.length <= maxLen) {
+        out.push(seg);
+        used += chars.length;
+      } else {
+        const remain = Math.max(0, maxLen - used - 1);
+        if (remain > 0) {
+          out.push({
+            text: chars.slice(0, remain).join("") + "…",
+            tier: seg.tier,
+            op: seg.op,
+            isInvisible: seg.isInvisible,
+          });
+        } else if (out.length > 0) {
+          out[out.length - 1] = Object.assign({}, out[out.length - 1], {
+            text: out[out.length - 1].text + "…",
+          });
+        } else {
+          out.push({ text: "…", tier: seg.tier, op: seg.op, isInvisible: false });
+        }
+        break;
+      }
+    }
+    return out;
+  }
+
+  function appendDiffSegs(container, segs, hunkIndex) {
+    for (let i = 0; i < segs.length; i += 1) {
+      const seg = segs[i];
+      if (!seg || !seg.text) {
+        continue;
+      }
+      const isDel = seg.op === "delete";
+      const tag = isDel ? "del" : "ins";
+      const cls = isDel
+        ? (seg.tier === 2 ? "diff-del-strong" : "diff-del")
+        : (seg.tier === 2 ? "diff-ins-strong" : "diff-ins");
+      const node = el(tag, cls, seg.text);
+      if (hunkIndex !== null && hunkIndex !== undefined) {
+        node.setAttribute("data-hunk-index", String(hunkIndex));
+      }
+      container.appendChild(node);
+    }
+  }
+
+  function appendTwoTierSide(container, changeData, side) {
+    if (changeData.contextBeforeRest) {
+      container.appendChild(el("span", "diff-context", "…" + changeData.contextBeforeRest));
+    }
+    let hasSideContent = false;
+    changeData.items.forEach(function (item) {
+      if (item.kind === "equal") {
+        container.appendChild(document.createTextNode(item.text));
+        hasSideContent = true;
+      } else {
+        const segs = side === "original" ? item.origSegs : item.modSegs;
+        if (segs.length > 0) {
+          appendDiffSegs(container, segs, null);
+          hasSideContent = true;
+        }
+      }
+    });
+    if (!hasSideContent) {
+      container.appendChild(
+        el(
+          "span",
+          "diff-context",
+          side === "original" ? "(Trống — không có ở bản gốc)" : "(Trống — đã bị xoá)"
+        )
+      );
+    }
+    if (changeData.contextAfterRest) {
+      container.appendChild(el("span", "diff-context", changeData.contextAfterRest + "…"));
+    }
+  }
+
+  function appendTwoTierInline(container, changeData) {
+    if (changeData.contextBeforeRest) {
+      container.appendChild(el("span", "diff-context", "…" + changeData.contextBeforeRest));
+    }
+    changeData.items.forEach(function (item) {
+      if (item.kind === "equal") {
+        container.appendChild(document.createTextNode(item.text));
+      } else {
+        appendDiffSegs(container, item.origSegs, null);
+        appendDiffSegs(container, item.modSegs, null);
+      }
+    });
+    if (changeData.contextAfterRest) {
+      container.appendChild(el("span", "diff-context", changeData.contextAfterRest + "…"));
+    }
+  }
+
+  function updateReviewProgressUI(scopeChanges, totalAllChanges) {
+    const wrap = byId("review-progress-wrap");
+    const textEl = byId("review-progress-text");
+    const barEl = byId("review-progress-bar");
+    const doneBadge = byId("review-progress-done-badge");
+
+    if (!totalAllChanges) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    const list = Array.isArray(scopeChanges) ? scopeChanges : [];
+    const totalInScope = list.length;
+    let reviewedInScope = 0;
+    list.forEach(function (chg) {
+      if (chg && state.reviewedIds.has(chg.id)) {
+        reviewedInScope += 1;
+      }
+    });
+
+    wrap.classList.remove("hidden");
+    textEl.textContent = "Đã xem " + reviewedInScope + " / " + totalInScope + " điểm";
+    barEl.value = totalInScope > 0 ? Math.round((reviewedInScope / totalInScope) * 100) : 0;
+    doneBadge.classList.toggle("hidden", !(totalInScope > 0 && reviewedInScope === totalInScope));
+  }
+
+  function formatShortPageTag(chg) {
+    if (!chg) {
+      return "—";
+    }
+    const hasOrig = hasPageNumber(chg.page_original);
+    const hasMod = hasPageNumber(chg.page_modified);
+    if (isDocxTextOnlyReport() && !hasOrig && hasMod) {
+      return "Trang PDF " + chg.page_modified;
+    }
+    if (hasOrig && hasMod) {
+      if (chg.page_original === chg.page_modified) {
+        return "Trang " + chg.page_original;
+      }
+      return "G" + chg.page_original + "→T" + chg.page_modified;
+    }
+    if (hasOrig) {
+      return "G" + chg.page_original;
+    }
+    if (hasMod) {
+      return "T" + chg.page_modified;
+    }
+    return "—";
+  }
+
+  function compactSnippet(text, maxLen) {
+    if (typeof text !== "string") {
+      return "";
+    }
+    const normalized = text.replace(/\s+/g, " ").trim();
+    if (!normalized) {
+      return "";
+    }
+    if (normalized.length <= maxLen) {
+      return normalized;
+    }
+    return normalized.slice(0, Math.max(1, maxLen - 1)) + "…";
+  }
+
+  function formatChangeTitle(chg) {
+    if (!chg) {
+      return "Điểm khác biệt";
+    }
+    const reasons = Array.isArray(chg.risk_reasons) ? chg.risk_reasons : [];
+    if (reasons.length > 0 && typeof reasons[0] === "string" && reasons[0].trim()) {
+      const firstReason = reasons[0].trim();
+      return firstReason.length <= 72 ? firstReason : firstReason.slice(0, 71).trimEnd() + "…";
+    }
+    const orig = typeof chg.original_text === "string" ? chg.original_text : "";
+    const mod = typeof chg.modified_text === "string" ? chg.modified_text : "";
+    if (INVISIBLE_CODEPOINT_RE.test(orig) || INVISIBLE_CODEPOINT_RE.test(mod)) {
+      return "Ký tự Unicode vô hình";
+    }
+    if ((!orig || INVISIBLE_OR_WS_ONLY_RE.test(orig)) && (!mod || INVISIBLE_OR_WS_ONLY_RE.test(mod))) {
+      return "Khác khoảng trắng / định dạng";
+    }
+    return CHANGE_TYPE_LABELS[chg.change_type] || "Thay đổi nội dung";
+  }
+
+  function formatChangeSummary(chg) {
+    if (!chg) {
+      return "";
+    }
+    const cType = chg.change_type || "replace";
+    if (cType === "insert" || cType === "page_added") {
+      const insertedChars = Number(chg.inserted_chars || (typeof chg.modified_text === "string" ? chg.modified_text.length : 0));
+      const preview = compactSnippet(visualizeInvisibleInSnippet(chg.modified_text || ""), 36);
+      return "+ Thêm mới " + formatNumberVi(insertedChars) + " ký tự" + (preview ? " · " + preview : "");
+    }
+    if (cType === "delete" || cType === "page_removed") {
+      const deletedChars = Number(chg.deleted_chars || (typeof chg.original_text === "string" ? chg.original_text.length : 0));
+      const preview = compactSnippet(visualizeInvisibleInSnippet(chg.original_text || ""), 36);
+      return "− Xoá " + formatNumberVi(deletedChars) + " ký tự" + (preview ? " · " + preview : "");
+    }
+    const origClean = compactSnippet(visualizeInvisibleInSnippet(chg.original_text || ""), 26);
+    const modClean = compactSnippet(visualizeInvisibleInSnippet(chg.modified_text || ""), 26);
+    if (!origClean && !modClean) {
+      return "[Khoảng trắng / ký tự ẩn]";
+    }
+    return (origClean || "(trống)") + " → " + (modClean || "(trống)");
+  }
+
+  function getSelectedFilteredChange() {
+    const list = Array.isArray(state.changeDetail.currentFiltered) ? state.changeDetail.currentFiltered : [];
+    if (list.length === 0) {
+      return null;
+    }
+    const match = list.find(function (c) {
+      return c && c.id === state.changeDetail.selectedId;
+    });
+    return match || list[0];
+  }
+
+  function toggleChangeReviewed(changeId) {
+    if (!changeId) {
+      return;
+    }
+    const filteredBefore = Array.isArray(state.changeDetail.currentFiltered)
+      ? state.changeDetail.currentFiltered
+      : [];
+    const prevIdx = filteredBefore.findIndex(function (c) {
+      return c && c.id === changeId;
+    });
+    const willBeReviewed = !state.reviewedIds.has(changeId);
+    if (willBeReviewed) {
+      state.reviewedIds.add(changeId);
+    } else {
+      state.reviewedIds.delete(changeId);
+    }
+
+    if (state.changeFilters.onlyUnreviewed && willBeReviewed && prevIdx >= 0) {
+      const remainingAfter = filteredBefore.filter(function (c) {
+        return c && c.id !== changeId;
+      });
+      if (remainingAfter.length > 0) {
+        const nextChoice = remainingAfter[Math.min(prevIdx, remainingAfter.length - 1)];
+        state.changeDetail.selectedId = nextChoice.id;
+      } else {
+        state.changeDetail.selectedId = null;
+      }
+    }
+
+    renderChangesTab();
+  }
+
+  function findVisualSlotIndexForChange(chg) {
+    if (!chg) {
+      return -1;
+    }
+    const slots = getVisualSlots();
+    if (!Array.isArray(slots) || slots.length === 0) {
+      return -1;
+    }
+    const chgOrig = hasPageNumber(chg.page_original) ? chg.page_original : null;
+    const chgMod = hasPageNumber(chg.page_modified) ? chg.page_modified : null;
+
+    if (isDocxTextOnlyReport()) {
+      if (chgMod === null) {
+        return -1;
+      }
+      return slots.findIndex(function (s) {
+        return s && hasPageNumber(s.page_modified) && s.page_modified === chgMod;
+      });
+    }
+
+    const exact = slots.findIndex(function (s) {
+      if (!s) {
+        return false;
+      }
+      const sOrig = hasPageNumber(s.page_original) ? s.page_original : null;
+      const sMod = hasPageNumber(s.page_modified) ? s.page_modified : null;
+      return sOrig === chgOrig && sMod === chgMod;
+    });
+    if (exact >= 0) {
+      return exact;
+    }
+
+    if (chgMod !== null) {
+      const byMod = slots.findIndex(function (s) {
+        return s && hasPageNumber(s.page_modified) && s.page_modified === chgMod;
+      });
+      if (byMod >= 0) {
+        return byMod;
+      }
+    }
+
+    if (chgOrig !== null) {
+      const byOrig = slots.findIndex(function (s) {
+        return s && hasPageNumber(s.page_original) && s.page_original === chgOrig;
+      });
+      if (byOrig >= 0) {
+        return byOrig;
+      }
+    }
+
+    return -1;
+  }
+
+  function jumpToVisualForChange(chg) {
+    const visualSlotIdx = findVisualSlotIndexForChange(chg);
+    if (visualSlotIdx < 0) {
+      return;
+    }
+    state.visual.slotIndex = visualSlotIdx;
+    state.visual.selectedBoxIdx = null;
+    state.visual.errorMessage = null;
+    byId("select-visual-page").value = String(visualSlotIdx);
+    activateTab("tab-visual");
+    renderVisualTab();
   }
 
   function hasPageNumber(value) {
@@ -1882,297 +3112,25 @@
     return idx >= 0 ? idx : 0;
   }
 
-  function extractFirstDiffRun(tokens) {
-    if (!Array.isArray(tokens) || tokens.length === 0) {
-      return null;
-    }
-    let started = false;
-    let deletedText = "";
-    let insertedText = "";
-    for (let i = 0; i < tokens.length; i += 1) {
-      const tok = tokens[i];
-      if (!tok || typeof tok.text !== "string") {
-        continue;
-      }
-      if (tok.op === "delete" || tok.op === "insert") {
-        started = true;
-        if (tok.op === "delete") {
-          deletedText += tok.text;
-        } else {
-          insertedText += tok.text;
-        }
-      } else if (started) {
-        break;
-      }
-    }
-    return started ? { deletedText: deletedText, insertedText: insertedText } : null;
-  }
-
-  function extractHunkSummaries(tokens) {
-    const hunks = [];
-    if (!Array.isArray(tokens) || tokens.length === 0) {
-      return hunks;
-    }
-    let origPos = 0;
-    let modPos = 0;
-    let origPrefix = "";
-    let modPrefix = "";
-    let current = null;
-
-    for (let i = 0; i < tokens.length; i += 1) {
-      const tok = tokens[i];
-      if (!tok || typeof tok.text !== "string") {
-        continue;
-      }
-      const len = tok.text.length;
-      if (tok.op === "delete" || tok.op === "insert") {
-        if (!current) {
-          current = {
-            index: hunks.length,
-            tokenEndIndex: i,
-            origStart: origPos,
-            origEnd: origPos,
-            modStart: modPos,
-            modEnd: modPos,
-            deletedText: "",
-            insertedText: "",
-            origContextBefore: origPrefix.slice(-80),
-            modContextBefore: modPrefix.slice(-80),
-            origContextAfter: "",
-            modContextAfter: "",
-          };
-          hunks.push(current);
-        }
-        current.tokenEndIndex = i;
-        if (tok.op === "delete") {
-          current.deletedText += tok.text;
-          origPos += len;
-          current.origEnd = origPos;
-          origPrefix = (origPrefix + tok.text).slice(-120);
-        } else {
-          current.insertedText += tok.text;
-          modPos += len;
-          current.modEnd = modPos;
-          modPrefix = (modPrefix + tok.text).slice(-120);
-        }
-      } else {
-        current = null;
-        origPos += len;
-        modPos += len;
-        origPrefix = (origPrefix + tok.text).slice(-120);
-        modPrefix = (modPrefix + tok.text).slice(-120);
-      }
-    }
-
-    for (let hIdx = 0; hIdx < hunks.length; hIdx += 1) {
-      const h = hunks[hIdx];
-      let origAfter = "";
-      let modAfter = "";
-      for (let tIdx = h.tokenEndIndex + 1; tIdx < tokens.length; tIdx += 1) {
-        const nextTok = tokens[tIdx];
-        if (!nextTok || typeof nextTok.text !== "string") {
-          continue;
-        }
-        if (nextTok.op !== "insert" && origAfter.length < 80) {
-          origAfter += nextTok.text;
-        }
-        if (nextTok.op !== "delete" && modAfter.length < 80) {
-          modAfter += nextTok.text;
-        }
-        if (origAfter.length >= 80 && modAfter.length >= 80) {
-          break;
-        }
-      }
-      h.origContextAfter = origAfter.slice(0, 80);
-      h.modContextAfter = modAfter.slice(0, 80);
-    }
-
-    return hunks;
-  }
-
-  function contextBeforeMatches(hunkCtx, changeCtx, posAtStart) {
-    if (!hunkCtx || !changeCtx) {
-      return false;
-    }
-    if (hunkCtx.endsWith(changeCtx)) {
-      return true;
-    }
-    if (posAtStart <= hunkCtx.length && hunkCtx.length >= 3 && changeCtx.endsWith(hunkCtx)) {
-      return true;
-    }
-    return false;
-  }
-
-  function contextAfterMatches(hunkCtx, changeCtx) {
-    if (!hunkCtx || !changeCtx) {
-      return false;
-    }
-    if (hunkCtx.startsWith(changeCtx)) {
-      return true;
-    }
-    if (hunkCtx.length >= 3 && changeCtx.startsWith(hunkCtx)) {
-      return true;
-    }
-    return false;
-  }
-
-  function findHunkIndexForChange(page, change, slotIdx) {
-    const tokens = page && Array.isArray(page.inline_tokens) ? page.inline_tokens : [];
-    const hunks = extractHunkSummaries(tokens);
-    if (hunks.length === 0) {
-      return -1;
-    }
-    if (!change || hunks.length === 1) {
-      return 0;
-    }
-
-    const pageDiffs = Array.isArray(state.report && state.report.page_diffs) ? state.report.page_diffs : [];
-    const allChanges = Array.isArray(state.report && state.report.changes) ? state.report.changes : [];
-    let ordinalIdx = 0;
-    let foundOrdinal = false;
-    for (let i = 0; i < allChanges.length; i += 1) {
-      const item = allChanges[i];
-      if (resolveSlotIndexForChange(item, pageDiffs) !== slotIdx) {
-        continue;
-      }
-      if (item === change || (change.id && item && item.id === change.id)) {
-        foundOrdinal = true;
-        break;
-      }
-      ordinalIdx += 1;
-    }
-    if (!foundOrdinal) {
-      ordinalIdx = 0;
-    }
-
-    const firstRun = extractFirstDiffRun(change.tokens);
-    const chgOrig =
-      typeof change.original_text === "string"
-        ? change.original_text
-        : typeof change.old_text === "string"
-          ? change.old_text
-          : "";
-    const chgMod =
-      typeof change.modified_text === "string"
-        ? change.modified_text
-        : typeof change.new_text === "string"
-          ? change.new_text
-          : "";
-    const ctxBefore = typeof change.context_before === "string" ? change.context_before : "";
-    const ctxAfter = typeof change.context_after === "string" ? change.context_after : "";
-    const hasModOff =
-      typeof change.char_offset_modified === "number" &&
-      Number.isFinite(change.char_offset_modified) &&
-      change.char_offset_modified >= 0 &&
-      hasPageNumber(page.page_modified);
-    const hasOrigOff =
-      typeof change.char_offset_original === "number" &&
-      Number.isFinite(change.char_offset_original) &&
-      change.char_offset_original >= 0 &&
-      hasPageNumber(page.page_original) &&
-      !isDocxTextOnlyReport();
-
-    let bestIdx = -1;
-    let bestScore = -1;
-    let bestOffsetDist = Infinity;
-    let bestOrdinalDist = Infinity;
-
-    for (let i = 0; i < hunks.length; i += 1) {
-      const h = hunks[i];
-      let score = 0;
-
-      const exactFirstRun =
-        firstRun !== null &&
-        h.deletedText === firstRun.deletedText &&
-        h.insertedText === firstRun.insertedText;
-      const exactFullText =
-        (chgOrig.length > 0 || chgMod.length > 0) &&
-        h.deletedText === chgOrig &&
-        h.insertedText === chgMod;
-
-      if (exactFirstRun || exactFullText) {
-        score += 2000;
-      } else {
-        const delPrefixOk =
-          (h.deletedText.length > 0 && chgOrig.startsWith(h.deletedText)) ||
-          (h.deletedText.length === 0 && chgOrig.length === 0);
-        const insPrefixOk =
-          (h.insertedText.length > 0 && chgMod.startsWith(h.insertedText)) ||
-          (h.insertedText.length === 0 && chgMod.length === 0);
-        if (delPrefixOk && insPrefixOk && (h.deletedText.length > 0 || h.insertedText.length > 0)) {
-          score += 1200;
-        } else if (
-          (h.deletedText.length > 0 && chgOrig.includes(h.deletedText)) ||
-          (h.insertedText.length > 0 && chgMod.includes(h.insertedText))
-        ) {
-          score += 600;
-        }
-      }
-
-      if (hasModOff) {
-        if (h.modStart === change.char_offset_modified) {
-          score += 500;
-        } else if (h.modStart <= change.char_offset_modified && change.char_offset_modified <= h.modEnd) {
-          score += 250;
-        }
-      }
-
-      if (hasOrigOff) {
-        if (h.origStart === change.char_offset_original) {
-          score += 400;
-        } else if (h.origStart <= change.char_offset_original && change.char_offset_original <= h.origEnd) {
-          score += 200;
-        }
-      }
-
-      if (
-        ctxBefore &&
-        (contextBeforeMatches(h.modContextBefore, ctxBefore, h.modStart) ||
-          contextBeforeMatches(h.origContextBefore, ctxBefore, h.origStart))
-      ) {
-        score += 350;
-      }
-
-      if (
-        ctxAfter &&
-        (contextAfterMatches(h.modContextAfter, ctxAfter) ||
-          contextAfterMatches(h.origContextAfter, ctxAfter))
-      ) {
-        score += 150;
-      }
-
-      const offsetDist = hasModOff
-        ? Math.abs(h.modStart - change.char_offset_modified)
-        : hasOrigOff
-          ? Math.abs(h.origStart - change.char_offset_original)
-          : Infinity;
-      const ordinalDist = Math.abs(i - ordinalIdx);
-
-      if (
-        score > bestScore ||
-        (score === bestScore && offsetDist < bestOffsetDist) ||
-        (score === bestScore && offsetDist === bestOffsetDist && ordinalDist < bestOrdinalDist)
-      ) {
-        bestScore = score;
-        bestIdx = i;
-        bestOffsetDist = offsetDist;
-        bestOrdinalDist = ordinalDist;
-      }
-    }
-
-    if (bestScore <= 0) {
-      return Math.max(0, Math.min(ordinalIdx, hunks.length - 1));
-    }
-    return bestIdx >= 0 ? bestIdx : 0;
-  }
-
   function renderChangesTab() {
+    if (!state.report) {
+      return;
+    }
     const container = byId("changes-list");
     const summaryEl = byId("changes-filter-summary");
     container.replaceChildren();
 
     const allChanges = Array.isArray(state.report.changes) ? state.report.changes : [];
+    updateRiskChipCounts(allChanges);
+    syncRiskFilterChipUI();
+    updateFocusBanner(allChanges);
+
     if (allChanges.length === 0) {
+      state.changeDetail.currentFiltered = [];
+      state.changeDetail.selectedId = null;
+      state.changeDetail.mobileView = "list";
+      updateReviewProgressUI([], 0);
+
       const checks = state.report.metadata?.checks;
       const textVerified =
         checks?.extraction_incomplete === false && checks?.diff_incomplete === false && checks?.ocr_complete === true;
@@ -2189,6 +3147,7 @@
         )
       );
       container.appendChild(box);
+      renderChangeDetailPane([], true);
       return;
     }
 
@@ -2196,16 +3155,21 @@
     const selectedRisk = state.changeFilters.risk;
     const selectedPageSlot = state.changeFilters.page;
     const searchQuery = state.changeFilters.search.trim().toLowerCase();
+    const onlyUnreviewed = Boolean(state.changeFilters.onlyUnreviewed);
 
-    const filterKey = [selectedRisk, selectedPageSlot, searchQuery].join("\u0000");
+    const filterKey = [selectedRisk, selectedPageSlot, searchQuery, onlyUnreviewed ? "1" : "0"].join("\u0000");
     if (state.changesPagination.filterKey !== filterKey) {
       state.changesPagination.filterKey = filterKey;
       state.changesPagination.limit = CHANGES_BATCH_SIZE;
     }
 
-    const filtered = allChanges
+    const scopeChanges = allChanges
       .filter(function (chg) {
-        if (selectedRisk !== "all" && chg.risk_level !== selectedRisk) {
+        if (selectedRisk === "important") {
+          if (chg.risk_level !== "critical" && chg.risk_level !== "high") {
+            return false;
+          }
+        } else if (selectedRisk !== "all" && chg.risk_level !== selectedRisk) {
           return false;
         }
         if (selectedPageSlot !== "all") {
@@ -2243,16 +3207,52 @@
         return compareChangeIds(a.id, b.id);
       });
 
+    updateReviewProgressUI(scopeChanges, allChanges.length);
+
+    const filtered = onlyUnreviewed
+      ? scopeChanges.filter(function (chg) {
+          return !state.reviewedIds.has(chg.id);
+        })
+      : scopeChanges;
+
+    state.changeDetail.currentFiltered = filtered;
+
     if (filtered.length === 0) {
+      state.changeDetail.selectedId = null;
+      state.changeDetail.mobileView = "list";
       summaryEl.textContent = "Đang hiển thị 0 / " + allChanges.length + " điểm thay đổi.";
       const box = el("div", "empty-box");
-      box.appendChild(el("h3", null, "Không có thay đổi khớp bộ lọc hiện tại"));
-      box.appendChild(el("p", null, "Hãy thử đổi mức độ rủi ro, trang hoặc xoá từ khóa tìm kiếm."));
+      box.appendChild(
+        el("h3", null, onlyUnreviewed && scopeChanges.length > 0 ? "Tất cả mục trong phạm vi này đã được rà soát" : "Không có thay đổi khớp bộ lọc hiện tại")
+      );
+      box.appendChild(
+        el(
+          "p",
+          null,
+          onlyUnreviewed && scopeChanges.length > 0
+            ? "Bạn có thể tắt bộ lọc Chưa duyệt để xem lại các mục đã đánh dấu."
+            : "Hãy thử đổi mức độ rủi ro, trang hoặc xoá từ khóa tìm kiếm."
+        )
+      );
       container.appendChild(box);
+      renderChangeDetailPane([], false);
       return;
     }
 
-    const visibleLimit = Math.max(CHANGES_BATCH_SIZE, Number(state.changesPagination.limit) || CHANGES_BATCH_SIZE);
+    let activeIdx = filtered.findIndex(function (chg) {
+      return chg && cIdMatch(chg, state.changeDetail.selectedId);
+    });
+    if (activeIdx < 0) {
+      activeIdx = 0;
+      state.changeDetail.selectedId = filtered[0].id;
+    }
+
+    let visibleLimit = Math.max(CHANGES_BATCH_SIZE, Number(state.changesPagination.limit) || CHANGES_BATCH_SIZE);
+    if (activeIdx >= visibleLimit) {
+      visibleLimit = Math.ceil((activeIdx + 1) / CHANGES_BATCH_SIZE) * CHANGES_BATCH_SIZE;
+      state.changesPagination.limit = visibleLimit;
+    }
+
     const visibleChanges = filtered.slice(0, visibleLimit);
     const remaining = filtered.length - visibleChanges.length;
 
@@ -2272,8 +3272,10 @@
     }
 
     const fragment = document.createDocumentFragment();
-    visibleChanges.forEach(function (chg) {
-      fragment.appendChild(buildChangeCard(chg));
+    visibleChanges.forEach(function (chg, idx) {
+      const isSelected = chg.id === state.changeDetail.selectedId;
+      const isReviewed = state.reviewedIds.has(chg.id);
+      fragment.appendChild(buildChangeMasterItem(chg, isSelected, isReviewed, idx));
     });
 
     if (remaining > 0) {
@@ -2292,7 +3294,7 @@
 
       const actions = el("div", "toolbar-group");
 
-      const showMoreBtn = el("button", "btn btn-secondary", "Hiển thị thêm (còn " + remaining + " mục)");
+      const showMoreBtn = el("button", "btn btn-secondary btn-sm", "Hiển thị thêm (còn " + remaining + " mục)");
       showMoreBtn.type = "button";
       showMoreBtn.setAttribute("data-action", "changes-show-more");
       showMoreBtn.setAttribute(
@@ -2304,7 +3306,7 @@
         renderChangesTab();
       });
 
-      const showAllBtn = el("button", "btn btn-ghost", "Hiện tất cả");
+      const showAllBtn = el("button", "btn btn-ghost btn-sm", "Hiện tất cả");
       showAllBtn.type = "button";
       showAllBtn.setAttribute("data-action", "changes-show-all");
       showAllBtn.setAttribute("aria-label", "Hiển thị tất cả " + filtered.length + " điểm thay đổi");
@@ -2320,331 +3322,1320 @@
     }
 
     container.appendChild(fragment);
+    renderChangeDetailPane(filtered, false);
   }
 
-  function buildChangeCard(chg) {
+  function cIdMatch(chg, id) {
+    return Boolean(chg && id !== null && id !== undefined && chg.id === id);
+  }
+
+  function updateMasterActiveItemUI(shouldScroll) {
+    const listEl = byId("changes-list");
+    const cards = listEl.querySelectorAll(".change-card");
+    let activeCard = null;
+    cards.forEach(function (card) {
+      const isSelected = card.getAttribute("data-change-id") === state.changeDetail.selectedId;
+      card.classList.toggle("is-active", isSelected);
+      const selectBtn = card.querySelector(".change-item-select");
+      if (selectBtn) {
+        selectBtn.setAttribute("aria-current", isSelected ? "true" : "false");
+      }
+      if (isSelected) {
+        activeCard = card;
+      }
+    });
+    if (shouldScroll && activeCard && typeof activeCard.scrollIntoView === "function") {
+      activeCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
+  function stepDetailChange(delta) {
+    const filtered = Array.isArray(state.changeDetail.currentFiltered) ? state.changeDetail.currentFiltered : [];
+    if (filtered.length === 0) {
+      return;
+    }
+    const currentIdx = filtered.findIndex(function (c) {
+      return c && c.id === state.changeDetail.selectedId;
+    });
+    const safeCurrent = currentIdx >= 0 ? currentIdx : 0;
+    const nextIdx = Math.max(0, Math.min(filtered.length - 1, safeCurrent + delta));
+    if (nextIdx === safeCurrent && currentIdx >= 0) {
+      return;
+    }
+    state.changeDetail.selectedId = filtered[nextIdx].id;
+
+    const visibleLimit = Math.max(CHANGES_BATCH_SIZE, Number(state.changesPagination.limit) || CHANGES_BATCH_SIZE);
+    if (nextIdx >= visibleLimit) {
+      state.changesPagination.limit = Math.ceil((nextIdx + 1) / CHANGES_BATCH_SIZE) * CHANGES_BATCH_SIZE;
+      renderChangesTab();
+      updateMasterActiveItemUI(true);
+    } else {
+      updateMasterActiveItemUI(true);
+      renderChangeDetailPane(filtered, false);
+    }
+  }
+
+  function buildMasterPreviewRow(chg) {
+    const row = el("span", "chg change-item-preview");
+    const cType = chg.change_type || "replace";
+    if (cType === "insert" || cType === "page_added") {
+      const insertedChars = Number(
+        chg.inserted_chars || (typeof chg.modified_text === "string" ? chg.modified_text.length : 0)
+      );
+      const rawMod = typeof chg.modified_text === "string" ? chg.modified_text : "";
+      const preview = INVISIBLE_OR_WS_ONLY_RE.test(rawMod)
+        ? visualizeInvisibleWhitespace(rawMod).slice(0, 24)
+        : compactSnippet(visualizeInvisibleInSnippet(rawMod), 26);
+      const insText = "+ Thêm " + formatNumberVi(insertedChars) + " ký tự" + (preview ? " · " + preview : "");
+      row.appendChild(el("ins", "diff-ins", insText));
+      return row;
+    }
+    if (cType === "delete" || cType === "page_removed") {
+      const deletedChars = Number(
+        chg.deleted_chars || (typeof chg.original_text === "string" ? chg.original_text.length : 0)
+      );
+      const rawOrig = typeof chg.original_text === "string" ? chg.original_text : "";
+      const preview = INVISIBLE_OR_WS_ONLY_RE.test(rawOrig)
+        ? visualizeInvisibleWhitespace(rawOrig).slice(0, 24)
+        : compactSnippet(visualizeInvisibleInSnippet(rawOrig), 26);
+      const delText = "− Xoá " + formatNumberVi(deletedChars) + " ký tự" + (preview ? " · " + preview : "");
+      row.appendChild(el("del", "diff-del", delText));
+      return row;
+    }
+
+    const changeData = buildTwoTierChangeData(chg, true);
+    const origText = changeData.heroOrigSegs.map(function (s) { return s.text; }).join("");
+    const modText = changeData.heroModSegs.map(function (s) { return s.text; }).join("");
+    const fromLabel = origText ? compactSnippet(origText, 24) || origText.slice(0, 24) : "(không có)";
+    const toLabel = modText ? compactSnippet(modText, 24) || modText.slice(0, 24) : "(xoá)";
+
+    row.appendChild(el("del", "diff-del", fromLabel));
+    const arrow = el("span", "chg-arrow", "→");
+    arrow.setAttribute("aria-hidden", "true");
+    row.appendChild(arrow);
+    row.appendChild(el("ins", "diff-ins", toLabel));
+    return row;
+  }
+
+  function buildChangeMasterItem(chg, isSelected, isReviewed, displayIndex) {
     const riskLevel = RISK_LABELS[chg.risk_level] ? chg.risk_level : "low";
-    const card = el("article", "change-card change-card-" + riskLevel);
+    const cardClass =
+      "change-card change-item change-card-" +
+      riskLevel +
+      (isSelected ? " is-active" : "") +
+      (isReviewed ? " is-reviewed" : "");
+    const card = el("article", cardClass);
+    card.setAttribute("data-change-id", chg.id);
 
-    const header = el("div", "change-card-header");
-    const tags = el("div", "change-card-tags");
-    tags.appendChild(el("span", "badge risk-" + riskLevel, RISK_LABELS[riskLevel]));
-    tags.appendChild(el("span", "badge risk-low", CHANGE_TYPE_LABELS[chg.change_type] || chg.change_type));
-    tags.appendChild(el("span", "change-page-tag", formatPagePair(chg.page_original, chg.page_modified)));
-    tags.appendChild(el("span", "change-id", chg.id));
-    tags.appendChild(
-      el("span", "change-delta", "-" + Number(chg.deleted_chars || 0) + " / +" + Number(chg.inserted_chars || 0) + " ký tự")
-    );
-
-    const jumpBtn = el("button", "btn btn-ghost btn-sm", "Xem trong trang →");
-    jumpBtn.type = "button";
-    jumpBtn.addEventListener("click", function () {
-      const slotIdx = findSlotIndexForChange(chg);
-      const pageDiffs = Array.isArray(state.report && state.report.page_diffs) ? state.report.page_diffs : [];
-      const targetPage = pageDiffs[slotIdx] || null;
-      const targetHunk = findHunkIndexForChange(targetPage, chg, slotIdx);
-      state.charDiff.slotIndex = slotIdx;
-      state.charDiff.activeHunk = targetHunk;
-      byId("select-diff-page").value = String(slotIdx);
-      activateTab("tab-char-diff");
-      renderCharDiffTab(true);
+    const checkBtn = el("button", "change-check-btn" + (isReviewed ? " is-checked" : ""), "✓");
+    checkBtn.type = "button";
+    checkBtn.setAttribute("role", "checkbox");
+    checkBtn.setAttribute("aria-checked", isReviewed ? "true" : "false");
+    checkBtn.setAttribute("data-action", "toggle-review");
+    checkBtn.setAttribute("aria-label", "Đánh dấu đã xem " + chg.id);
+    checkBtn.title = isReviewed ? "Bỏ đánh dấu đã xem" : "Đánh dấu đã xem";
+    checkBtn.addEventListener("click", function (event) {
+      event.stopPropagation();
+      toggleChangeReviewed(chg.id);
     });
 
-    header.appendChild(tags);
-    header.appendChild(jumpBtn);
-    card.appendChild(header);
+    const selectBtn = el("button", "change-item-select");
+    selectBtn.type = "button";
+    selectBtn.setAttribute("aria-current", isSelected ? "true" : "false");
 
-    const reasons = Array.isArray(chg.risk_reasons) ? chg.risk_reasons : [];
-    const codes = Array.isArray(chg.risk_codes) ? chg.risk_codes : [];
-    if (reasons.length > 0 || codes.length > 0) {
-      const reasonBox = el("div", "risk-reasons-box");
-      if (reasons.length > 0) {
-        const ul = el("ul", "risk-reasons-list");
-        reasons.forEach(function (r) {
-          ul.appendChild(el("li", null, r));
-        });
-        reasonBox.appendChild(ul);
-      }
-      if (codes.length > 0) {
-        const codeRow = el("div", "risk-codes-row");
-        codes.forEach(function (code) {
-          codeRow.appendChild(el("span", "code-pill", code));
-        });
-        reasonBox.appendChild(codeRow);
-      }
-      card.appendChild(reasonBox);
+    const topRow = el("span", "change-item-top");
+    topRow.appendChild(el("span", "badge risk-" + riskLevel, RISK_LABELS[riskLevel]));
+    topRow.appendChild(el("span", "change-page-tag", formatShortPageTag(chg)));
+    topRow.appendChild(el("span", "change-id", chg.id));
+    if (isReviewed) {
+      topRow.appendChild(el("span", "change-seen-tag", "✓ Đã xem"));
     }
 
-    const inlineBox = el("div", "inline-diff-box");
-    if (chg.context_before) {
-      inlineBox.appendChild(el("span", "diff-context", "…" + chg.context_before));
-    }
-    const tokens = Array.isArray(chg.tokens) ? chg.tokens : [];
-    if (tokens.length > 0) {
-      tokens.forEach(function (tok) {
-        appendDiffTokenNode(inlineBox, tok, null);
-      });
-    } else {
-      if (chg.original_text) {
-        inlineBox.appendChild(el("del", "diff-del", chg.original_text));
-      }
-      if (chg.modified_text) {
-        inlineBox.appendChild(el("ins", "diff-ins", chg.modified_text));
-      }
-    }
-    if (chg.context_after) {
-      inlineBox.appendChild(el("span", "diff-context", chg.context_after + "…"));
-    }
-    card.appendChild(inlineBox);
+    const orderNum = Number.isInteger(displayIndex) ? displayIndex + 1 : 1;
+    const titleText = orderNum + ". " + formatChangeTitle(chg);
+    const titleEl = el("span", "change-item-title", titleText);
 
-    const pairGrid = el("div", "change-pair-grid");
-    const origSide = el("div", "change-side-box");
-    origSide.appendChild(el("div", "change-side-label", "Nội dung ở Bản Gốc"));
-    origSide.appendChild(el("p", "change-side-text", chg.original_text || "(Trống — không có ở bản gốc)"));
+    const previewEl = buildMasterPreviewRow(chg);
+    previewEl.title = formatChangeSummary(chg);
 
-    const modSide = el("div", "change-side-box");
-    modSide.appendChild(el("div", "change-side-label", "Nội dung ở Bản Trả về"));
-    modSide.appendChild(el("p", "change-side-text", chg.modified_text || "(Trống — đã bị xoá)"));
+    selectBtn.appendChild(topRow);
+    selectBtn.appendChild(titleEl);
+    selectBtn.appendChild(previewEl);
+    selectBtn.addEventListener("click", function () {
+      state.changeDetail.selectedId = chg.id;
+      state.changeDetail.mobileView = "detail";
+      updateMasterActiveItemUI(false);
+      renderChangeDetailPane(state.changeDetail.currentFiltered, false);
+    });
 
-    pairGrid.appendChild(origSide);
-    pairGrid.appendChild(modSide);
-    card.appendChild(pairGrid);
-
+    card.appendChild(checkBtn);
+    card.appendChild(selectBtn);
     return card;
   }
 
-  function appendDiffTokenNode(parent, token, hunkIndex) {
-    if (!token || typeof token.text !== "string") {
-      return;
-    }
-    if (token.op === "delete") {
-      const delNode = el("del", "diff-del", token.text);
-      if (hunkIndex !== null) {
-        delNode.setAttribute("data-hunk-index", String(hunkIndex));
+  function buildDetailHeroBox(chg, changeData) {
+    const heroBox = el("div", "detail-hero-box");
+    heroBox.appendChild(el("span", "detail-hero-label", "THAY ĐỔI"));
+
+    const cType = chg.change_type || "replace";
+    const diffRow = el("div", "detail-hero-diff");
+
+    if (cType === "insert" || cType === "page_added") {
+      const charCount = Number(
+        chg.inserted_chars || (typeof chg.modified_text === "string" ? chg.modified_text.length : 0)
+      );
+      diffRow.classList.add("is-long");
+      diffRow.appendChild(
+        el("span", "detail-hero-single-badge detail-hero-single-ins", "+ Thêm mới " + formatNumberVi(charCount) + " ký tự")
+      );
+      const previewSegs = truncateDiffSegs(
+        buildStyledDiffSegments(String(chg.modified_text || ""), 1, "insert", false),
+        120
+      );
+      if (previewSegs.length > 0) {
+        const valWrap = el("span", "detail-hero-side");
+        const valSpan = el("span", "detail-hero-value detail-hero-value-b");
+        appendDiffSegs(valSpan, previewSegs, null);
+        valWrap.appendChild(valSpan);
+        diffRow.appendChild(valWrap);
       }
-      parent.appendChild(delNode);
-    } else if (token.op === "insert") {
-      const insNode = el("ins", "diff-ins", token.text);
-      if (hunkIndex !== null) {
-        insNode.setAttribute("data-hunk-index", String(hunkIndex));
+    } else if (cType === "delete" || cType === "page_removed") {
+      const charCount = Number(
+        chg.deleted_chars || (typeof chg.original_text === "string" ? chg.original_text.length : 0)
+      );
+      diffRow.classList.add("is-long");
+      diffRow.appendChild(
+        el("span", "detail-hero-single-badge detail-hero-single-del", "− Xoá " + formatNumberVi(charCount) + " ký tự")
+      );
+      const previewSegs = truncateDiffSegs(
+        buildStyledDiffSegments(String(chg.original_text || ""), 1, "delete", false),
+        120
+      );
+      if (previewSegs.length > 0) {
+        const valWrap = el("span", "detail-hero-side");
+        const valSpan = el("span", "detail-hero-value detail-hero-value-a");
+        appendDiffSegs(valSpan, previewSegs, null);
+        valWrap.appendChild(valSpan);
+        diffRow.appendChild(valWrap);
       }
-      parent.appendChild(insNode);
     } else {
-      parent.appendChild(document.createTextNode(token.text));
-    }
-  }
-
-  /* ---------------- Tab 2: Character-by-Character Diff ---------------- */
-  function assignHunkIndices(tokens) {
-    let hunkIdx = -1;
-    let inDiffRun = false;
-    const mapped = tokens.map(function (tok) {
-      const isDiff = tok && (tok.op === "delete" || tok.op === "insert");
-      if (isDiff) {
-        if (!inDiffRun) {
-          hunkIdx += 1;
-          inDiffRun = true;
-        }
-        return { token: tok, hunk: hunkIdx };
+      const origRawLen = changeData.heroOrigSegs.reduce(function (acc, s) {
+        return acc + (s.text ? s.text.length : 0);
+      }, 0);
+      const modRawLen = changeData.heroModSegs.reduce(function (acc, s) {
+        return acc + (s.text ? s.text.length : 0);
+      }, 0);
+      if (origRawLen + modRawLen > 80 || origRawLen > 50 || modRawLen > 50) {
+        diffRow.classList.add("is-long");
       }
-      inDiffRun = false;
-      return { token: tok, hunk: null };
-    });
-    return { mapped: mapped, totalHunks: hunkIdx + 1 };
-  }
 
-  function renderCharDiffTab(shouldScrollActiveHunk) {
-    const pageDiffs = Array.isArray(state.report.page_diffs) ? state.report.page_diffs : [];
-    const metaStrip = byId("char-diff-meta");
-    const viewer = byId("char-diff-viewer");
-    metaStrip.replaceChildren();
-    viewer.replaceChildren();
+      const sideA = el("span", "detail-hero-side");
+      sideA.appendChild(el("span", "detail-hero-tag detail-hero-tag-a", "A"));
+      const valA = el("span", "detail-hero-value detail-hero-value-a");
+      const heroA = truncateDiffSegs(changeData.heroOrigSegs, 140);
+      if (heroA.length > 0) {
+        appendDiffSegs(valA, heroA, null);
+      } else {
+        valA.appendChild(el("span", "diff-context", "(không có)"));
+      }
+      sideA.appendChild(valA);
 
-    byId("btn-mode-side").classList.toggle("is-active", state.charDiff.mode === "side");
-    byId("btn-mode-side").setAttribute("aria-pressed", state.charDiff.mode === "side" ? "true" : "false");
-    byId("btn-mode-inline").classList.toggle("is-active", state.charDiff.mode === "inline");
-    byId("btn-mode-inline").setAttribute("aria-pressed", state.charDiff.mode === "inline" ? "true" : "false");
+      const arrowIcon = el("span", "detail-hero-arrow", "→");
+      arrowIcon.setAttribute("aria-hidden", "true");
 
-    if (pageDiffs.length === 0) {
-      updateHunkNav(0, -1);
-      viewer.appendChild(el("div", "empty-box", "Không có dữ liệu trang để hiển thị."));
-      return;
+      const sideB = el("span", "detail-hero-side");
+      sideB.appendChild(el("span", "detail-hero-tag detail-hero-tag-b", "B"));
+      const valB = el("span", "detail-hero-value detail-hero-value-b");
+      const heroB = truncateDiffSegs(changeData.heroModSegs, 140);
+      if (heroB.length > 0) {
+        appendDiffSegs(valB, heroB, null);
+      } else {
+        valB.appendChild(el("span", "diff-context", "(đã xoá)"));
+      }
+      sideB.appendChild(valB);
+
+      diffRow.appendChild(sideA);
+      diffRow.appendChild(arrowIcon);
+      diffRow.appendChild(sideB);
     }
 
-    const safeSlot = Math.max(0, Math.min(state.charDiff.slotIndex, pageDiffs.length - 1));
-    state.charDiff.slotIndex = safeSlot;
-    byId("select-diff-page").value = String(safeSlot);
-    const page = pageDiffs[safeSlot];
+    heroBox.appendChild(diffRow);
 
-    const statusBadgeClass = "badge status-" + (page.status || "matched");
-    metaStrip.appendChild(el("span", statusBadgeClass, PAGE_STATUS_LABELS[page.status] || page.status));
-    metaStrip.appendChild(el("span", "page-summary-metric tabular-nums", "Strict: " + formatPercent(page.strict_similarity)));
-    metaStrip.appendChild(el("span", "page-summary-metric tabular-nums", "Normalized: " + formatPercent(page.normalized_similarity)));
-    metaStrip.appendChild(el("span", "page-summary-metric tabular-nums", "Thay đổi: " + Number(page.change_count || 0)));
-    metaStrip.appendChild(
-      el(
+    const reasons = Array.isArray(chg.risk_reasons) ? chg.risk_reasons : [];
+    const codes = Array.isArray(chg.risk_codes) ? chg.risk_codes : [];
+    const isHighRisk = chg.risk_level === "critical" || chg.risk_level === "high";
+    const reasonWrap = el("div", "detail-hero-reasons");
+
+    const reasonItems =
+      reasons.length > 0
+        ? reasons
+        : ["Thay đổi định dạng hoặc câu chữ nhỏ chưa kích hoạt cảnh báo rủi ro đặc biệt."];
+    reasonItems.forEach(function (reasonText) {
+      const p = el("p", "detail-reason-row");
+      const icon = el(
         "span",
-        "page-summary-metric tabular-nums",
-        "-" + Number(page.deleted_chars || 0) + " / +" + Number(page.inserted_chars || 0) + " ký tự"
-      )
-    );
-    const origExt = EXTRACTION_LABELS[page.extraction_method_original] || "—";
-    const modExt = EXTRACTION_LABELS[page.extraction_method_modified] || "—";
-    metaStrip.appendChild(el("span", "page-summary-metric", "Trích xuất: Gốc " + origExt + " · Trả về " + modExt));
+        "detail-reason-icon" + (isHighRisk ? " is-high" : ""),
+        "!"
+      );
+      icon.setAttribute("aria-hidden", "true");
+      p.appendChild(icon);
+      p.appendChild(el("span", null, reasonText));
+      reasonWrap.appendChild(p);
+    });
 
-    const tokens = Array.isArray(page.inline_tokens) ? page.inline_tokens : [];
-    if (tokens.length === 0) {
-      updateHunkNav(0, -1);
-      const box = el("div", "empty-box " + (page.exact_match ? "empty-box-safe" : ""));
+    if (codes.length > 0) {
+      const codeRow = el("div", "risk-codes-row");
+      codes.forEach(function (code) {
+        codeRow.appendChild(el("span", "code-pill", code));
+      });
+      reasonWrap.appendChild(codeRow);
+    }
+
+    heroBox.appendChild(reasonWrap);
+    return heroBox;
+  }
+
+  function buildDiffLegend() {
+    const legend = el("div", "detail-diff-legend");
+
+    const itemA = el("span", "detail-legend-item");
+    itemA.appendChild(el("del", "diff-del", "bị xoá"));
+    itemA.appendChild(document.createTextNode(" chỉ có ở A"));
+
+    const itemB = el("span", "detail-legend-item");
+    itemB.appendChild(el("ins", "diff-ins", "thêm mới"));
+    itemB.appendChild(document.createTextNode(" chỉ có ở B"));
+
+    const itemStrong = el("span", "detail-legend-item");
+    itemStrong.appendChild(el("del", "diff-del-strong", "đậm"));
+    itemStrong.appendChild(el("ins", "diff-ins-strong", "đậm"));
+    itemStrong.appendChild(document.createTextNode(" đúng ký tự khác nhau"));
+
+    legend.appendChild(itemA);
+    legend.appendChild(itemB);
+    legend.appendChild(itemStrong);
+    return legend;
+  }
+
+  function renderChangeDetailPane(filteredChanges, noChangesInReport) {
+    const workspace = byId("changes-workspace");
+    const riskBadge = byId("detail-risk-badge");
+    const counterEl = byId("detail-nav-counter");
+    const locationEl = byId("detail-meta-location");
+    const titleEl = byId("detail-title");
+    const prevBtn = byId("btn-detail-prev");
+    const nextBtn = byId("btn-detail-next");
+    const reviewBtn = byId("btn-detail-review");
+    const jumpVisualBtn = byId("btn-detail-jump-visual");
+    const footer = byId("change-detail-footer");
+    const body = byId("change-detail-body");
+    body.replaceChildren();
+
+    const list = Array.isArray(filteredChanges) ? filteredChanges : [];
+    workspace.classList.toggle("is-mobile-detail", state.changeDetail.mobileView === "detail" && list.length > 0);
+
+    if (list.length === 0) {
+      riskBadge.className = "badge risk-low hidden";
+      riskBadge.textContent = "";
+      counterEl.textContent = "0 / 0";
+      locationEl.textContent = "";
+      titleEl.textContent = noChangesInReport ? "Không có điểm khác biệt" : "Chưa có điểm nào khớp bộ lọc";
+      prevBtn.disabled = true;
+      nextBtn.disabled = true;
+      reviewBtn.disabled = true;
+      reviewBtn.className = "btn btn-primary";
+      reviewBtn.setAttribute("aria-pressed", "false");
+      reviewBtn.textContent = "Đánh dấu đã xem";
+      jumpVisualBtn.disabled = true;
+      footer.classList.add("hidden");
+
+      const box = el("div", noChangesInReport ? "empty-box empty-box-safe" : "empty-box");
       box.appendChild(
-        el("h3", null, page.exact_match ? "Trang này khớp văn bản 100%" : "Trang không có nội dung văn bản trích xuất")
+        el("h3", null, noChangesInReport ? "Không có sai khác văn bản nào cần rà soát" : "Chọn một điểm thay đổi để xem chi tiết")
       );
       box.appendChild(
         el(
           "p",
           null,
-          page.exact_match
-            ? "Không có sai khác ký tự nào ở trang này. Bạn có thể chuyển sang tab Đối chiếu trực quan để kiểm tra chữ ký hoặc con dấu."
-            : "Trang PDF này trống hoặc chỉ chứa hình ảnh."
+          noChangesInReport
+            ? "Toàn bộ văn bản khớp nhau. Bạn có thể kiểm tra thêm tab Hình ảnh trang hoặc Chữ ẩn & ký tự lạ."
+            : "Hãy điều chỉnh bộ lọc ở cột trái để hiển thị các điểm thay đổi."
         )
       );
-      viewer.appendChild(box);
+      body.appendChild(box);
       return;
     }
 
-    const { mapped, totalHunks } = assignHunkIndices(tokens);
-    state.charDiff.hunkCount = totalHunks;
-    if (totalHunks === 0) {
-      state.charDiff.activeHunk = -1;
-    } else if (state.charDiff.activeHunk >= totalHunks) {
-      state.charDiff.activeHunk = 0;
+    let activeIdx = list.findIndex(function (c) {
+      return c && c.id === state.changeDetail.selectedId;
+    });
+    if (activeIdx < 0) {
+      activeIdx = 0;
+      state.changeDetail.selectedId = list[0].id;
     }
-    updateHunkNav(totalHunks, state.charDiff.activeHunk);
+    const chg = list[activeIdx];
+    const riskLevel = RISK_LABELS[chg.risk_level] ? chg.risk_level : "low";
 
-    if (state.charDiff.mode === "inline") {
-      const col = el("div", "diff-column");
-      const header = el("div", "diff-column-header");
-      header.appendChild(el("span", null, "So sánh gộp dòng — " + formatPagePair(page.page_original, page.page_modified)));
-      header.appendChild(el("span", "tabular-nums", totalHunks + " cụm khác biệt"));
-      const body = el("div", "diff-column-body");
-      mapped.forEach(function (item) {
-        appendDiffTokenNode(body, item.token, item.hunk);
-      });
-      col.appendChild(header);
-      col.appendChild(body);
-      viewer.appendChild(col);
-    } else {
-      const grid = el("div", "side-by-side-grid");
+    riskBadge.className = "badge risk-" + riskLevel;
+    riskBadge.textContent = RISK_LABELS[riskLevel];
+    counterEl.textContent = (activeIdx + 1) + " / " + list.length;
+    locationEl.textContent = " · " + formatPagePair(chg.page_original, chg.page_modified) + " · " + chg.id;
+    titleEl.textContent = formatChangeTitle(chg);
 
-      const leftCol = el("div", "diff-column");
-      const leftHead = el("div", "diff-column-header");
-      let leftTitle = "Bản PDF Gốc (Không có trang này)";
-      if (isDocxTextOnlyReport()) {
-        leftTitle =
-          "Bản Word Gốc (.docx) · Khớp đoạn trang " +
-          (page.page_modified !== null && page.page_modified !== undefined ? page.page_modified : "—");
-      } else if (isDocxHybridReport()) {
-        leftTitle =
-          page.page_original !== null && page.page_original !== undefined
-            ? "Word gốc (dựng PDF) · Trang " + page.page_original
-            : "Word gốc (Không có trang này)";
-      } else if (page.page_original !== null && page.page_original !== undefined) {
-        leftTitle = "Bản PDF Gốc · Trang " + page.page_original;
+    prevBtn.disabled = activeIdx <= 0;
+    nextBtn.disabled = activeIdx >= list.length - 1;
+
+    footer.classList.remove("hidden");
+    const isReviewed = state.reviewedIds.has(chg.id);
+    reviewBtn.disabled = false;
+    reviewBtn.className = isReviewed ? "btn btn-done" : "btn btn-primary";
+    reviewBtn.setAttribute("aria-pressed", isReviewed ? "true" : "false");
+    reviewBtn.textContent = isReviewed ? "✓ Đã xem điểm này" : "Đánh dấu đã xem";
+
+    jumpVisualBtn.textContent = isDocxTextOnlyReport() ? "Xem ảnh PDF trả về" : "Xem trên ảnh trang";
+    jumpVisualBtn.disabled = findVisualSlotIndexForChange(chg) < 0;
+
+    const cType = chg.change_type || "replace";
+    const isReplace = cType === "replace";
+    const changeData = buildTwoTierChangeData(chg, isReplace);
+
+    body.appendChild(buildDetailHeroBox(chg, changeData));
+    body.appendChild(buildSmartChangeDiffView(chg, changeData));
+    body.appendChild(buildDiffLegend());
+  }
+
+  function countTextLines(text) {
+    if (typeof text !== "string" || text.length === 0) {
+      return 0;
+    }
+    return text.replace(/\r\n/g, "\n").split("\n").length;
+  }
+
+  function appendTwoTierSideCore(container, changeData, side) {
+    let hasSideContent = false;
+    changeData.items.forEach(function (item) {
+      if (item.kind === "equal") {
+        container.appendChild(document.createTextNode(item.text));
+        hasSideContent = true;
+      } else {
+        const segs = side === "original" ? item.origSegs : item.modSegs;
+        if (segs.length > 0) {
+          appendDiffSegs(container, segs, null);
+          hasSideContent = true;
+        }
       }
-      leftHead.appendChild(el("span", null, leftTitle));
-      leftHead.appendChild(el("span", "badge risk-critical", "Xoá: -" + Number(page.deleted_chars || 0)));
-      const leftBody = el("div", "diff-column-body");
-
-      const rightCol = el("div", "diff-column");
-      const rightHead = el("div", "diff-column-header");
-      rightHead.appendChild(
+    });
+    if (!hasSideContent) {
+      container.appendChild(
         el(
           "span",
-          null,
-          page.page_modified !== null && page.page_modified !== undefined
-            ? "Bản PDF Trả về · Trang " + page.page_modified
-            : "Bản PDF Trả về (Trang đã bị xoá)"
+          "diff-context",
+          side === "original" ? "(Trống — không có ở bản gốc)" : "(Trống — đã bị xoá)"
         )
       );
-      rightHead.appendChild(el("span", "badge status-matched", "Thêm: +" + Number(page.inserted_chars || 0)));
-      const rightBody = el("div", "diff-column-body");
+    }
+  }
 
-      mapped.forEach(function (item) {
-        const tok = item.token;
-        if (tok.op === "equal") {
-          leftBody.appendChild(document.createTextNode(tok.text));
-          rightBody.appendChild(document.createTextNode(tok.text));
-        } else if (tok.op === "delete") {
-          appendDiffTokenNode(leftBody, tok, item.hunk);
-        } else if (tok.op === "insert") {
-          appendDiffTokenNode(rightBody, tok, item.hunk);
+  function appendTwoTierInlineCore(container, changeData) {
+    changeData.items.forEach(function (item) {
+      if (item.kind === "equal") {
+        container.appendChild(document.createTextNode(item.text));
+      } else {
+        appendDiffSegs(container, item.origSegs, null);
+        appendDiffSegs(container, item.modSegs, null);
+      }
+    });
+  }
+
+  function appendVisualizedBlockLine(container, lineText) {
+    if (typeof lineText !== "string" || lineText.length === 0) {
+      container.appendChild(document.createTextNode("\u00A0"));
+      return;
+    }
+    const chars = Array.from(lineText);
+    let buf = "";
+    for (let i = 0; i < chars.length; i += 1) {
+      const ch = chars[i];
+      if (INVISIBLE_CODEPOINT_RE.test(ch) || ch === "\u00A0") {
+        if (buf) {
+          container.appendChild(document.createTextNode(buf));
+          buf = "";
         }
+        container.appendChild(el("span", "anomaly-invis-mark", formatCodepointGlyph(ch)));
+      } else {
+        buf += ch;
+      }
+    }
+    if (buf) {
+      container.appendChild(document.createTextNode(buf));
+    }
+  }
+
+  function buildCleanBlockLines(text, kind, isLong, isExpanded) {
+    const isInsert = kind === "insert";
+    const cls =
+      "diff-block-lines " +
+      (isInsert ? "diff-block-ins" : "diff-block-del") +
+      (isLong ? " detail-scroll-box" + (isExpanded ? " is-expanded" : "") : "");
+    const wrap = el("div", cls);
+    const normalized = typeof text === "string" ? text.replace(/\r\n/g, "\n") : "";
+    const lines = normalized.length > 0 ? normalized.split("\n") : [""];
+    const markChar = isInsert ? "+" : "−";
+
+    lines.forEach(function (lineText) {
+      const row = el("div", "diff-block-line");
+      const mark = el("span", "diff-block-mark", markChar);
+      mark.setAttribute("aria-hidden", "true");
+      const textNode = el("span", "diff-block-line-text");
+      appendVisualizedBlockLine(textNode, lineText);
+      row.appendChild(mark);
+      row.appendChild(textNode);
+      wrap.appendChild(row);
+    });
+    return wrap;
+  }
+
+  function buildCompareEmptySlot(isInsert, charCount, lineCount, hasContext) {
+    const slot = el("div", "compare-empty-slot");
+    const safeLines = Math.max(1, Number(lineCount) || 1);
+    const whereText = hasContext ? "giữa hai đoạn ngữ cảnh trên và dưới." : "tại vị trí này.";
+    if (isInsert) {
+      slot.appendChild(el("p", "compare-empty-title", "— Không có nội dung tại vị trí này ở Bản gốc —"));
+      slot.appendChild(
+        el(
+          "p",
+          "compare-empty-desc",
+          "Bản cần kiểm tra đã chèn thêm +" +
+            formatNumberVi(charCount) +
+            " ký tự (" +
+            formatNumberVi(safeLines) +
+            " dòng) vào " +
+            whereText
+        )
+      );
+    } else {
+      slot.appendChild(el("p", "compare-empty-title", "— Nội dung này đã bị xoá khỏi Bản cần kiểm tra —"));
+      slot.appendChild(
+        el(
+          "p",
+          "compare-empty-desc",
+          "Đã bỏ đi " +
+            formatNumberVi(charCount) +
+            " ký tự (" +
+            formatNumberVi(safeLines) +
+            " dòng) " +
+            whereText
+        )
+      );
+    }
+    return slot;
+  }
+
+  function buildCompareContextRow(labelText, contentText, rowModifier) {
+    const row = el("div", "compare-row compare-row-context " + rowModifier);
+    const cellA = el("div", "compare-ctx-cell compare-ctx-a");
+    cellA.appendChild(el("span", "compare-ctx-label", labelText));
+    cellA.appendChild(el("p", "compare-ctx-text", contentText));
+
+    const cellB = el("div", "compare-ctx-cell compare-ctx-b");
+    cellB.appendChild(el("span", "compare-ctx-label", labelText));
+    cellB.appendChild(el("p", "compare-ctx-text", contentText));
+
+    row.appendChild(cellA);
+    row.appendChild(cellB);
+    return row;
+  }
+
+  function bindSyncedDetailScroll(boxA, boxB) {
+    if (!boxA || !boxB) {
+      return;
+    }
+    let syncing = false;
+    function sync(src, dst) {
+      if (syncing) {
+        return;
+      }
+      syncing = true;
+      try {
+        const srcMax = Math.max(0, (src.scrollHeight || 0) - (src.clientHeight || 0));
+        const dstMax = Math.max(0, (dst.scrollHeight || 0) - (dst.clientHeight || 0));
+        const nextTop =
+          srcMax > 0 && dstMax > 0
+            ? Math.round((src.scrollTop / srcMax) * dstMax)
+            : src.scrollTop;
+        if (dst.scrollTop !== nextTop) {
+          dst.scrollTop = nextTop;
+        }
+      } finally {
+        const release = function () {
+          syncing = false;
+        };
+        if (typeof window.requestAnimationFrame === "function") {
+          window.requestAnimationFrame(release);
+        } else {
+          window.setTimeout(release, 0);
+        }
+      }
+    }
+    boxA.addEventListener("scroll", function () {
+      sync(boxA, boxB);
+    });
+    boxB.addEventListener("scroll", function () {
+      sync(boxB, boxA);
+    });
+  }
+
+  function buildSmartChangeDiffView(chg, changeData) {
+    const section = el("div", "detail-diff-section");
+    const cType = chg.change_type || "replace";
+    const isInsert = cType === "insert" || cType === "page_added";
+    const isDelete = cType === "delete" || cType === "page_removed";
+    const isSingleSide = isInsert || isDelete;
+    const isExpanded = state.changeDetail.expandedIds.has(chg.id);
+    const data = changeData || buildTwoTierChangeData(chg, !isSingleSide);
+
+    const origText = String(chg.original_text || "");
+    const modText = String(chg.modified_text || "");
+    const mainText = isInsert ? modText : isDelete ? origText : "";
+    const singleCharCount = isInsert
+      ? Number(chg.inserted_chars || modText.length)
+      : Number(chg.deleted_chars || origText.length);
+    const singleLineCount = isSingleSide ? Math.max(1, countTextLines(mainText)) : 0;
+    const useBlockLines = isSingleSide && (mainText.length > 120 || singleLineCount >= 3);
+
+    const maxSideLen = isSingleSide ? mainText.length : Math.max(origText.length, modText.length);
+    const maxLines = isSingleSide ? singleLineCount : Math.max(countTextLines(origText), countTextLines(modText));
+    const isLong = isSingleSide ? maxSideLen > 360 || maxLines > 8 : maxSideLen > 500 || maxLines > 10;
+
+    const ctxBefore = isSingleSide
+      ? (chg.context_before ? String(chg.context_before) : "")
+      : (data.contextBeforeRest || "");
+    const ctxAfter = isSingleSide
+      ? (chg.context_after ? String(chg.context_after) : "")
+      : (data.contextAfterRest || "");
+    const hasContext = Boolean(ctxBefore || ctxAfter);
+
+    // Unified view bar for ALL change types (replace, insert, delete, page_added, page_removed)
+    const viewBar = el("div", "detail-view-bar");
+    viewBar.appendChild(el("span", "detail-view-title", "So sánh trực tiếp Bản gốc (A) và Bản kiểm tra (B)"));
+
+    const viewControls = el("div", "detail-view-controls");
+    const toggleGroup = el("div", "detail-view-toggle");
+    toggleGroup.setAttribute("role", "group");
+    toggleGroup.setAttribute("aria-label", "Chế độ xem chi tiết thay đổi");
+
+    const btnSplit = el(
+      "button",
+      "btn btn-toggle btn-sm" + (state.changeDetail.viewMode === "split" ? " is-active" : ""),
+      "Song song"
+    );
+    btnSplit.type = "button";
+    btnSplit.setAttribute("data-detail-view", "split");
+    btnSplit.setAttribute("aria-pressed", state.changeDetail.viewMode === "split" ? "true" : "false");
+    btnSplit.addEventListener("click", function () {
+      state.changeDetail.viewMode = "split";
+      renderChangeDetailPane(state.changeDetail.currentFiltered, false);
+    });
+
+    const btnInline = el(
+      "button",
+      "btn btn-toggle btn-sm" + (state.changeDetail.viewMode === "inline" ? " is-active" : ""),
+      "Gộp dòng"
+    );
+    btnInline.type = "button";
+    btnInline.setAttribute("data-detail-view", "inline");
+    btnInline.setAttribute("aria-pressed", state.changeDetail.viewMode === "inline" ? "true" : "false");
+    btnInline.addEventListener("click", function () {
+      state.changeDetail.viewMode = "inline";
+      renderChangeDetailPane(state.changeDetail.currentFiltered, false);
+    });
+
+    toggleGroup.appendChild(btnSplit);
+    toggleGroup.appendChild(btnInline);
+    viewControls.appendChild(toggleGroup);
+
+    if (isLong) {
+      const expandBtn = el("button", "btn btn-ghost btn-sm detail-expand-btn", isExpanded ? "Thu gọn" : "Mở rộng toàn bộ");
+      expandBtn.type = "button";
+      expandBtn.setAttribute("data-action", "toggle-detail-expand");
+      expandBtn.setAttribute("aria-expanded", isExpanded ? "true" : "false");
+      expandBtn.addEventListener("click", function () {
+        if (state.changeDetail.expandedIds.has(chg.id)) {
+          state.changeDetail.expandedIds.delete(chg.id);
+        } else {
+          state.changeDetail.expandedIds.add(chg.id);
+        }
+        renderChangeDetailPane(state.changeDetail.currentFiltered, false);
       });
-
-      leftCol.appendChild(leftHead);
-      leftCol.appendChild(leftBody);
-      rightCol.appendChild(rightHead);
-      rightCol.appendChild(rightBody);
-      grid.appendChild(leftCol);
-      grid.appendChild(rightCol);
-      viewer.appendChild(grid);
+      viewControls.appendChild(expandBtn);
     }
 
-    if (state.charDiff.activeHunk >= 0) {
-      highlightActiveHunk(Boolean(shouldScrollActiveHunk));
+    viewBar.appendChild(viewControls);
+    section.appendChild(viewBar);
+
+    if (state.changeDetail.viewMode === "inline") {
+      const inlineBox = el("div", "inline-diff-box");
+      if (ctxBefore) {
+        const ctxEl = el("div", "inline-ctx-block");
+        ctxEl.appendChild(el("span", "compare-ctx-label", "Giống nhau · Ngay trước chỗ đổi"));
+        ctxEl.appendChild(el("p", "compare-ctx-text", "…" + ctxBefore));
+        inlineBox.appendChild(ctxEl);
+      }
+
+      if (isSingleSide && useBlockLines) {
+        const blockWrap = el("div", "inline-diff-content");
+        blockWrap.appendChild(buildCleanBlockLines(mainText, isInsert ? "insert" : "delete", isLong, isExpanded));
+        inlineBox.appendChild(blockWrap);
+      } else {
+        const content = el(
+          "div",
+          "inline-diff-content" + (isLong ? " detail-scroll-box" + (isExpanded ? " is-expanded" : "") : "")
+        );
+        if (isSingleSide) {
+          if (mainText) {
+            appendDiffSegs(content, buildStyledDiffSegments(mainText, 1, isInsert ? "insert" : "delete", false), null);
+          } else {
+            content.appendChild(el("span", "diff-context", "(Không có ký tự hiển thị)"));
+          }
+        } else {
+          appendTwoTierInlineCore(content, data);
+        }
+        inlineBox.appendChild(content);
+      }
+
+      if (ctxAfter) {
+        const ctxEl = el("div", "inline-ctx-block inline-ctx-block-after");
+        ctxEl.appendChild(el("span", "compare-ctx-label", "Giống nhau · Ngay sau chỗ đổi"));
+        ctxEl.appendChild(el("p", "compare-ctx-text", ctxAfter + "…"));
+        inlineBox.appendChild(ctxEl);
+      }
+
+      section.appendChild(inlineBox);
+      return section;
     }
-  }
 
-  function updateHunkNav(total, activeIdx) {
-    const prevBtn = byId("btn-prev-hunk");
-    const nextBtn = byId("btn-next-hunk");
-    const counter = byId("hunk-counter");
+    // Split mode (default): 2-column aligned comparison A <-> B for ALL change types
+    const pairGrid = el("div", "change-pair-grid compare-align-grid");
 
-    prevBtn.disabled = total === 0;
-    nextBtn.disabled = total === 0;
-    if (total === 0) {
-      counter.textContent = "0 / 0";
-    } else if (activeIdx < 0) {
-      counter.textContent = "— / " + total;
+    // Row 1: Column Headers with clear status pills
+    const headRow = el("div", "compare-row compare-row-header");
+    const headA = el("div", "compare-head-cell compare-head-a");
+    headA.appendChild(el("span", null, "A · Bản gốc"));
+    const statusAText = isInsert
+      ? "Không có đoạn này"
+      : isDelete
+        ? "Đã bị xoá −" + formatNumberVi(singleCharCount) + " ký tự"
+        : "Bản gốc";
+    const statusAClass = isDelete ? "compare-status-pill compare-status-del" : "compare-status-pill compare-status-neutral";
+    headA.appendChild(el("span", statusAClass, statusAText));
+
+    const headB = el("div", "compare-head-cell compare-head-b");
+    headB.appendChild(el("span", null, "B · Bản cần kiểm tra"));
+    const statusBText = isInsert
+      ? "Thêm mới +" + formatNumberVi(singleCharCount) + " ký tự"
+      : isDelete
+        ? "Không còn ở Bản B"
+        : "Bản kiểm tra";
+    const statusBClass = isInsert ? "compare-status-pill compare-status-ins" : "compare-status-pill compare-status-neutral";
+    headB.appendChild(el("span", statusBClass, statusBText));
+
+    headRow.appendChild(headA);
+    headRow.appendChild(headB);
+    pairGrid.appendChild(headRow);
+
+    // Row 2: Aligned Context Before (both sides show identical anchor)
+    if (ctxBefore) {
+      pairGrid.appendChild(buildCompareContextRow("Giống nhau · Ngay trước chỗ đổi", "…" + ctxBefore, "compare-row-before"));
+    }
+
+    // Row 3: Direct Diff Comparison Row
+    const diffRow = el("div", "compare-row compare-row-diff");
+    const cellA = el("div", "compare-diff-cell change-side-orig");
+    cellA.setAttribute("data-side-label", "A · Bản gốc");
+    const cellB = el("div", "compare-diff-cell change-side-mod");
+    cellB.setAttribute("data-side-label", "B · Bản cần kiểm tra");
+
+    if (isInsert) {
+      cellA.appendChild(buildCompareEmptySlot(true, singleCharCount, singleLineCount, hasContext));
+      if (useBlockLines) {
+        cellB.appendChild(buildCleanBlockLines(mainText, "insert", isLong, isExpanded));
+      } else {
+        const modP = el("p", "change-side-text");
+        if (mainText) {
+          appendDiffSegs(modP, buildStyledDiffSegments(mainText, 1, "insert", false), null);
+        } else {
+          modP.appendChild(el("span", "diff-context", "(Không có ký tự hiển thị)"));
+        }
+        cellB.appendChild(modP);
+      }
+    } else if (isDelete) {
+      if (useBlockLines) {
+        cellA.appendChild(buildCleanBlockLines(mainText, "delete", isLong, isExpanded));
+      } else {
+        const origP = el("p", "change-side-text");
+        if (mainText) {
+          appendDiffSegs(origP, buildStyledDiffSegments(mainText, 1, "delete", false), null);
+        } else {
+          origP.appendChild(el("span", "diff-context", "(Không có ký tự hiển thị)"));
+        }
+        cellA.appendChild(origP);
+      }
+      cellB.appendChild(buildCompareEmptySlot(false, singleCharCount, singleLineCount, hasContext));
     } else {
-      counter.textContent = (activeIdx + 1) + " / " + total;
+      const origContent = el(
+        "p",
+        "change-side-text" + (isLong ? " detail-scroll-box" + (isExpanded ? " is-expanded" : "") : "")
+      );
+      appendTwoTierSideCore(origContent, data, "original");
+      cellA.appendChild(origContent);
+
+      const modContent = el(
+        "p",
+        "change-side-text" + (isLong ? " detail-scroll-box" + (isExpanded ? " is-expanded" : "") : "")
+      );
+      appendTwoTierSideCore(modContent, data, "modified");
+      cellB.appendChild(modContent);
+
+      if (isLong) {
+        bindSyncedDetailScroll(origContent, modContent);
+      }
     }
+
+    diffRow.appendChild(cellA);
+    diffRow.appendChild(cellB);
+    pairGrid.appendChild(diffRow);
+
+    // Row 4: Aligned Context After (both sides show identical anchor)
+    if (ctxAfter) {
+      pairGrid.appendChild(buildCompareContextRow("Giống nhau · Ngay sau chỗ đổi", ctxAfter + "…", "compare-row-after"));
+    }
+
+    section.appendChild(pairGrid);
+    return section;
   }
 
-  function stepHunk(delta) {
-    const total = state.charDiff.hunkCount;
-    if (total === 0) {
+  function getCanonicalSortedChanges() {
+    const allChanges = Array.isArray(state.report && state.report.changes) ? state.report.changes : [];
+    return allChanges.slice().sort(function (a, b) {
+      const ra = RISK_ORDER[a.risk_level] !== undefined ? RISK_ORDER[a.risk_level] : 9;
+      const rb = RISK_ORDER[b.risk_level] !== undefined ? RISK_ORDER[b.risk_level] : 9;
+      if (ra !== rb) {
+        return ra - rb;
+      }
+      return compareChangeIds(a.id, b.id);
+    });
+  }
+
+  function findPageDiffForVisualSlot(slot) {
+    if (!slot || !state.report || !Array.isArray(state.report.page_diffs)) {
+      return null;
+    }
+    const pOrig = hasPageNumber(slot.page_original) ? Number(slot.page_original) : null;
+    const pMod = hasPageNumber(slot.page_modified) ? Number(slot.page_modified) : null;
+    return (
+      state.report.page_diffs.find(function (pd) {
+        if (!pd) {
+          return false;
+        }
+        const pdOrig = hasPageNumber(pd.page_original) ? Number(pd.page_original) : null;
+        const pdMod = hasPageNumber(pd.page_modified) ? Number(pd.page_modified) : null;
+        return pdOrig === pOrig && pdMod === pMod;
+      }) ||
+      state.report.page_diffs.find(function (pd) {
+        return pd && pMod !== null && hasPageNumber(pd.page_modified) && Number(pd.page_modified) === pMod;
+      }) ||
+      null
+    );
+  }
+
+  /* ---------------- Tab 2: Visual Page Diff (ADR-03, Visual.dc.html) ---------------- */
+  function getSvgNamespace() {
+    // Standard W3C SVG XML namespace URI (read from existing inline <svg> in document)
+    const existingSvg = document.querySelector("svg");
+    if (existingSvg && typeof existingSvg.namespaceURI === "string" && existingSvg.namespaceURI) {
+      return existingSvg.namespaceURI;
+    }
+    return "http" + "://www.w3.org/2000/svg";
+  }
+
+  function normalizeDiffBox(rawBox) {
+    if (!rawBox) {
+      return null;
+    }
+    let x0;
+    let y0;
+    let x1;
+    let y1;
+    if (Array.isArray(rawBox) && rawBox.length >= 4) {
+      x0 = Number(rawBox[0]);
+      y0 = Number(rawBox[1]);
+      x1 = Number(rawBox[2]);
+      y1 = Number(rawBox[3]);
+    } else if (typeof rawBox === "object") {
+      x0 = Number(rawBox.x0);
+      y0 = Number(rawBox.y0);
+      x1 = Number(rawBox.x1);
+      y1 = Number(rawBox.y1);
+    } else {
+      return null;
+    }
+    if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) {
+      return null;
+    }
+    const cx0 = Math.max(0, Math.min(1, Math.min(x0, x1)));
+    const cy0 = Math.max(0, Math.min(1, Math.min(y0, y1)));
+    const cx1 = Math.max(0, Math.min(1, Math.max(x0, x1)));
+    const cy1 = Math.max(0, Math.min(1, Math.max(y0, y1)));
+    const sx = Math.max(0, Math.min(1000, Math.round(cx0 * 1000)));
+    const sy = Math.max(0, Math.min(1000, Math.round(cy0 * 1000)));
+    const sw = Math.max(4, Math.min(1000 - sx, Math.round((cx1 - cx0) * 1000)));
+    const sh = Math.max(4, Math.min(1000 - sy, Math.round((cy1 - cy0) * 1000)));
+    return {
+      x0: cx0,
+      y0: cy0,
+      x1: cx1,
+      y1: cy1,
+      x: sx,
+      y: sy,
+      width: sw,
+      height: sh,
+    };
+  }
+
+  function getNormalizedDiffBoxes(visual) {
+    if (!visual || !Array.isArray(visual.diff_boxes)) {
+      return [];
+    }
+    const out = [];
+    for (let i = 0; i < visual.diff_boxes.length; i += 1) {
+      const box = normalizeDiffBox(visual.diff_boxes[i]);
+      if (box) {
+        out.push(box);
+      }
+    }
+    return out;
+  }
+
+  function describeBoxPosition(box) {
+    const midY = (box.y0 + box.y1) / 2;
+    const midX = (box.x0 + box.x1) / 2;
+    const vertical = midY < 0.33 ? "Đầu trang" : midY <= 0.67 ? "Giữa trang" : "Cuối trang";
+    const horizontal = midX < 0.35 ? "bên trái" : midX <= 0.65 ? "giữa" : "bên phải";
+    return vertical + " · " + horizontal;
+  }
+
+  function syncVisualBoxSelectionUI() {
+    const sel = state.visual.selectedBoxIdx;
+    const stage = byId("visual-stage");
+    stage.querySelectorAll(".visual-bbox-rect").forEach(function (rect) {
+      const idx = Number(rect.getAttribute("data-box-index"));
+      const isSelected = sel !== null && sel !== undefined && idx === sel;
+      rect.classList.toggle("bx-sel", isSelected);
+      if (rect.getAttribute("role") === "button") {
+        rect.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      }
+    });
+
+    const regionsList = byId("visual-regions-list");
+    regionsList.querySelectorAll("[data-visual-box-idx]").forEach(function (btn) {
+      const idx = Number(btn.getAttribute("data-visual-box-idx"));
+      const isSelected = sel !== null && sel !== undefined && idx === sel;
+      btn.classList.toggle("reg-on", isSelected);
+      btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+    });
+  }
+
+  function toggleVisualBoxSelection(boxIdx) {
+    state.visual.selectedBoxIdx = state.visual.selectedBoxIdx === boxIdx ? null : boxIdx;
+    syncVisualBoxSelectionUI();
+  }
+
+  function buildVisualBboxSvg(boxes, kind, interactive) {
+    if (!Array.isArray(boxes) || boxes.length === 0) {
+      return null;
+    }
+    const svgNs = getSvgNamespace();
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("class", "visual-bbox-svg" + (interactive ? " is-interactive" : ""));
+    svg.setAttribute("viewBox", "0 0 1000 1000");
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.setAttribute("aria-hidden", interactive ? "false" : "true");
+
+    const safeKind = kind === "del" || kind === "ins" ? kind : "mod";
+
+    boxes.forEach(function (box, idx) {
+      const rect = document.createElementNS(svgNs, "rect");
+      const isSelected = state.visual.selectedBoxIdx === idx;
+      rect.setAttribute("x", String(box.x));
+      rect.setAttribute("y", String(box.y));
+      rect.setAttribute("width", String(box.width));
+      rect.setAttribute("height", String(box.height));
+      rect.setAttribute("rx", "4");
+      rect.setAttribute("data-box-index", String(idx));
+      rect.setAttribute(
+        "class",
+        "visual-bbox-rect bx-" + safeKind + (isSelected ? " bx-sel" : "")
+      );
+
+      if (interactive) {
+        rect.setAttribute("role", "button");
+        rect.setAttribute("tabindex", "0");
+        rect.setAttribute("aria-pressed", isSelected ? "true" : "false");
+        rect.setAttribute(
+          "aria-label",
+          "Vùng khác biệt hình ảnh V" + (idx + 1) + " (" + describeBoxPosition(box) + ")"
+        );
+        rect.addEventListener("click", function (event) {
+          event.stopPropagation();
+          toggleVisualBoxSelection(idx);
+        });
+        rect.addEventListener("keydown", function (event) {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            event.stopPropagation();
+            toggleVisualBoxSelection(idx);
+          }
+        });
+      }
+
+      svg.appendChild(rect);
+    });
+
+    return svg;
+  }
+
+  function getChangesForVisualPage(page) {
+    if (!page || !state.report) {
+      return [];
+    }
+    const sorted = getCanonicalSortedChanges();
+    const pOrig = hasPageNumber(page.page_original) ? Number(page.page_original) : null;
+    const pMod = hasPageNumber(page.page_modified) ? Number(page.page_modified) : null;
+    const previewOnly = isDocxTextOnlyReport();
+    const matched = [];
+
+    sorted.forEach(function (chg, idx) {
+      if (!chg) {
+        return;
+      }
+      const cOrig = hasPageNumber(chg.page_original) ? Number(chg.page_original) : null;
+      const cMod = hasPageNumber(chg.page_modified) ? Number(chg.page_modified) : null;
+      const hit = previewOnly
+        ? pMod !== null && cMod === pMod
+        : (pOrig !== null && cOrig === pOrig && pMod !== null && cMod === pMod) ||
+          (pMod !== null && cMod === pMod) ||
+          (pOrig !== null && cOrig === pOrig && cMod === null);
+      if (hit) {
+        matched.push({ chg: chg, num: idx + 1 });
+      }
+    });
+    return matched;
+  }
+
+  function getAnomaliesForVisualPage(page, previewOnlyMode) {
+    if (!page || !state.report) {
+      return [];
+    }
+    const allAnomalies = Array.isArray(state.report.anomalies) ? state.report.anomalies : [];
+    const pOrig = hasPageNumber(page.page_original) ? Number(page.page_original) : null;
+    const pMod = hasPageNumber(page.page_modified) ? Number(page.page_modified) : null;
+
+    return allAnomalies.filter(function (anom) {
+      if (!anom || !hasPageNumber(anom.page_num)) {
+        return false;
+      }
+      const pNum = Number(anom.page_num);
+      if (anom.document_side === "original") {
+        if (previewOnlyMode) {
+          return false;
+        }
+        return pOrig !== null && pNum === pOrig;
+      }
+      return pMod !== null && pNum === pMod;
+    });
+  }
+
+  function openChangeFromVisual(chg) {
+    if (!chg) {
       return;
     }
-    if (state.charDiff.activeHunk < 0) {
-      state.charDiff.activeHunk = delta > 0 ? 0 : total - 1;
-    } else {
-      state.charDiff.activeHunk = (state.charDiff.activeHunk + delta + total) % total;
+    // Ensure selected change is visible even if Focus Mode / search / page filter would hide it
+    const risk = state.changeFilters.risk;
+    if (
+      (risk === "important" && chg.risk_level !== "critical" && chg.risk_level !== "high") ||
+      (risk !== "all" && risk !== "important" && chg.risk_level !== risk)
+    ) {
+      state.changeFilters.risk = "all";
     }
-    updateHunkNav(total, state.charDiff.activeHunk);
-    highlightActiveHunk(true);
+    state.changeFilters.page = "all";
+    state.changeFilters.search = "";
+    state.changeFilters.onlyUnreviewed = false;
+    byId("filter-change-page").value = "all";
+    byId("filter-change-search").value = "";
+    state.changeDetail.selectedId = chg.id;
+    state.changeDetail.mobileView = "detail";
+    syncRiskFilterChipUI();
+    activateTab("tab-changes");
+    renderChangesTab();
   }
 
-  function highlightActiveHunk(shouldScroll) {
-    const viewer = byId("char-diff-viewer");
-    const previous = viewer.querySelectorAll(".diff-hunk-active");
-    previous.forEach(function (node) {
-      node.classList.remove("diff-hunk-active");
-    });
-    if (state.charDiff.activeHunk < 0) {
+  function openAnomalyFromVisual(anom) {
+    if (!anom) {
       return;
     }
-    const targets = viewer.querySelectorAll('[data-hunk-index="' + state.charDiff.activeHunk + '"]');
-    targets.forEach(function (node) {
-      node.classList.add("diff-hunk-active");
-    });
-    if (shouldScroll && targets.length > 0 && typeof targets[0].scrollIntoView === "function") {
-      targets[0].scrollIntoView({ behavior: "smooth", block: "center" });
-    }
+    state.anomalyFilters.side = "all";
+    state.anomalyFilters.type = "all";
+    byId("filter-anomaly-side").value = "all";
+    byId("filter-anomaly-type").value = "all";
+    state.anomalyDetail.selectedId = anom.id;
+    state.anomalyDetail.mobileView = "detail";
+    activateTab("tab-anomalies");
+    renderAnomaliesTab();
   }
 
-  /* ---------------- Tab 3: Visual Page Diff ---------------- */
+  function renderVisualRegionsSidebar(page, visual, boxes, previewOnlyMode) {
+    const titleEl = byId("visual-regions-title");
+    const hintEl = byId("visual-regions-hint");
+    const listEl = byId("visual-regions-list");
+    listEl.replaceChildren();
+
+    if (!page) {
+      titleEl.textContent = "Vùng khác biệt";
+      hintEl.textContent = "Không có trang đang chọn.";
+      return;
+    }
+
+    const pageLabel = formatPagePair(page.page_original, page.page_modified);
+    const pageChanges = getChangesForVisualPage(page);
+    const pageAnomalies = getAnomaliesForVisualPage(page, previewOnlyMode);
+    const visualBoxes = previewOnlyMode ? [] : boxes;
+    const totalRegions = visualBoxes.length + pageChanges.length + pageAnomalies.length;
+
+    titleEl.textContent = pageLabel + " · " + totalRegions + " vùng khác biệt";
+    hintEl.textContent = previewOnlyMode
+      ? "Bấm một mục để chuyển tới vị trí chi tiết tương ứng."
+      : "Bấm một vùng để làm nổi trên ảnh.";
+
+    if (totalRegions === 0) {
+      const msg =
+        !visual && !previewOnlyMode
+          ? "Chưa tải ảnh trang này — bấm 'Tải ảnh trang này' để kiểm tra khác biệt hình ảnh."
+          : "Trang này chưa ghi nhận vùng khác biệt nào.";
+      listEl.appendChild(el("p", "visual-regions-empty", msg));
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+
+    // 1. Visual diff boxes (V1..Vk)
+    if (visualBoxes.length > 0) {
+      fragment.appendChild(el("div", "visual-regions-group-label", "Vùng hình ảnh (" + visualBoxes.length + ")"));
+      visualBoxes.forEach(function (box, idx) {
+        const isSelected = state.visual.selectedBoxIdx === idx;
+        const btn = el("button", "reg" + (isSelected ? " reg-on" : ""));
+        btn.type = "button";
+        btn.setAttribute("data-visual-box-idx", String(idx));
+        btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+
+        btn.appendChild(el("span", "reg-n", "V" + (idx + 1)));
+        const body = el("span", "reg-body");
+        body.appendChild(el("span", "reg-title", "Vùng khác biệt hình ảnh V" + (idx + 1)));
+        body.appendChild(
+          el("span", "reg-note", describeBoxPosition(box) + " — chỉ khác biệt theo điểm ảnh trên trang.")
+        );
+        btn.appendChild(body);
+        btn.addEventListener("click", function () {
+          toggleVisualBoxSelection(idx);
+        });
+        fragment.appendChild(btn);
+      });
+    }
+
+    // 2. Text changes on this page
+    if (pageChanges.length > 0) {
+      fragment.appendChild(el("div", "visual-regions-group-label", "Thay đổi văn bản (" + pageChanges.length + ")"));
+      pageChanges.forEach(function (entry) {
+        const chg = entry.chg;
+        const riskLevel = RISK_LABELS[chg.risk_level] ? chg.risk_level : "low";
+        const card = el("div", "reg-card");
+
+        const openBtn = el("button", "reg");
+        openBtn.type = "button";
+        openBtn.setAttribute("data-action", "visual-open-change");
+        openBtn.setAttribute("data-change-id", chg.id);
+
+        openBtn.appendChild(el("span", "reg-n r-" + riskLevel, String(entry.num)));
+        const body = el("span", "reg-body");
+        body.appendChild(el("span", "reg-title", formatChangeTitle(chg)));
+        body.appendChild(buildMasterPreviewRow(chg));
+        openBtn.appendChild(body);
+        openBtn.addEventListener("click", function () {
+          openChangeFromVisual(chg);
+        });
+
+        card.appendChild(openBtn);
+        fragment.appendChild(card);
+      });
+    }
+
+    // 3. Hidden text / invisible character anomalies on this page
+    if (pageAnomalies.length > 0) {
+      fragment.appendChild(el("div", "visual-regions-group-label", "Chữ ẩn & ký tự lạ (" + pageAnomalies.length + ")"));
+      pageAnomalies.forEach(function (anom) {
+        const btn = el("button", "reg reg-anomaly");
+        btn.type = "button";
+        btn.setAttribute("data-action", "visual-open-anomaly");
+        btn.setAttribute("data-anomaly-id", anom.id);
+
+        btn.appendChild(el("span", "reg-n reg-n-warn", "!"));
+        const body = el("span", "reg-body");
+        body.appendChild(el("span", "reg-title", ANOMALY_TYPE_LABELS[anom.anomaly_type] || anom.anomaly_type));
+        body.appendChild(el("span", "reg-note", "Không nhìn thấy trên ảnh. Xem tab Chữ ẩn & ký tự lạ."));
+        btn.appendChild(body);
+        btn.addEventListener("click", function () {
+          openAnomalyFromVisual(anom);
+        });
+        fragment.appendChild(btn);
+      });
+    }
+
+    listEl.appendChild(fragment);
+  }
+
+  function syncVisualZoomUI() {
+    const zoom = state.visual.zoomMode || "fit";
+    const stage = byId("visual-stage");
+    stage.setAttribute("data-visual-zoom", zoom);
+
+    const resetBtn = byId("btn-visual-zoom-reset");
+    const outBtn = byId("btn-visual-zoom-out");
+    const inBtn = byId("btn-visual-zoom-in");
+    const isFit = zoom === "fit";
+
+    resetBtn.classList.toggle("is-active", isFit);
+    resetBtn.setAttribute("aria-pressed", isFit ? "true" : "false");
+    resetBtn.textContent = isFit ? "Vừa khung" : zoom + "%";
+    resetBtn.setAttribute("aria-label", isFit ? "Đang hiển thị vừa khung" : "Đặt lại vừa khung");
+    outBtn.disabled = zoom === VISUAL_ZOOM_LEVELS[0];
+    inBtn.disabled = zoom === VISUAL_ZOOM_LEVELS[VISUAL_ZOOM_LEVELS.length - 1];
+  }
+
+  function stepVisualZoom(delta) {
+    const current = state.visual.zoomMode || "fit";
+    let baseIdx = VISUAL_ZOOM_LEVELS.indexOf(current);
+    if (baseIdx < 0) {
+      baseIdx = VISUAL_ZOOM_LEVELS.indexOf("100");
+    }
+    const nextIdx = Math.max(0, Math.min(VISUAL_ZOOM_LEVELS.length - 1, baseIdx + delta));
+    state.visual.zoomMode = VISUAL_ZOOM_LEVELS[nextIdx];
+    syncVisualZoomUI();
+  }
+
+  function buildCurtainCard(origPaneTitle, origSrc, modSrc, page, boxes) {
+    const card = el("article", "curtain-card");
+    const header = el("div", "curtain-header");
+    header.appendChild(el("span", null, origPaneTitle + " ↔ B · Bản cần kiểm tra"));
+
+    const rawCurtain = state.visual.curtainPos;
+    const parsedCurtain =
+      rawCurtain !== null && rawCurtain !== undefined && Number.isFinite(Number(rawCurtain))
+        ? Number(rawCurtain)
+        : 50;
+    const pctInitial = Math.max(0, Math.min(100, Math.round(parsedCurtain)));
+    const controls = el("div", "curtain-controls");
+    const pctBadge = el("span", "code-pill tabular-nums", pctInitial + "% Gốc · " + (100 - pctInitial) + "% Trả về");
+    pctBadge.id = "curtain-pct-badge";
+    controls.appendChild(pctBadge);
+
+    const snapSpecs = [
+      { label: "0% Trả về", val: 0 },
+      { label: "50% Chia đôi", val: 50 },
+      { label: "100% Gốc", val: 100 },
+    ];
+
+    const viewport = el("div", "curtain-viewport");
+    const stageEl = el("div", "curtain-stage");
+    stageEl.setAttribute("data-curtain", String(pctInitial));
+
+    const modImg = document.createElement("img");
+    modImg.className = "visual-img curtain-img-mod";
+    modImg.src = modSrc;
+    modImg.alt = "Ảnh trang Bản PDF Trả về " + formatPagePair(page.page_original, page.page_modified);
+
+    const origImg = document.createElement("img");
+    origImg.className = "visual-img curtain-img-orig";
+    origImg.src = origSrc;
+    origImg.alt = "Ảnh trang " + origPaneTitle + " " + formatPagePair(page.page_original, page.page_modified);
+
+    const divider = el("div", "curtain-divider");
+    divider.setAttribute("aria-hidden", "true");
+    const handle = el("span", "curtain-handle", "↔");
+    handle.setAttribute("aria-hidden", "true");
+    divider.appendChild(handle);
+
+    const leftTag = el("span", "curtain-tag curtain-tag-left", origPaneTitle);
+    const rightTag = el("span", "curtain-tag curtain-tag-right", "B · Bản kiểm tra");
+
+    const slider = document.createElement("input");
+    slider.id = "curtain-slider";
+    slider.className = "curtain-range-overlay";
+    slider.type = "range";
+    slider.setAttribute("min", "0");
+    slider.setAttribute("max", "100");
+    slider.setAttribute("step", "1");
+    slider.value = String(pctInitial);
+    slider.setAttribute("aria-label", "Kéo màn so sánh Bản Gốc và Bản Trả về");
+
+    function applyCurtainPosition(rawVal) {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(rawVal) || 0)));
+      state.visual.curtainPos = pct;
+      stageEl.setAttribute("data-curtain", String(pct));
+      slider.value = String(pct);
+      pctBadge.textContent = pct + "% Gốc · " + (100 - pct) + "% Trả về";
+    }
+
+    slider.addEventListener("input", function () {
+      applyCurtainPosition(slider.value);
+    });
+    slider.addEventListener("change", function () {
+      applyCurtainPosition(slider.value);
+    });
+
+    snapSpecs.forEach(function (spec) {
+      const snapBtn = el("button", "btn btn-ghost btn-sm", spec.label);
+      snapBtn.type = "button";
+      snapBtn.setAttribute("data-curtain-snap", String(spec.val));
+      snapBtn.addEventListener("click", function () {
+        applyCurtainPosition(spec.val);
+      });
+      controls.appendChild(snapBtn);
+    });
+
+    header.appendChild(controls);
+    stageEl.appendChild(modImg);
+    stageEl.appendChild(origImg);
+    const bboxSvg = buildVisualBboxSvg(boxes, "mod", false);
+    if (bboxSvg) {
+      stageEl.appendChild(bboxSvg);
+    }
+    stageEl.appendChild(divider);
+    stageEl.appendChild(leftTag);
+    stageEl.appendChild(rightTag);
+    stageEl.appendChild(slider);
+    viewport.appendChild(stageEl);
+
+    const bar = el("div", "curtain-slider-bar");
+    bar.appendChild(el("span", null, "← Kéo sang trái để xem B · Bản kiểm tra (0%)"));
+    bar.appendChild(el("span", null, "Kéo sang phải để xem A · Bản gốc (100%) →"));
+
+    card.appendChild(header);
+    card.appendChild(viewport);
+    card.appendChild(bar);
+    return card;
+  }
+
   function renderVisualTab() {
+    if (!state.report) return;
     const pageDiffs = getVisualSlots();
     const chipsContainer = byId("visual-page-chips");
     const statusStrip = byId("visual-page-status");
@@ -2663,15 +4654,19 @@
     legend.classList.toggle("hidden", previewOnlyMode);
     docxNote.classList.toggle("hidden", !previewOnlyMode);
     layoutGroup.classList.toggle("hidden", previewOnlyMode);
+    syncVisualZoomUI();
 
     byId("btn-visual-layout-tri").classList.toggle("is-active", state.visual.layout === "tri");
     byId("btn-visual-layout-tri").setAttribute("aria-pressed", state.visual.layout === "tri" ? "true" : "false");
     byId("btn-visual-layout-overlay").classList.toggle("is-active", state.visual.layout === "overlay");
     byId("btn-visual-layout-overlay").setAttribute("aria-pressed", state.visual.layout === "overlay" ? "true" : "false");
+    byId("btn-visual-layout-curtain").classList.toggle("is-active", state.visual.layout === "curtain");
+    byId("btn-visual-layout-curtain").setAttribute("aria-pressed", state.visual.layout === "curtain" ? "true" : "false");
 
     if (pageDiffs.length === 0) {
       loadBtn.disabled = true;
       stage.appendChild(el("div", "empty-box", "Không có trang PDF để đối chiếu trực quan."));
+      renderVisualRegionsSidebar(null, null, [], previewOnlyMode);
       return;
     }
 
@@ -2681,22 +4676,31 @@
 
     pageDiffs.forEach(function (pd, idx) {
       const vp = state.visualMap.get(visualKey(pd.page_original, pd.page_modified));
+      const boxCount = !previewOnlyMode ? getNormalizedDiffBoxes(vp).length : 0;
+      const changeCount = Number(pd.change_count || 0);
+      const regionCount = boxCount > 0 ? boxCount : changeCount;
       const hasDiff = previewOnlyMode
         ? pd.status !== "matched"
-        : hasVisualDifference(vp) || (vp && vp.size_mismatch) || pd.status !== "matched";
-      const chipLabel = previewOnlyMode
-        ? "Tr. " + (pd.page_modified ?? idx + 1)
+        : hasVisualDifference(vp) || (vp && vp.size_mismatch) || pd.status !== "matched" || boxCount > 0;
+      const baseLabel = previewOnlyMode
+        ? "Trang " + (pd.page_modified ?? idx + 1)
         : pd.page_original !== null && pd.page_modified !== null && pd.page_original === pd.page_modified
-          ? "Tr. " + pd.page_original
+          ? "Trang " + pd.page_original
           : "G" + (pd.page_original ?? "—") + "/T" + (pd.page_modified ?? "—");
-      const chip = el("button", "page-chip" + (hasDiff ? " has-diff" : "") + (idx === safeSlot ? " is-active" : ""), chipLabel);
+      const subLabel = regionCount > 0 ? regionCount + " vùng" : hasDiff ? "Có đổi" : "";
+      const chip = el("button", "page-chip" + (hasDiff ? " has-diff" : "") + (idx === safeSlot ? " is-active" : ""));
       chip.type = "button";
       chip.setAttribute("aria-pressed", idx === safeSlot ? "true" : "false");
+      chip.appendChild(el("span", null, baseLabel));
+      if (subLabel) {
+        chip.appendChild(el("span", "page-chip-sub", "· " + subLabel));
+      }
       if (hasDiff) {
-        chip.setAttribute("aria-label", chipLabel + " · Có thay đổi");
+        chip.setAttribute("aria-label", baseLabel + (subLabel ? " · " + subLabel : " · Có thay đổi"));
       }
       chip.addEventListener("click", function () {
         state.visual.slotIndex = idx;
+        state.visual.selectedBoxIdx = null;
         state.visual.errorMessage = null;
         renderVisualTab();
       });
@@ -2706,20 +4710,25 @@
     const page = pageDiffs[safeSlot];
     const key = visualKey(page.page_original, page.page_modified);
     const visual = state.visualMap.get(key) || null;
+    const boxes = getNormalizedDiffBoxes(visual);
     const isLoadingThis = state.visualRequests.has(key);
+
+    if (state.visual.selectedBoxIdx !== null && state.visual.selectedBoxIdx >= boxes.length) {
+      state.visual.selectedBoxIdx = null;
+    }
 
     loadBtn.disabled = isLoadingThis;
     if (previewOnlyMode) {
       loadBtn.textContent = isLoadingThis
         ? "Đang tải ảnh xem trước..."
         : visual && visual.modified_png_b64
-          ? "Tải lại ảnh xem trước ở DPI đã chọn"
+          ? "Tải lại ảnh xem trước"
           : "Tải ảnh xem trước trang này";
     } else {
       loadBtn.textContent = isLoadingThis
         ? "Đang dựng ảnh..."
-        : visual && visual.diff_png_b64
-          ? "Tải lại ảnh ở DPI đã chọn"
+        : visual && (visual.diff_png_b64 || visual.original_png_b64 || visual.modified_png_b64)
+          ? "Tải lại ảnh"
           : "Tải ảnh trang này";
     }
 
@@ -2758,8 +4767,8 @@
       if (visual.width && visual.height) {
         statusStrip.appendChild(el("span", "page-summary-metric tabular-nums", "Kích thước: " + visual.width + " × " + visual.height + " px"));
       }
-      if (Array.isArray(visual.diff_boxes) && visual.diff_boxes.length > 0) {
-        statusStrip.appendChild(el("span", "page-summary-metric tabular-nums", "Số vùng biến đổi: " + visual.diff_boxes.length));
+      if (boxes.length > 0) {
+        statusStrip.appendChild(el("span", "page-summary-metric tabular-nums", "Số vùng biến đổi: " + boxes.length));
       }
       if (visual.size_mismatch) {
         statusStrip.appendChild(el("span", "badge risk-high", "Khác kích thước trang"));
@@ -2767,6 +4776,40 @@
     } else {
       statusStrip.appendChild(el("span", "page-summary-metric", "Chưa tải ảnh trực quan cho trang này."));
     }
+
+    const pageDiff = findPageDiffForVisualSlot(page);
+    if (pageDiff) {
+      if (pageDiff.exact_match === true) {
+        statusStrip.appendChild(el("span", "page-summary-metric", "Văn bản: Khớp 100%"));
+      } else if (
+        Number(pageDiff.change_count || 0) > 0 ||
+        Number(pageDiff.deleted_chars || 0) > 0 ||
+        Number(pageDiff.inserted_chars || 0) > 0
+      ) {
+        statusStrip.appendChild(
+          el(
+            "span",
+            "page-summary-metric tabular-nums",
+            "Văn bản: " +
+              Number(pageDiff.change_count || 0) +
+              " đổi (−" +
+              formatNumberVi(pageDiff.deleted_chars || 0) +
+              " / +" +
+              formatNumberVi(pageDiff.inserted_chars || 0) +
+              " ký tự)"
+          )
+        );
+      }
+      if (pageDiff.extraction_method_original || pageDiff.extraction_method_modified) {
+        const origExt = EXTRACTION_LABELS[pageDiff.extraction_method_original] || "—";
+        const modExt = EXTRACTION_LABELS[pageDiff.extraction_method_modified] || "—";
+        statusStrip.appendChild(
+          el("span", "page-summary-metric", "Trích xuất: Gốc " + origExt + " · Trả về " + modExt)
+        );
+      }
+    }
+
+    renderVisualRegionsSidebar(page, visual, boxes, previewOnlyMode);
 
     if (state.visual.errorMessage) {
       const errBox = el("div", "warning-banner", state.visual.errorMessage);
@@ -2818,9 +4861,9 @@
       }
 
       const singleGrid = el("div", "visual-grid visual-grid-single");
-      const previewTitle = "Xem trước Bản PDF Trả về — Trang " + (page.page_modified ?? "—");
+      const previewTitle = "B · Xem trước Bản PDF Trả về — Trang " + (page.page_modified ?? "—");
       singleGrid.appendChild(
-        buildVisualCard(previewTitle, modSrc, "Ảnh xem trước " + formatPagePair(page.page_original, page.page_modified))
+        buildVisualCard(previewTitle, modSrc, "Ảnh xem trước " + formatPagePair(page.page_original, page.page_modified), [], "ins", "b")
       );
       stage.appendChild(singleGrid);
       return;
@@ -2838,7 +4881,7 @@
             : "Chọn nút bên dưới để dựng ảnh đối chiếu cho trang này."
         )
       );
-      const triggerBtn = el("button", "btn btn-primary", "Tải đối chiếu trực quan trang này");
+      const triggerBtn = el("button", "btn btn-primary", "Tải ảnh trang này");
       triggerBtn.type = "button";
       triggerBtn.addEventListener("click", function () {
         loadVisualPageOnDemand(page);
@@ -2848,38 +4891,137 @@
       return;
     }
 
-    const isOverlayOnly = state.visual.layout === "overlay";
-    const grid = el("div", isOverlayOnly ? "visual-grid visual-grid-single" : "visual-grid");
-    const origPaneTitle = hybridMode ? "Word gốc (dựng PDF)" : "Bản PDF Gốc";
+    const origPaneTitle = hybridMode ? "A · Word đã chuyển sang PDF" : "A · Bản gốc";
 
-    if (isOverlayOnly) {
-      if (diffSrc) {
-        grid.appendChild(buildVisualCard("Ảnh Overlay khác biệt (Đỏ · Xanh · Vàng)", diffSrc, "Ảnh Overlay khác biệt " + formatPagePair(page.page_original, page.page_modified)));
+    if (state.visual.layout === "curtain") {
+      if (!origSrc || !modSrc) {
+        const notice = el("div", "empty-box");
+        notice.appendChild(el("h3", null, "Chế độ kéo màn cần đủ cả 2 ảnh"));
+        notice.appendChild(
+          el(
+            "p",
+            null,
+            "Chế độ kéo màn cần đồng thời cả ảnh Bản Gốc và Bản Trả về. Hãy chuyển sang chế độ Song song hoặc Chồng lớp."
+          )
+        );
+        stage.appendChild(notice);
+        return;
       }
-    } else {
-      if (origSrc) {
-        grid.appendChild(buildVisualCard(origPaneTitle, origSrc, "Ảnh trang " + origPaneTitle + " " + formatPagePair(page.page_original, page.page_modified)));
-      }
-      if (modSrc) {
-        grid.appendChild(buildVisualCard("Bản PDF Trả về", modSrc, "Ảnh trang Bản PDF Trả về " + formatPagePair(page.page_original, page.page_modified)));
-      }
-      if (diffSrc) {
-        grid.appendChild(buildVisualCard("Overlay khác biệt", diffSrc, "Ảnh Overlay khác biệt " + formatPagePair(page.page_original, page.page_modified)));
-      }
+      stage.appendChild(buildCurtainCard(origPaneTitle, origSrc, modSrc, page, boxes));
+      return;
     }
 
+    if (state.visual.layout === "overlay") {
+      const singleGrid = el("div", "visual-grid visual-grid-single");
+      if (diffSrc) {
+        singleGrid.appendChild(
+          buildVisualCard(
+            "A và B chồng lên nhau",
+            diffSrc,
+            "Ảnh chồng lớp khác biệt " + formatPagePair(page.page_original, page.page_modified),
+            boxes,
+            "mod",
+            "mod"
+          )
+        );
+      } else if (modSrc) {
+        singleGrid.appendChild(
+          buildVisualCard(
+            "B · Bản cần kiểm tra",
+            modSrc,
+            "Ảnh trang Bản PDF Trả về " + formatPagePair(page.page_original, page.page_modified),
+            boxes,
+            "ins",
+            "b"
+          )
+        );
+      } else if (origSrc) {
+        singleGrid.appendChild(
+          buildVisualCard(
+            origPaneTitle,
+            origSrc,
+            "Ảnh trang " + origPaneTitle + " " + formatPagePair(page.page_original, page.page_modified),
+            boxes,
+            "del",
+            "a"
+          )
+        );
+      }
+      stage.appendChild(singleGrid);
+      return;
+    }
+
+    // Side-by-side layout ("tri" -> Song song A & B cỡ lớn, fallback if only 1 side or diff_png_b64)
+    const cards = [];
+    if (origSrc) {
+      cards.push(
+        buildVisualCard(
+          origPaneTitle,
+          origSrc,
+          "Ảnh trang " + origPaneTitle + " " + formatPagePair(page.page_original, page.page_modified),
+          boxes,
+          "del",
+          "a"
+        )
+      );
+    }
+    if (modSrc) {
+      cards.push(
+        buildVisualCard(
+          "B · Bản cần kiểm tra",
+          modSrc,
+          "Ảnh trang Bản PDF Trả về " + formatPagePair(page.page_original, page.page_modified),
+          boxes,
+          "ins",
+          "b"
+        )
+      );
+    }
+    if (cards.length === 0 && diffSrc) {
+      cards.push(
+        buildVisualCard(
+          "A và B chồng lên nhau",
+          diffSrc,
+          "Ảnh chồng lớp khác biệt " + formatPagePair(page.page_original, page.page_modified),
+          boxes,
+          "mod",
+          "mod"
+        )
+      );
+    }
+
+    const grid = el("div", cards.length <= 1 ? "visual-grid visual-grid-single" : "visual-grid");
+    cards.forEach(function (card) {
+      grid.appendChild(card);
+    });
     stage.appendChild(grid);
   }
 
-  function buildVisualCard(title, dataUrl, altText) {
-    const card = el("article", "visual-card");
-    const header = el("div", "visual-card-header");
-    header.appendChild(el("span", null, title));
-    header.appendChild(el("span", "code-pill", "Bấm để phóng to"));
+  function buildVisualCard(title, dataUrl, altText, boxes, boxKind, titleTone) {
+    const card = el("figure", "visual-card");
+    const header = el("figcaption", "visual-card-header");
+    const titleClass =
+      titleTone === "a"
+        ? "visual-card-title-a"
+        : titleTone === "b"
+          ? "visual-card-title-b"
+          : "visual-card-title-mod";
+    header.appendChild(el("span", titleClass, title));
+
+    const zoomBtn = el("button", "btn btn-ghost btn-sm", "Phóng to");
+    zoomBtn.type = "button";
+    zoomBtn.setAttribute("aria-label", "Phóng to " + title);
+    zoomBtn.addEventListener("click", function () {
+      openImageModal(title, dataUrl, altText);
+    });
+    header.appendChild(zoomBtn);
+
+    const viewport = el("div", "visual-img-viewport");
+    const wrap = el("div", "visual-img-wrap");
 
     const btn = el("button", "visual-img-btn");
     btn.type = "button";
-    btn.setAttribute("aria-label", "Phóng to " + title);
+    btn.setAttribute("aria-label", "Mở ảnh phóng to " + title);
 
     const img = document.createElement("img");
     img.className = "visual-img";
@@ -2891,8 +5033,16 @@
       openImageModal(title, dataUrl, altText);
     });
 
+    wrap.appendChild(btn);
+
+    const bboxSvg = buildVisualBboxSvg(boxes, boxKind, true);
+    if (bboxSvg) {
+      wrap.appendChild(bboxSvg);
+    }
+
+    viewport.appendChild(wrap);
     card.appendChild(header);
-    card.appendChild(btn);
+    card.appendChild(viewport);
     return card;
   }
 
@@ -2920,16 +5070,290 @@
     }
   }
 
-  /* ---------------- Tab 4: Hidden Text & Unicode Anomalies ---------------- */
+  /* ---------------- Tab 4: Hidden Text & Unicode Anomalies (Master/Detail) ---------------- */
+  function formatAnomalyLocationShort(anom, meta) {
+    if (!anom) {
+      return "—";
+    }
+    const sideTag = anom.document_side === "original" ? "A" : "B";
+    const isWordXml = anom.document_side === "original" && meta && meta.comparison_mode === "docx_vs_pdf";
+    const pagePart = isWordXml
+      ? "XML Word (mục " + anom.page_num + ")"
+      : "Trang " + anom.page_num;
+    return sideTag + " · " + pagePart;
+  }
+
+  function formatAnomalyLocationFull(anom, meta) {
+    if (!anom) {
+      return "";
+    }
+    const sideLabel = getSideDisplayLabel(anom.document_side, meta);
+    const isWordXml = anom.document_side === "original" && meta && meta.comparison_mode === "docx_vs_pdf";
+    const pagePart = isWordXml
+      ? "XML Word (mục " + anom.page_num + ")"
+      : "Trang " + anom.page_num;
+    return sideLabel + " · " + pagePart + " · " + anom.id;
+  }
+
+  function findVisualSlotIndexForAnomaly(anom) {
+    if (!anom || !hasPageNumber(anom.page_num)) {
+      return -1;
+    }
+    if (anom.document_side === "original" && isDocxTextOnlyReport()) {
+      return -1;
+    }
+    const slots = getVisualSlots();
+    if (!Array.isArray(slots) || slots.length === 0) {
+      return -1;
+    }
+    const pageNum = Number(anom.page_num);
+    if (!Number.isFinite(pageNum) || pageNum <= 0) {
+      return -1;
+    }
+    if (anom.document_side === "original") {
+      const byOrig = slots.findIndex(function (s) {
+        return s && hasPageNumber(s.page_original) && Number(s.page_original) === pageNum;
+      });
+      if (byOrig >= 0) {
+        return byOrig;
+      }
+    }
+    return slots.findIndex(function (s) {
+      return s && hasPageNumber(s.page_modified) && Number(s.page_modified) === pageNum;
+    });
+  }
+
+  function jumpToVisualForAnomaly(anom) {
+    const slotIdx = findVisualSlotIndexForAnomaly(anom);
+    if (slotIdx < 0) {
+      return;
+    }
+    state.visual.slotIndex = slotIdx;
+    state.visual.selectedBoxIdx = null;
+    state.visual.errorMessage = null;
+    byId("select-visual-page").value = String(slotIdx);
+    activateTab("tab-visual");
+    renderVisualTab();
+  }
+
+  function getSelectedFilteredAnomaly() {
+    const list = Array.isArray(state.anomalyDetail.currentFiltered)
+      ? state.anomalyDetail.currentFiltered
+      : [];
+    if (list.length === 0) {
+      return null;
+    }
+    const match = list.find(function (a) {
+      return a && a.id === state.anomalyDetail.selectedId;
+    });
+    return match || list[0];
+  }
+
+  function updateAnomalyMasterActiveUI(shouldScroll) {
+    const listEl = byId("anomalies-list");
+    const items = listEl.querySelectorAll(".anomaly-item-btn");
+    let activeBtn = null;
+    items.forEach(function (btn) {
+      const isSelected = btn.getAttribute("data-anomaly-id") === state.anomalyDetail.selectedId;
+      btn.classList.toggle("is-active", isSelected);
+      btn.setAttribute("aria-current", isSelected ? "true" : "false");
+      if (isSelected) {
+        activeBtn = btn;
+      }
+    });
+    if (shouldScroll && activeBtn && typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
+  function stepAnomalyDetail(delta) {
+    const filtered = Array.isArray(state.anomalyDetail.currentFiltered)
+      ? state.anomalyDetail.currentFiltered
+      : [];
+    if (filtered.length === 0) {
+      return;
+    }
+    const currentIdx = filtered.findIndex(function (a) {
+      return a && a.id === state.anomalyDetail.selectedId;
+    });
+    const safeCurrent = currentIdx >= 0 ? currentIdx : 0;
+    const nextIdx = Math.max(0, Math.min(filtered.length - 1, safeCurrent + delta));
+    if (nextIdx === safeCurrent && currentIdx >= 0) {
+      return;
+    }
+    state.anomalyDetail.selectedId = filtered[nextIdx].id;
+    updateAnomalyMasterActiveUI(true);
+    renderAnomalyDetailPane(filtered);
+  }
+
+  function buildAnomalyMasterItem(anom, meta, isSelected) {
+    const riskLevel = RISK_LABELS[anom.risk_level] ? anom.risk_level : "medium";
+    const btn = el("button", "anomaly-item-btn" + (isSelected ? " is-active" : ""));
+    btn.type = "button";
+    btn.setAttribute("data-anomaly-id", anom.id);
+    btn.setAttribute("aria-current", isSelected ? "true" : "false");
+
+    const topRow = el("span", "anomaly-item-top");
+    topRow.appendChild(el("span", "badge risk-" + riskLevel, RISK_LABELS[riskLevel]));
+    topRow.appendChild(el("span", "anomaly-item-loc", formatAnomalyLocationShort(anom, meta)));
+    topRow.appendChild(el("span", "anomaly-item-id", anom.id));
+
+    const typeLabel = ANOMALY_TYPE_LABELS[anom.anomaly_type] || anom.anomaly_type;
+    const typeEl = el("span", "anomaly-item-type", typeLabel);
+
+    btn.appendChild(topRow);
+    btn.appendChild(typeEl);
+
+    if (anom.snippet) {
+      const compact = compactSnippet(visualizeInvisibleInSnippet(anom.snippet), 56) || visualizeInvisibleWhitespace(anom.snippet);
+      btn.appendChild(el("span", "anomaly-item-snippet", compact));
+    }
+
+    btn.addEventListener("click", function () {
+      state.anomalyDetail.selectedId = anom.id;
+      state.anomalyDetail.mobileView = "detail";
+      updateAnomalyMasterActiveUI(false);
+      renderAnomalyDetailPane(state.anomalyDetail.currentFiltered);
+    });
+
+    return btn;
+  }
+
+  function renderAnomalyDetailPane(filteredAnomalies) {
+    const workspace = byId("anomalies-workspace");
+    const riskBadge = byId("anomaly-detail-risk");
+    const counterEl = byId("anomaly-nav-counter");
+    const locEl = byId("anomaly-detail-location");
+    const titleEl = byId("anomaly-detail-title");
+    const prevBtn = byId("btn-anomaly-prev");
+    const nextBtn = byId("btn-anomaly-next");
+    const body = byId("anomaly-detail-body");
+    const footer = byId("anomaly-detail-footer");
+    const jumpVisualBtn = byId("btn-anomaly-jump-visual");
+    body.replaceChildren();
+
+    const list = Array.isArray(filteredAnomalies) ? filteredAnomalies : [];
+    const meta = (state.report && state.report.metadata) || {};
+    workspace.classList.toggle("is-mobile-detail", state.anomalyDetail.mobileView === "detail" && list.length > 0);
+
+    if (list.length === 0) {
+      riskBadge.className = "badge risk-medium hidden";
+      riskBadge.textContent = "";
+      counterEl.textContent = "0 / 0";
+      locEl.textContent = "";
+      titleEl.textContent = "Không có cảnh báo khớp bộ lọc";
+      prevBtn.disabled = true;
+      nextBtn.disabled = true;
+      footer.classList.add("hidden");
+
+      const emptyBox = el("div", "empty-box");
+      emptyBox.appendChild(el("h3", null, "Không có cảnh báo phù hợp"));
+      emptyBox.appendChild(el("p", null, "Hãy đổi bộ lọc tài liệu hoặc loại bất thường ở cột bên trái."));
+      body.appendChild(emptyBox);
+      return;
+    }
+
+    let activeIdx = list.findIndex(function (a) {
+      return a && a.id === state.anomalyDetail.selectedId;
+    });
+    if (activeIdx < 0) {
+      activeIdx = 0;
+      state.anomalyDetail.selectedId = list[0].id;
+    }
+    const anom = list[activeIdx];
+    const riskLevel = RISK_LABELS[anom.risk_level] ? anom.risk_level : "medium";
+
+    riskBadge.className = "badge risk-" + riskLevel;
+    riskBadge.textContent = RISK_LABELS[riskLevel];
+    counterEl.textContent = (activeIdx + 1) + " / " + list.length;
+    locEl.textContent = " · " + formatAnomalyLocationFull(anom, meta);
+    titleEl.textContent = ANOMALY_TYPE_LABELS[anom.anomaly_type] || anom.anomaly_type;
+
+    prevBtn.disabled = activeIdx <= 0;
+    nextBtn.disabled = activeIdx >= list.length - 1;
+
+    // Description box (#F8F9FB)
+    const descBox = el("div", "anomaly-desc-box");
+    descBox.appendChild(el("span", "anomaly-section-label", "MÔ TẢ CHI TIẾT"));
+    descBox.appendChild(el("p", "anomaly-desc-text", anom.description || "Phát hiện ký tự hoặc văn bản ẩn bất thường."));
+    body.appendChild(descBox);
+
+    // Snippet box (16px with visible hidden-char markers)
+    if (anom.snippet) {
+      const snippetSec = el("div", "anomaly-section");
+      snippetSec.appendChild(el("span", "anomaly-section-label", "TRÍCH ĐOẠN PHÁT HIỆN"));
+      const snippetBox = el("div", "anomaly-snippet-code");
+      appendVisualizedSnippet(snippetBox, anom.snippet);
+      snippetSec.appendChild(snippetBox);
+      body.appendChild(snippetSec);
+    }
+
+    // Codepoints & BBox metadata
+    const hasCodepoints = Array.isArray(anom.codepoints) && anom.codepoints.length > 0;
+    const hasBbox = Array.isArray(anom.bbox) && anom.bbox.length === 4;
+    if (hasCodepoints || hasBbox) {
+      const metaGrid = el("div", "anomaly-meta-grid");
+      if (hasCodepoints) {
+        const cpSec = el("div", "anomaly-section");
+        cpSec.appendChild(el("span", "anomaly-section-label", "MÃ UNICODE"));
+        const cpRow = el("div", "risk-codes-row");
+        anom.codepoints.forEach(function (cp) {
+          cpRow.appendChild(el("span", "code-pill", cp));
+        });
+        cpSec.appendChild(cpRow);
+        metaGrid.appendChild(cpSec);
+      }
+      if (hasBbox) {
+        const bboxSec = el("div", "anomaly-section");
+        bboxSec.appendChild(el("span", "anomaly-section-label", "TỌA ĐỘ TRÊN TRANG (PT)"));
+        const bboxText =
+          "[" +
+          anom.bbox
+            .map(function (v) {
+              return Number(v).toFixed(1);
+            })
+            .join(", ") +
+          "]";
+        bboxSec.appendChild(el("span", "code-pill tabular-nums", bboxText));
+        metaGrid.appendChild(bboxSec);
+      }
+      body.appendChild(metaGrid);
+    }
+
+    // Jump to visual page button (when PDF page exists)
+    const visualSlotIdx = findVisualSlotIndexForAnomaly(anom);
+    if (visualSlotIdx >= 0) {
+      footer.classList.remove("hidden");
+      jumpVisualBtn.disabled = false;
+      jumpVisualBtn.textContent = isDocxTextOnlyReport() ? "Xem ảnh PDF trả về" : "Xem trên ảnh trang";
+    } else {
+      footer.classList.add("hidden");
+      jumpVisualBtn.disabled = true;
+    }
+  }
+
   function renderAnomaliesTab() {
-    const container = byId("anomalies-container");
+    if (!state.report) {
+      return;
+    }
+    const emptyStateEl = byId("anomalies-empty-state");
+    const workspaceEl = byId("anomalies-workspace");
+    const listEl = byId("anomalies-list");
     const summaryEl = byId("anomalies-filter-summary");
-    container.replaceChildren();
+    emptyStateEl.replaceChildren();
+    listEl.replaceChildren();
 
     const allAnomalies = Array.isArray(state.report.anomalies) ? state.report.anomalies : [];
     const meta = (state.report && state.report.metadata) || {};
+
     if (allAnomalies.length === 0) {
+      state.anomalyDetail.currentFiltered = [];
+      state.anomalyDetail.selectedId = null;
+      state.anomalyDetail.mobileView = "list";
       summaryEl.textContent = "0 bất thường được phát hiện.";
+      workspaceEl.classList.add("hidden");
+      emptyStateEl.classList.remove("hidden");
+
       const box = el("div", "empty-box empty-box-safe");
       box.appendChild(el("h3", null, "Không phát hiện chữ ẩn hay bất thường Unicode"));
       box.appendChild(
@@ -2939,9 +5363,12 @@
           "Cả 2 bản hợp đồng đều không có chữ trắng ngụy trang, cỡ chữ siêu nhỏ, văn bản ngoài lề, chữ ẩn Word, Track Changes, Comment ẩn, ký tự vô hình Zero-Width, Bidi hay ký tự đồng hình giả mạo."
         )
       );
-      container.appendChild(box);
+      emptyStateEl.appendChild(box);
       return;
     }
+
+    emptyStateEl.classList.add("hidden");
+    workspaceEl.classList.remove("hidden");
 
     const sideFilter = state.anomalyFilters.side;
     const typeFilter = state.anomalyFilters.type;
@@ -2955,82 +5382,34 @@
       return true;
     });
 
+    state.anomalyDetail.currentFiltered = filtered;
     summaryEl.textContent = "Đang hiển thị " + filtered.length + " / " + allAnomalies.length + " cảnh báo.";
 
     if (filtered.length === 0) {
+      state.anomalyDetail.selectedId = null;
+      state.anomalyDetail.mobileView = "list";
       const box = el("div", "empty-box");
       box.appendChild(el("h3", null, "Không có cảnh báo khớp bộ lọc"));
       box.appendChild(el("p", null, "Hãy chọn lại bộ lọc tài liệu hoặc loại bất thường."));
-      container.appendChild(box);
+      listEl.appendChild(box);
+      renderAnomalyDetailPane([]);
       return;
     }
 
-    const wrap = el("div", "table-wrap");
-    const table = el("table", "data-table");
-    const thead = document.createElement("thead");
-    const headRow = document.createElement("tr");
-    ["Mức độ", "Tài liệu & Trang", "Loại bất thường", "Mô tả chi tiết", "Đoạn trích & Mã Unicode"].forEach(function (label) {
-      headRow.appendChild(el("th", null, label));
+    const activeMatch = filtered.some(function (a) {
+      return a && a.id === state.anomalyDetail.selectedId;
     });
-    thead.appendChild(headRow);
-    table.appendChild(thead);
+    if (!activeMatch) {
+      state.anomalyDetail.selectedId = filtered[0].id;
+    }
 
-    const tbody = document.createElement("tbody");
+    const fragment = document.createDocumentFragment();
     filtered.forEach(function (anom) {
-      const row = document.createElement("tr");
-      const riskLevel = RISK_LABELS[anom.risk_level] ? anom.risk_level : "medium";
-
-      const tdRisk = document.createElement("td");
-      tdRisk.appendChild(el("span", "badge risk-" + riskLevel, RISK_LABELS[riskLevel]));
-      row.appendChild(tdRisk);
-
-      const tdLoc = document.createElement("td");
-      tdLoc.appendChild(el("div", null, getSideDisplayLabel(anom.document_side, meta)));
-      const locText =
-        anom.document_side === "original" && meta.comparison_mode === "docx_vs_pdf"
-          ? "XML Word (mục " + anom.page_num + ") · " + anom.id
-          : "Trang " + anom.page_num + " · " + anom.id;
-      tdLoc.appendChild(el("div", "change-id", locText));
-      row.appendChild(tdLoc);
-
-      const tdType = document.createElement("td");
-      tdType.appendChild(el("strong", null, ANOMALY_TYPE_LABELS[anom.anomaly_type] || anom.anomaly_type));
-      row.appendChild(tdType);
-
-      const tdDesc = document.createElement("td");
-      tdDesc.textContent = anom.description || "—";
-      row.appendChild(tdDesc);
-
-      const tdSnippet = document.createElement("td");
-      if (anom.snippet) {
-        tdSnippet.appendChild(el("code", "snippet-code", anom.snippet));
-      }
-      if (Array.isArray(anom.codepoints) && anom.codepoints.length > 0) {
-        const cpRow = el("div", "risk-codes-row");
-        anom.codepoints.forEach(function (cp) {
-          cpRow.appendChild(el("span", "code-pill", cp));
-        });
-        tdSnippet.appendChild(cpRow);
-      }
-      if (Array.isArray(anom.bbox) && anom.bbox.length === 4) {
-        const bboxText =
-          "Vị trí (pt): [" +
-          anom.bbox
-            .map(function (v) {
-              return Number(v).toFixed(1);
-            })
-            .join(", ") +
-          "]";
-        tdSnippet.appendChild(el("div", "change-id", bboxText));
-      }
-      row.appendChild(tdSnippet);
-
-      tbody.appendChild(row);
+      const isSelected = anom.id === state.anomalyDetail.selectedId;
+      fragment.appendChild(buildAnomalyMasterItem(anom, meta, isSelected));
     });
-
-    table.appendChild(tbody);
-    wrap.appendChild(table);
-    container.appendChild(wrap);
+    listEl.appendChild(fragment);
+    renderAnomalyDetailPane(filtered);
   }
 
   /* ---------------- Event Wiring ---------------- */
@@ -3041,6 +5420,20 @@
 
     byId("btn-swap").addEventListener("click", swapFiles);
     byId("btn-reset").addEventListener("click", resetAll);
+    byId("btn-toggle-advanced").addEventListener("click", function () {
+      setAdvancedOptionsOpen(!state.advancedOptionsOpen);
+    });
+    byId("btn-expand-upload").addEventListener("click", function () {
+      setUploadCollapsed(false);
+      byId("btn-collapse-upload").focus();
+    });
+    byId("btn-collapse-upload").addEventListener("click", function () {
+      setUploadCollapsed(true);
+      byId("btn-expand-upload").focus();
+    });
+    byId("btn-toggle-checks-drawer").addEventListener("click", function () {
+      setTechDetailsExpanded(!state.techDetailsExpanded);
+    });
     byId("compare-form").addEventListener("submit", runCompare);
     byId("select-docx-mode").addEventListener("change", function () {
       updateDocxModeUI();
@@ -3073,6 +5466,7 @@
       btn.addEventListener("click", function () {
         const level = btn.getAttribute("data-jump-risk");
         state.changeFilters.risk = level || "all";
+        state.changeFilters.onlyUnreviewed = false;
         syncRiskFilterChipUI();
         activateTab("tab-changes");
         renderChangesTab();
@@ -3088,6 +5482,18 @@
       });
     });
 
+    byId("btn-filter-unreviewed").addEventListener("click", function () {
+      state.changeFilters.onlyUnreviewed = !state.changeFilters.onlyUnreviewed;
+      syncRiskFilterChipUI();
+      renderChangesTab();
+    });
+
+    byId("btn-show-all-from-focus").addEventListener("click", function () {
+      state.changeFilters.risk = "all";
+      syncRiskFilterChipUI();
+      renderChangesTab();
+    });
+
     byId("filter-change-page").addEventListener("change", function (event) {
       state.changeFilters.page = event.target.value;
       renderChangesTab();
@@ -3099,39 +5505,40 @@
     });
 
     byId("btn-clear-filters").addEventListener("click", function () {
-      state.changeFilters = { risk: "all", page: "all", search: "" };
+      state.changeFilters = { risk: "all", page: "all", search: "", onlyUnreviewed: false };
       byId("filter-change-page").value = "all";
       byId("filter-change-search").value = "";
       syncRiskFilterChipUI();
       renderChangesTab();
     });
 
-    byId("select-diff-page").addEventListener("change", function (event) {
-      state.charDiff.slotIndex = Number(event.target.value) || 0;
-      state.charDiff.activeHunk = -1;
-      renderCharDiffTab();
+    byId("btn-detail-back").addEventListener("click", function () {
+      state.changeDetail.mobileView = "list";
+      byId("changes-workspace").classList.remove("is-mobile-detail");
     });
 
-    byId("btn-mode-side").addEventListener("click", function () {
-      state.charDiff.mode = "side";
-      renderCharDiffTab();
+    byId("btn-detail-prev").addEventListener("click", function () {
+      stepDetailChange(-1);
     });
 
-    byId("btn-mode-inline").addEventListener("click", function () {
-      state.charDiff.mode = "inline";
-      renderCharDiffTab();
+    byId("btn-detail-next").addEventListener("click", function () {
+      stepDetailChange(1);
     });
 
-    byId("btn-prev-hunk").addEventListener("click", function () {
-      stepHunk(-1);
+    byId("btn-detail-review").addEventListener("click", function () {
+      const selected = getSelectedFilteredChange();
+      if (selected) {
+        toggleChangeReviewed(selected.id);
+      }
     });
 
-    byId("btn-next-hunk").addEventListener("click", function () {
-      stepHunk(1);
+    byId("btn-detail-jump-visual").addEventListener("click", function () {
+      jumpToVisualForChange(getSelectedFilteredChange());
     });
 
     byId("select-visual-page").addEventListener("change", function (event) {
       state.visual.slotIndex = Number(event.target.value) || 0;
+      state.visual.selectedBoxIdx = null;
       state.visual.errorMessage = null;
       renderVisualTab();
     });
@@ -3144,6 +5551,24 @@
     byId("btn-visual-layout-overlay").addEventListener("click", function () {
       state.visual.layout = "overlay";
       renderVisualTab();
+    });
+
+    byId("btn-visual-layout-curtain").addEventListener("click", function () {
+      state.visual.layout = "curtain";
+      renderVisualTab();
+    });
+
+    byId("btn-visual-zoom-out").addEventListener("click", function () {
+      stepVisualZoom(-1);
+    });
+
+    byId("btn-visual-zoom-in").addEventListener("click", function () {
+      stepVisualZoom(1);
+    });
+
+    byId("btn-visual-zoom-reset").addEventListener("click", function () {
+      state.visual.zoomMode = "fit";
+      syncVisualZoomUI();
     });
 
     byId("btn-load-visual-page").addEventListener("click", function () {
@@ -3164,11 +5589,51 @@
       renderAnomaliesTab();
     });
 
+    byId("btn-anomaly-back").addEventListener("click", function () {
+      state.anomalyDetail.mobileView = "list";
+      byId("anomalies-workspace").classList.remove("is-mobile-detail");
+    });
+
+    byId("btn-anomaly-prev").addEventListener("click", function () {
+      stepAnomalyDetail(-1);
+    });
+
+    byId("btn-anomaly-next").addEventListener("click", function () {
+      stepAnomalyDetail(1);
+    });
+
+    byId("btn-anomaly-jump-visual").addEventListener("click", function () {
+      jumpToVisualForAnomaly(getSelectedFilteredAnomaly());
+    });
+
     byId("btn-close-modal").addEventListener("click", closeImageModal);
     byId("image-modal-backdrop").addEventListener("click", closeImageModal);
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
         closeImageModal();
+        return;
+      }
+      if (!state.report || state.activeTab !== "tab-changes") {
+        return;
+      }
+      const modal = byId("image-modal");
+      if (modal && !modal.classList.contains("hidden")) {
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+      const active = document.activeElement;
+      const activeTag = active && active.tagName ? String(active.tagName).toUpperCase() : "";
+      if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT" || (active && active.isContentEditable)) {
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "j" || event.key === "J") {
+        event.preventDefault();
+        stepDetailChange(1);
+      } else if (event.key === "ArrowUp" || event.key === "k" || event.key === "K") {
+        event.preventDefault();
+        stepDetailChange(-1);
       }
     });
   }
@@ -3177,7 +5642,10 @@
     bindEvents();
     updateDocxModeUI();
     updateSubmitState();
+    setAdvancedOptionsOpen(false);
+    setTechDetailsExpanded(false);
     setViewState("empty");
+    setUploadCollapsed(false);
     checkServerHealth();
   }
 

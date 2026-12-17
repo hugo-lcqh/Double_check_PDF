@@ -12,194 +12,273 @@
 
   <header class="app-header">
     <div class="container header-inner">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 2L4 5v6c0 5.55 3.84 10.74 8 12 4.16-1.26 8-6.45 8-12V5l-8-3z"></path>
-            <path d="M9 12l2 2 4-4"></path>
-          </svg>
-        </span>
-        <div>
-          <h1 class="brand-title">Double Check PDF</h1>
-          <p class="brand-subtitle">Đối chiếu hợp đồng Word (.docx) &amp; PDF · Rà soát rủi ro pháp lý &amp; chữ ẩn</p>
+      <div class="header-left">
+        <div class="brand" title="Double Check PDF — Đối chiếu hợp đồng Word (.docx) &amp; PDF cục bộ">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2L4 5v6c0 5.55 3.84 10.74 8 12 4.16-1.26 8-6.45 8-12V5l-8-3z"></path>
+              <path d="M9 12l2 2 4-4"></path>
+            </svg>
+          </span>
+          <span class="brand-title">Double Check PDF</span>
+        </div>
+
+        <div id="header-report-pair" class="header-report-pair hidden" aria-label="Cặp tài liệu đang đối chiếu">
+          <span class="header-divider" aria-hidden="true"></span>
+          <span class="header-pair-text">
+            <span class="header-side-tag">A</span>
+            <span id="header-orig-name" class="header-filename"></span>
+            <span class="header-pair-arrow" aria-hidden="true">⇄</span>
+            <span class="header-side-tag">B</span>
+            <span id="header-mod-name" class="header-filename"></span>
+          </span>
         </div>
       </div>
 
-      <div class="status-pills" aria-label="Trạng thái hệ thống cục bộ">
-        <span class="status-pill status-pill-offline">
+      <div id="header-status-pills" class="status-pills" aria-label="Trạng thái hệ thống cục bộ">
+        <span class="status-pill status-pill-offline" title="Xử lý 100% trên máy này · không lưu tài liệu">
           <span class="status-dot status-dot-safe" aria-hidden="true"></span>
-          <span>100% Cục bộ · Không lưu trữ tài liệu</span>
+          <span>Xử lý 100% trên máy này · không lưu tài liệu</span>
         </span>
         <span id="health-pill" class="status-pill status-pill-muted" role="status" aria-live="polite">
           <span id="health-dot" class="status-dot status-dot-pending" aria-hidden="true"></span>
-          <span id="health-text">Đang kiểm tra máy chủ cục bộ...</span>
+          <span id="health-text">Đang kiểm tra máy chủ...</span>
         </span>
         <span id="docx-converter-pill" class="status-pill status-pill-muted" role="status" aria-live="polite">
           <span id="docx-converter-dot" class="status-dot status-dot-pending" aria-hidden="true"></span>
           <span id="docx-converter-text">Word → PDF: đang kiểm tra...</span>
         </span>
       </div>
+
+      <div id="header-report-actions" class="header-report-actions hidden" aria-label="Thao tác với báo cáo">
+        <button type="button" id="btn-expand-upload" class="btn btn-secondary">So sánh mới</button>
+        <button type="button" id="btn-download-html" class="btn btn-primary">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path>
+          </svg>
+          <span id="btn-download-html-text">Tải báo cáo HTML</span>
+        </button>
+        <button type="button" id="btn-download-json" class="btn btn-secondary" aria-label="Tải báo cáo JSON">JSON</button>
+      </div>
     </div>
   </header>
 
   <main id="main-content" class="container main-content">
-    <section class="card upload-section" aria-labelledby="upload-heading">
-      <div class="section-header">
-        <div>
-          <h2 id="upload-heading" class="section-title">Tải lên 2 bản hợp đồng cần đối chiếu</h2>
-          <p class="section-desc">Ô 1 hỗ trợ bản gốc Word (.docx) hoặc PDF; Ô 2 là bản PDF đối tác trả về. Mọi thao tác đọc, chuyển đổi, OCR và so sánh đều xử lý trực tiếp trên máy cục bộ.</p>
-        </div>
+    <section id="upload-section" class="upload-section" aria-labelledby="upload-heading">
+      <div id="upload-return-bar" class="upload-return-bar hidden">
+        <button type="button" id="btn-collapse-upload" class="btn btn-secondary hidden">← Quay lại kết quả</button>
         <button type="button" id="btn-reset" class="btn btn-ghost">Làm mới</button>
       </div>
 
-      <form id="compare-form" novalidate>
+      <div class="upload-hero">
+        <h1 id="upload-heading" class="upload-hero-title">So sánh hai bản hợp đồng</h1>
+        <p class="upload-hero-desc">Chọn bản gốc và bản cần kiểm tra. Mọi chỗ khác nhau, dù chỉ một chữ số hay một dấu phẩy, sẽ được tô màu và xếp theo mức rủi ro.</p>
+      </div>
+
+      <form id="compare-form" class="compare-form" novalidate>
         <div class="dropzone-grid">
-          <div id="dropzone-original" class="dropzone" tabindex="0" role="button" aria-label="Chọn hoặc kéo thả bản Gốc (Word .docx hoặc PDF) trước khi gửi ký">
-            <input id="input-original" class="sr-only" type="file" name="original_file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
-            <div class="dropzone-badge-row">
-              <span class="dropzone-badge">1 · BẢN GỐC</span>
-              <span id="file-format-original" class="format-badge format-badge-neutral">PDF / WORD</span>
+          <section id="dropzone-original" class="dropzone" aria-label="Bản A — bản gốc">
+            <label for="input-original" class="sr-only">Chọn tệp bản A — bản gốc (Word .docx hoặc PDF)</label>
+            <input id="input-original" class="sr-only" type="file" name="original_file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" tabindex="-1">
+            <div class="dropzone-header">
+              <span class="dropzone-label">A · BẢN GỐC</span>
+              <span id="file-format-original" class="dropzone-format">Word (.docx) hoặc PDF</span>
             </div>
-            <div class="dropzone-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="12" y1="18" x2="12" y2="12"></line>
-                <polyline points="9 15 12 12 15 15"></polyline>
-              </svg>
+
+            <div id="dropzone-empty-original" class="dropzone-empty">
+              <span class="dropzone-icon-circle" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 16V4M7 9l5-5 5 5"></path>
+                  <path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"></path>
+                </svg>
+              </span>
+              <p class="dropzone-prompt">Kéo thả bản gốc (Word .docx hoặc PDF)</p>
+              <button type="button" id="btn-pick-original" class="btn btn-secondary">Chọn file Word / PDF</button>
+              <span class="dropzone-limit">Tối đa 50 MB</span>
             </div>
-            <p class="dropzone-title">Bản Gốc — Word (.docx) hoặc PDF</p>
-            <p class="dropzone-hint">Kéo thả file .docx hoặc .pdf vào đây hoặc bấm để chọn file</p>
-            <div id="file-info-original" class="file-chip hidden" aria-live="polite">
-              <div class="file-chip-meta">
-                <div class="file-chip-name-row">
-                  <span id="file-chip-badge-original" class="format-chip-badge">PDF</span>
-                  <span id="file-name-original" class="file-chip-name"></span>
+
+            <div id="file-info-original" class="dropzone-filled hidden" aria-live="polite">
+              <div class="file-card-inner">
+                <span id="file-chip-badge-original" class="file-type-doc file-type-pdf">PDF</span>
+                <div class="file-card-meta">
+                  <span id="file-name-original" class="file-card-name"></span>
+                  <span id="file-size-original" class="file-card-size"></span>
                 </div>
-                <span id="file-size-original" class="file-chip-size"></span>
+                <button type="button" id="btn-clear-original" class="btn btn-icon-clear" aria-label="Bỏ file bản A">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18"></path>
+                  </svg>
+                </button>
               </div>
-              <button type="button" id="btn-clear-original" class="btn-icon-clear" aria-label="Xoá file Bản Gốc">×</button>
+              <p id="dropzone-note-original" class="dropzone-note">Bản Word sẽ được tự chuyển sang PDF để so cả chữ lẫn hình ảnh từng trang.</p>
             </div>
-          </div>
+          </section>
 
           <div class="swap-column">
-            <button type="button" id="btn-swap" class="btn btn-secondary btn-swap" aria-label="Đổi vị trí giữa bản Gốc và bản PDF Đối chiếu" title="Đổi chỗ 2 file">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="17 1 21 5 17 9"></polyline>
-                <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
-                <polyline points="7 23 3 19 7 15"></polyline>
-                <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            <button type="button" id="btn-swap" class="btn btn-secondary btn-swap" aria-label="Đổi chỗ bản A và bản B" title="Đổi chỗ A ↔ B">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 7h13l-4-4M17 17H4l4 4"></path>
               </svg>
-              <span>Đổi chỗ</span>
+              <span class="swap-label">Đổi chỗ A ↔ B</span>
             </button>
           </div>
 
-          <div id="dropzone-modified" class="dropzone" tabindex="0" role="button" aria-label="Chọn hoặc kéo thả bản PDF Nhà cung cấp gửi lại">
-            <input id="input-modified" class="sr-only" type="file" name="modified_file" accept="application/pdf,.pdf">
-            <div class="dropzone-badge-row">
-              <span class="dropzone-badge dropzone-badge-alt">2 · BẢN TRẢ VỀ</span>
-              <span id="file-format-modified" class="format-badge format-badge-pdf">CHỈ PDF</span>
+          <section id="dropzone-modified" class="dropzone" aria-label="Bản B — bản cần kiểm tra">
+            <label for="input-modified" class="sr-only">Chọn tệp bản B — bản cần kiểm tra (chỉ PDF)</label>
+            <input id="input-modified" class="sr-only" type="file" name="modified_file" accept="application/pdf,.pdf" tabindex="-1">
+            <div class="dropzone-header">
+              <span class="dropzone-label">B · BẢN CẦN KIỂM TRA</span>
+              <span id="file-format-modified" class="dropzone-format">Chỉ PDF</span>
             </div>
-            <div class="dropzone-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <path d="M9 15l2 2 4-4"></path>
-              </svg>
+
+            <div id="dropzone-empty-modified" class="dropzone-empty">
+              <span class="dropzone-icon-circle" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 16V4M7 9l5-5 5 5"></path>
+                  <path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"></path>
+                </svg>
+              </span>
+              <p class="dropzone-prompt">Kéo thả file PDF đối tác gửi lại</p>
+              <button type="button" id="btn-pick-modified" class="btn btn-secondary">Chọn file PDF</button>
+              <span class="dropzone-limit">Tối đa 50 MB</span>
             </div>
-            <p class="dropzone-title">Bản PDF Nhà cung cấp gửi lại</p>
-            <p class="dropzone-hint">Kéo thả file .pdf đã ký / phản hồi vào đây hoặc bấm để chọn</p>
-            <div id="file-info-modified" class="file-chip hidden" aria-live="polite">
-              <div class="file-chip-meta">
-                <div class="file-chip-name-row">
-                  <span id="file-chip-badge-modified" class="format-chip-badge format-chip-pdf">PDF</span>
-                  <span id="file-name-modified" class="file-chip-name"></span>
+
+            <div id="file-info-modified" class="dropzone-filled hidden" aria-live="polite">
+              <div class="file-card-inner">
+                <span id="file-chip-badge-modified" class="file-type-doc file-type-pdf">PDF</span>
+                <div class="file-card-meta">
+                  <span id="file-name-modified" class="file-card-name"></span>
+                  <span id="file-size-modified" class="file-card-size"></span>
                 </div>
-                <span id="file-size-modified" class="file-chip-size"></span>
+                <button type="button" id="btn-clear-modified" class="btn btn-icon-clear" aria-label="Bỏ file bản B">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18"></path>
+                  </svg>
+                </button>
               </div>
-              <button type="button" id="btn-clear-modified" class="btn-icon-clear" aria-label="Xoá file PDF Nhà cung cấp gửi lại">×</button>
+              <p id="dropzone-note-modified" class="dropzone-note">Bản scan sẽ được đọc bằng OCR tiếng Việt + tiếng Anh.</p>
             </div>
+          </section>
+        </div>
+
+        <div class="upload-mode-card">
+          <div class="upload-mode-summary">
+            <div class="upload-mode-info">
+              <span id="upload-mode-pill" class="upload-mode-pill">PDF ↔ PDF</span>
+              <span id="upload-mode-desc" class="upload-mode-desc">Tự nhận chế độ theo định dạng file. Cài đặt mặc định phù hợp với hầu hết hợp đồng.</span>
+            </div>
+            <button type="button" id="btn-toggle-advanced" class="btn btn-secondary btn-advanced-toggle" aria-expanded="false" aria-controls="advanced-options-panel">
+              <span>Tùy chọn nâng cao</span>
+              <svg class="chevron-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 9l6 6 6-6"></path>
+              </svg>
+            </button>
+          </div>
+
+          <div id="advanced-options-panel" class="advanced-options-panel hidden">
+            <fieldset class="options-fieldset">
+              <legend class="sr-only">Tùy chọn phân tích và đối chiếu</legend>
+              <div class="options-grid">
+                <div class="form-field">
+                  <label for="select-ocr-mode">Đọc bản scan (OCR)</label>
+                  <select id="select-ocr-mode" name="ocr_mode">
+                    <option value="auto" selected>Tự động — chỉ OCR trang scan</option>
+                    <option value="force">Bắt buộc OCR mọi trang</option>
+                    <option value="off">Tắt OCR (chỉ đọc PDF văn bản số)</option>
+                  </select>
+                </div>
+
+                <div class="form-field">
+                  <label for="input-ocr-lang">Ngôn ngữ OCR</label>
+                  <input id="input-ocr-lang" name="ocr_lang" type="text" list="ocr-lang-presets" value="vie+eng" autocomplete="off" spellcheck="false" aria-describedby="ocr-lang-help">
+                  <datalist id="ocr-lang-presets">
+                    <option value="vie+eng">Tiếng Việt + Anh (vie+eng)</option>
+                    <option value="vie">Tiếng Việt (vie)</option>
+                    <option value="eng">Tiếng Anh (eng)</option>
+                  </datalist>
+                  <span id="ocr-lang-help" class="field-hint">Mã 3 ký tự, ví dụ: vie+eng, vie, eng</span>
+                </div>
+
+                <div class="form-field">
+                  <label for="select-visual-scope">So sánh hình ảnh</label>
+                  <select id="select-visual-scope" name="visual_scope">
+                    <option value="changed_only" selected>Trang có thay đổi</option>
+                    <option value="all">Tất cả trang</option>
+                    <option value="none">Không tạo sẵn (tải theo nhu cầu)</option>
+                  </select>
+                </div>
+
+                <div class="form-field">
+                  <label for="select-visual-dpi">Độ nét ảnh</label>
+                  <select id="select-visual-dpi" name="visual_dpi">
+                    <option value="96">Nhanh (96 DPI)</option>
+                    <option value="120" selected>Cân bằng (120 DPI)</option>
+                    <option value="150">Sắc nét (150 DPI)</option>
+                    <option value="200">Chi tiết (200 DPI)</option>
+                  </select>
+                </div>
+
+                <div id="field-docx-mode" class="form-field form-field-docx">
+                  <label for="select-docx-mode">Xử lý file Word (.docx ở Bản A)</label>
+                  <select id="select-docx-mode" name="docx_mode" aria-describedby="docx-mode-help">
+                    <option value="auto" selected>Tự động chuyển Word → PDF nếu có MS Word / LibreOffice (đối chiếu ảnh 1:1)</option>
+                    <option value="text_only">Chỉ đối chiếu văn bản thuần siêu nhanh (quét pháp y XML Word + xem trước PDF trả về)</option>
+                  </select>
+                  <span id="docx-mode-help" class="field-hint">Áp dụng khi Bản A là tệp Word (.docx). Bỏ qua khi đối chiếu PDF ↔ PDF.</span>
+                </div>
+              </div>
+            </fieldset>
           </div>
         </div>
 
-        <fieldset class="options-fieldset">
-          <legend class="sr-only">Tùy chọn phân tích và đối chiếu</legend>
-          <div class="options-grid">
-            <div class="form-field">
-              <label for="select-ocr-mode">Chế độ OCR (Tesseract cục bộ)</label>
-              <select id="select-ocr-mode" name="ocr_mode">
-                <option value="auto" selected>Tự động — chỉ OCR trang scan</option>
-                <option value="force">Bắt buộc OCR mọi trang</option>
-                <option value="off">Tắt OCR (chỉ đọc PDF văn bản số)</option>
-              </select>
-            </div>
-
-            <div class="form-field">
-              <label for="input-ocr-lang">Ngôn ngữ OCR</label>
-              <input id="input-ocr-lang" name="ocr_lang" type="text" value="vie+eng" autocomplete="off" spellcheck="false" aria-describedby="ocr-lang-help">
-              <span id="ocr-lang-help" class="field-hint">Định dạng mã 3 ký tự, ví dụ: vie+eng, vie, eng</span>
-            </div>
-
-            <div class="form-field">
-              <label for="select-visual-scope">Ảnh đối chiếu trực quan</label>
-              <select id="select-visual-scope" name="visual_scope">
-                <option value="changed_only" selected>Tự động với trang có thay đổi</option>
-                <option value="all">Tạo sẵn tất cả các trang</option>
-                <option value="none">Không tạo sẵn (tải theo nhu cầu)</option>
-              </select>
-            </div>
-
-            <div class="form-field">
-              <label for="select-visual-dpi">Độ phân giải ảnh (DPI)</label>
-              <select id="select-visual-dpi" name="visual_dpi">
-                <option value="96">96 DPI (Nhanh)</option>
-                <option value="120" selected>120 DPI (Cân bằng)</option>
-                <option value="150">150 DPI (Sắc nét)</option>
-                <option value="200">200 DPI (Chi tiết cao)</option>
-              </select>
-            </div>
-
-            <div id="field-docx-mode" class="form-field form-field-docx">
-              <label for="select-docx-mode">Xử lý file Word (.docx ở Ô 1)</label>
-              <select id="select-docx-mode" name="docx_mode" aria-describedby="docx-mode-help">
-                <option value="auto" selected>Tự động chuyển Word → PDF nếu có MS Word / LibreOffice (đối chiếu ảnh 1:1)</option>
-                <option value="text_only">Chỉ đối chiếu văn bản thuần siêu nhanh (quét pháp y XML Word + xem trước PDF trả về)</option>
-              </select>
-              <span id="docx-mode-help" class="field-hint">Áp dụng khi Ô 1 là tệp Word (.docx). Bỏ qua khi đối chiếu PDF ↔ PDF.</span>
-            </div>
-          </div>
-        </fieldset>
-
         <div class="submit-bar">
-          <p id="form-hint" class="submit-hint">Vui lòng chọn Bản Gốc (.docx hoặc .pdf) và Bản PDF trả về (tối đa 50 MB / file) để bắt đầu.</p>
-          <button type="submit" id="btn-compare" class="btn btn-primary btn-lg" disabled>
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="8"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          <button type="submit" id="btn-compare" class="btn btn-primary btn-cta" disabled>
+            <span>So sánh ngay</span>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12h14M13 6l6 6-6 6"></path>
             </svg>
-            <span>Bắt đầu đối chiếu hợp đồng</span>
           </button>
+          <p id="form-hint" class="submit-hint">Chọn bản A (.docx hoặc .pdf) và bản B (.pdf, tối đa 50 MB) để bắt đầu.</p>
         </div>
       </form>
     </section>
 
-    <section id="state-empty" class="card empty-guide" aria-label="Hướng dẫn kiểm tra hợp đồng">
-      <h2 class="empty-guide-title">Hệ thống sẽ kiểm tra những gì cho bạn?</h2>
+    <section id="state-empty" class="empty-guide" aria-label="Tính năng kiểm tra chính">
       <div class="guide-grid">
         <article class="guide-item">
-          <span class="guide-step">01</span>
-          <h3>Sai khác từng ký tự &amp; Rủi ro pháp lý</h3>
-          <p>Phát hiện mọi sửa đổi dù chỉ 1 chữ số, dấu phẩy, phần trăm, số tài khoản, hay đảo nghĩa phủ định (“không”, “miễn trừ”, “trừ khi”).</p>
+          <span class="guide-icon guide-icon-diff" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 7V4h16v3M9 20h6M12 4v16"></path>
+            </svg>
+          </span>
+          <div class="guide-text">
+            <h2>Từng chữ, từng con số</h2>
+            <p>Bắt được sửa một chữ số, dấu phẩy, hay đảo nghĩa “không được” → “được”.</p>
+          </div>
         </article>
         <article class="guide-item">
-          <span class="guide-step">02</span>
-          <h3>Quét chữ ẩn Word/PDF &amp; Unicode</h3>
-          <p>Phát hiện chữ trắng trên nền trắng, cỡ chữ &lt;4pt, chữ ẩn Word (w:vanish), Track Changes, Comment ẩn, Zero-Width, Bidi và chữ đồng hình.</p>
+          <span class="guide-icon guide-icon-hidden" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"></path>
+              <path d="M3 3l18 18"></path>
+            </svg>
+          </span>
+          <div class="guide-text">
+            <h2>Chữ ẩn &amp; ký tự lạ</h2>
+            <p>Chữ trắng, cỡ chữ siêu nhỏ, Track Changes, ký tự Unicode vô hình.</p>
+          </div>
         </article>
         <article class="guide-item">
-          <span class="guide-step">03</span>
-          <h3>Đối chiếu trực quan &amp; Hybrid Word → PDF</h3>
-          <p>Hỗ trợ cả PDF ↔ PDF lẫn Word (.docx) ↔ PDF: tự động dựng ảnh đối chiếu 1:1 (nếu có MS Word/LibreOffice) hoặc xem trước trang PDF trả về.</p>
+          <span class="guide-icon guide-icon-visual" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="8" height="16" rx="1"></rect>
+              <rect x="13" y="4" width="8" height="16" rx="1"></rect>
+            </svg>
+          </span>
+          <div class="guide-text">
+            <h2>So sánh hình ảnh trang</h2>
+            <p>Đặt 2 trang chồng lên nhau để thấy chữ ký, con dấu, bố cục bị đổi.</p>
+          </div>
         </article>
       </div>
     </section>
@@ -228,59 +307,136 @@
       <p id="error-detail" class="error-detail hidden"></p>
       <div class="error-actions">
         <button type="button" id="btn-retry" class="btn btn-primary">Thử đối chiếu lại</button>
-        <button type="button" id="btn-dismiss-error" class="btn btn-ghost">Đóng thông báo</button>
+        <button type="button" id="btn-dismiss-error" class="btn btn-secondary">Đóng thông báo</button>
       </div>
     </section>
 
     <section id="report-workspace" class="report-workspace hidden" aria-label="Kết quả đối chiếu hợp đồng">
-      <div id="verdict-banner" class="verdict-banner">
+      <section id="verdict-banner" class="verdict-banner verdict-review" aria-label="Kết luận">
         <div class="verdict-top">
           <div class="verdict-main">
-            <div class="verdict-kicker-row">
-              <span class="verdict-kicker">KẾT LUẬN ĐỐI CHIẾU</span>
-              <span id="verdict-mode-badge" class="mode-badge mode-badge-pdf">PDF ↔ PDF</span>
+            <span class="verdict-icon" aria-hidden="true">
+              <svg id="verdict-icon-danger" class="hidden" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path>
+                <path d="M12 9v4M12 17h.01"></path>
+              </svg>
+              <svg id="verdict-icon-review" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"></circle>
+                <path d="M12 8v4M12 16h.01"></path>
+              </svg>
+              <svg id="verdict-icon-safe" class="hidden" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 6L9 17l-5-5"></path>
+              </svg>
+            </span>
+            <div class="verdict-heading-wrap">
+              <h1 id="verdict-label" class="verdict-title"></h1>
+              <p id="verdict-summary" class="verdict-summary"></p>
+              <p id="verdict-compact-stats" class="verdict-compact-stats tabular-nums"></p>
             </div>
-            <h2 id="verdict-label" class="verdict-title"></h2>
-            <p id="verdict-summary" class="verdict-summary"></p>
           </div>
-          <div class="export-actions">
-            <button type="button" id="btn-download-html" class="btn btn-export-primary">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                <polyline points="7 10 12 15 17 10"></polyline>
-                <line x1="12" y1="15" x2="12" y2="3"></line>
-              </svg>
-              <span id="btn-download-html-text">Tải báo cáo HTML</span>
-            </button>
-            <button type="button" id="btn-download-json" class="btn btn-export-secondary">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-              </svg>
-              <span>Tải JSON</span>
-            </button>
+
+          <dl class="verdict-stats" aria-label="Chỉ số tổng quan">
+            <div class="verdict-stat">
+              <dt>điểm khác biệt</dt>
+              <dd id="stat-changes-count" class="verdict-stat-val tabular-nums">0</dd>
+            </div>
+            <div class="verdict-stat">
+              <dt>nội dung giống</dt>
+              <dd id="stat-similarity-value" class="verdict-stat-val tabular-nums">0,0%</dd>
+            </div>
+            <div class="verdict-stat verdict-stat-action">
+              <dt>chữ ẩn, ký tự lạ</dt>
+              <dd>
+                <button type="button" id="btn-jump-anomalies" class="verdict-stat-btn" aria-label="Xem chữ ẩn và ký tự lạ">
+                  <span id="stat-anomalies-count" class="verdict-stat-val tabular-nums">0</span>
+                </button>
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="verdict-dist-section">
+          <div id="risk-dist-bar" class="risk-dist-bar" aria-hidden="true">
+            <span id="risk-seg-critical" class="risk-seg risk-seg-critical hidden" data-pct="0"></span>
+            <span id="risk-seg-high" class="risk-seg risk-seg-high hidden" data-pct="0"></span>
+            <span id="risk-seg-medium" class="risk-seg risk-seg-medium hidden" data-pct="0"></span>
+            <span id="risk-seg-low" class="risk-seg risk-seg-low hidden" data-pct="0"></span>
+          </div>
+
+          <div class="verdict-legend-row">
+            <div class="risk-legend-group" role="group" aria-label="Lọc nhanh theo mức rủi ro">
+              <button type="button" class="risk-legend-btn" data-jump-risk="critical">
+                <span class="risk-swatch risk-swatch-critical" aria-hidden="true"></span>
+                <span>Nghiêm trọng</span>
+                <strong id="legend-count-critical" class="tabular-nums">0</strong>
+              </button>
+              <button type="button" class="risk-legend-btn" data-jump-risk="high">
+                <span class="risk-swatch risk-swatch-high" aria-hidden="true"></span>
+                <span>Cao</span>
+                <strong id="legend-count-high" class="tabular-nums">0</strong>
+              </button>
+              <button type="button" class="risk-legend-btn" data-jump-risk="medium">
+                <span class="risk-swatch risk-swatch-medium" aria-hidden="true"></span>
+                <span>Trung bình</span>
+                <strong id="legend-count-medium" class="tabular-nums">0</strong>
+              </button>
+              <button type="button" class="risk-legend-btn" data-jump-risk="low">
+                <span class="risk-swatch risk-swatch-low" aria-hidden="true"></span>
+                <span>Thấp — chỉ khoảng trắng, định dạng</span>
+                <strong id="legend-count-low" class="tabular-nums">0</strong>
+              </button>
+            </div>
+
+            <div class="verdict-meta-right">
+              <span id="verdict-mode-badge" class="verdict-meta-mode">PDF ↔ PDF</span>
+              <span class="verdict-meta-sep" aria-hidden="true">·</span>
+              <span id="verdict-meta-info" class="verdict-meta-info tabular-nums"></span>
+              <span class="verdict-meta-sep" aria-hidden="true">·</span>
+              <button type="button" id="btn-toggle-checks-drawer" class="btn-tech-link" aria-expanded="false" aria-controls="verdict-tech-details">Chi tiết kỹ thuật</button>
+            </div>
           </div>
         </div>
 
-        <dl class="meta-strip">
-          <div class="meta-cell">
-            <dt id="meta-orig-label">Bản PDF Gốc</dt>
-            <dd id="meta-orig-file"></dd>
-          </div>
-          <div class="meta-cell">
-            <dt id="meta-mod-label">Bản PDF Trả về</dt>
-            <dd id="meta-mod-file"></dd>
-          </div>
-          <div class="meta-cell">
-            <dt>Số trang</dt>
-            <dd id="meta-pages"></dd>
-          </div>
-          <div class="meta-cell">
-            <dt>Cấu hình &amp; Thời điểm</dt>
-            <dd id="meta-ocr-time"></dd>
-          </div>
-        </dl>
-      </div>
+        <div id="verdict-tech-details" class="verdict-tech-details hidden">
+          <dl class="meta-strip" aria-label="Thông số độ tương đồng và ký tự">
+            <div class="meta-cell">
+              <dt>Giống nhau tuyệt đối (Strict)</dt>
+              <dd id="tech-strict-value" class="tabular-nums">0.00%</dd>
+            </div>
+            <div class="meta-cell">
+              <dt>Giống nhau nội dung (Normalized)</dt>
+              <dd id="tech-norm-value" class="tabular-nums">0.00%</dd>
+            </div>
+            <div class="meta-cell">
+              <dt>Ký tự thay đổi</dt>
+              <dd id="tech-chars-diff" class="tabular-nums">Xoá 0 · Thêm 0 ký tự</dd>
+            </div>
+            <div class="meta-cell">
+              <dt>Tổng ký tự trích xuất</dt>
+              <dd id="tech-chars-total" class="tabular-nums">Bản A: 0 · Bản B: 0</dd>
+            </div>
+          </dl>
+          <dl class="meta-strip" aria-label="Thông tin tệp và cấu hình">
+            <div class="meta-cell">
+              <dt id="meta-orig-label">Bản PDF Gốc</dt>
+              <dd id="meta-orig-file"></dd>
+            </div>
+            <div class="meta-cell">
+              <dt id="meta-mod-label">Bản PDF Trả về</dt>
+              <dd id="meta-mod-file"></dd>
+            </div>
+            <div class="meta-cell">
+              <dt>Số trang</dt>
+              <dd id="meta-pages"></dd>
+            </div>
+            <div class="meta-cell">
+              <dt>Cấu hình &amp; Thời điểm</dt>
+              <dd id="meta-ocr-time"></dd>
+            </div>
+          </dl>
+          <dl id="comparison-checks" class="meta-strip" aria-label="Trạng thái kiểm tra"></dl>
+        </div>
+      </section>
 
       <div id="mode-info-banner" class="info-banner hidden" role="status">
         <strong id="mode-info-title" class="info-banner-title"></strong>
@@ -292,213 +448,242 @@
         <ul id="warnings-list" class="warning-list"></ul>
       </div>
 
-      <div class="kpi-grid" aria-label="Chỉ số tổng quan">
-        <article class="kpi-card">
-          <div class="kpi-head">
-            <span class="kpi-label">Giống nhau tuyệt đối (Strict)</span>
-            <span id="kpi-strict-badge" class="pill-mini"></span>
-          </div>
-          <div id="kpi-strict-value" class="kpi-value tabular-nums">0.00%</div>
-          <div class="progress-track" aria-hidden="true">
-            <div id="kpi-strict-bar" class="progress-fill"></div>
-          </div>
-          <p id="kpi-strict-sub" class="kpi-sub"></p>
-        </article>
-
-        <article class="kpi-card">
-          <div class="kpi-head">
-            <span class="kpi-label">Giống nhau nội dung (Normalized)</span>
-            <span id="kpi-norm-badge" class="pill-mini"></span>
-          </div>
-          <div id="kpi-norm-value" class="kpi-value tabular-nums">0.00%</div>
-          <div class="progress-track" aria-hidden="true">
-            <div id="kpi-norm-bar" class="progress-fill progress-fill-secondary"></div>
-          </div>
-          <p id="kpi-norm-sub" class="kpi-sub"></p>
-        </article>
-
-        <article class="kpi-card">
-          <div class="kpi-head">
-            <span class="kpi-label">Điểm thay đổi theo rủi ro</span>
-            <span id="kpi-changes-total" class="kpi-count-pill tabular-nums">0</span>
-          </div>
-          <div id="kpi-risk-buttons" class="risk-mini-grid" aria-label="Lọc nhanh theo mức rủi ro">
-            <button type="button" class="risk-mini-btn risk-critical" data-jump-risk="critical">
-              <span>Nghiêm trọng</span>
-              <strong id="kpi-count-critical" class="tabular-nums">0</strong>
-            </button>
-            <button type="button" class="risk-mini-btn risk-high" data-jump-risk="high">
-              <span>Cao</span>
-              <strong id="kpi-count-high" class="tabular-nums">0</strong>
-            </button>
-            <button type="button" class="risk-mini-btn risk-medium" data-jump-risk="medium">
-              <span>Trung bình</span>
-              <strong id="kpi-count-medium" class="tabular-nums">0</strong>
-            </button>
-            <button type="button" class="risk-mini-btn risk-low" data-jump-risk="low">
-              <span>Thấp</span>
-              <strong id="kpi-count-low" class="tabular-nums">0</strong>
-            </button>
-          </div>
-        </article>
-
-        <article class="kpi-card">
-          <div class="kpi-head">
-            <span class="kpi-label">Chữ ẩn &amp; Bất thường Unicode</span>
-            <span id="kpi-anomaly-badge" class="pill-mini"></span>
-          </div>
-          <div id="kpi-anomaly-value" class="kpi-value tabular-nums">0</div>
-          <p id="kpi-anomaly-sub" class="kpi-sub"></p>
-          <button type="button" id="btn-jump-anomalies" class="btn-link">Xem chi tiết cảnh báo →</button>
-        </article>
-      </div>
-
-      <div class="card tabs-card">
-        <div class="tablist" role="tablist" aria-label="Chế độ xem chi tiết kết quả đối chiếu">
+      <div class="tabs-shell">
+        <div class="tablist" role="tablist" aria-label="Chế độ xem kết quả đối chiếu">
           <button type="button" id="tab-changes" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="panel-changes" tabindex="0">
-            <span>Thay đổi &amp; Rủi ro</span>
+            <span>Điểm khác biệt</span>
             <span id="tab-badge-changes" class="tab-badge tabular-nums">0</span>
           </button>
-          <button type="button" id="tab-char-diff" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-char-diff" tabindex="-1">
-            <span>So sánh từng ký tự</span>
-            <span id="tab-badge-pages" class="tab-badge tabular-nums">0</span>
-          </button>
           <button type="button" id="tab-visual" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-visual" tabindex="-1">
-            <span>Đối chiếu trực quan</span>
+            <span>Hình ảnh trang</span>
             <span id="tab-badge-visual" class="tab-badge tabular-nums">0</span>
           </button>
           <button type="button" id="tab-anomalies" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-anomalies" tabindex="-1">
-            <span>Chữ ẩn &amp; Unicode</span>
+            <span>Chữ ẩn &amp; ký tự lạ</span>
             <span id="tab-badge-anomalies" class="tab-badge tabular-nums">0</span>
           </button>
         </div>
 
-        <section id="panel-changes" class="tab-panel" role="tabpanel" aria-labelledby="tab-changes">
-          <div class="filter-bar" aria-label="Bộ lọc thay đổi và rủi ro">
-            <div class="risk-filter-group" role="group" aria-label="Lọc theo mức độ rủi ro">
-              <button type="button" class="filter-chip is-selected" data-risk-filter="all">Tất cả</button>
-              <button type="button" class="filter-chip chip-critical" data-risk-filter="critical">Nghiêm trọng</button>
-              <button type="button" class="filter-chip chip-high" data-risk-filter="high">Cao</button>
-              <button type="button" class="filter-chip chip-medium" data-risk-filter="medium">Trung bình</button>
-              <button type="button" class="filter-chip chip-low" data-risk-filter="low">Thấp</button>
-            </div>
+        <section id="panel-changes" class="tab-panel tab-panel-split" role="tabpanel" aria-labelledby="tab-changes">
+          <div id="changes-workspace" class="changes-workspace">
+            <section id="changes-master-pane" class="changes-master-pane" aria-label="Danh sách điểm khác biệt">
+              <div class="master-filter-block" aria-label="Bộ lọc thay đổi và rủi ro">
+                <div class="risk-filter-group" role="group" aria-label="Lọc theo mức độ rủi ro">
+                  <button type="button" class="filter-chip chip-important" data-risk-filter="important" aria-pressed="false">Cần rà soát</button>
+                  <button type="button" class="filter-chip is-selected" data-risk-filter="all" aria-pressed="true">Tất cả</button>
+                  <button type="button" class="filter-chip chip-critical" data-risk-filter="critical" aria-pressed="false">Nghiêm trọng</button>
+                  <button type="button" class="filter-chip chip-high" data-risk-filter="high" aria-pressed="false">Cao</button>
+                  <button type="button" class="filter-chip chip-medium" data-risk-filter="medium" aria-pressed="false">Trung bình</button>
+                  <button type="button" class="filter-chip chip-low" data-risk-filter="low" aria-pressed="false">Thấp</button>
+                  <button type="button" id="btn-filter-unreviewed" class="filter-chip chip-unreviewed" aria-pressed="false">Chưa duyệt</button>
+                </div>
 
-            <div class="filter-inputs">
-              <div class="filter-control">
-                <label for="filter-change-page" class="sr-only">Lọc theo trang</label>
-                <select id="filter-change-page" aria-label="Lọc theo trang">
-                  <option value="all">Tất cả các trang</option>
-                </select>
+                <div class="master-filter-inputs">
+                  <div class="filter-control">
+                    <label for="filter-change-page" class="sr-only">Lọc theo trang</label>
+                    <select id="filter-change-page" aria-label="Lọc theo trang">
+                      <option value="all">Tất cả các trang</option>
+                    </select>
+                  </div>
+                  <div class="filter-control filter-search">
+                    <label for="filter-change-search" class="sr-only">Tìm kiếm thay đổi</label>
+                    <input id="filter-change-search" type="search" placeholder="Tìm từ khóa, con số, lý do..." aria-label="Tìm kiếm trong danh sách thay đổi">
+                  </div>
+                  <button type="button" id="btn-clear-filters" class="btn btn-ghost btn-sm">Xoá bộ lọc</button>
+                </div>
               </div>
-              <div class="filter-control filter-search">
-                <label for="filter-change-search" class="sr-only">Tìm kiếm thay đổi</label>
-                <input id="filter-change-search" type="search" placeholder="Tìm từ khóa, con số, lý do rủi ro..." aria-label="Tìm kiếm trong danh sách thay đổi">
+
+              <div id="changes-focus-banner" class="focus-banner hidden" role="status" aria-live="polite">
+                <span id="changes-focus-text" class="focus-banner-text"></span>
+                <button type="button" id="btn-show-all-from-focus" class="btn btn-secondary btn-sm">Hiện thêm khác biệt định dạng (Thấp)</button>
               </div>
-              <button type="button" id="btn-clear-filters" class="btn btn-ghost btn-sm">Xoá bộ lọc</button>
-            </div>
-          </div>
 
-          <div class="results-meta-bar">
-            <span id="changes-filter-summary" class="results-count"></span>
-          </div>
+              <div id="review-progress-wrap" class="review-progress-wrap hidden" aria-label="Tiến độ rà soát trước khi ký">
+                <div class="review-progress-top">
+                  <span id="review-progress-text" class="review-progress-text tabular-nums">Đã xem 0 / 0 điểm</span>
+                  <span class="review-progress-hint">Phím J / K để chuyển</span>
+                  <span id="review-progress-done-badge" class="badge status-matched hidden">Hoàn tất</span>
+                </div>
+                <progress id="review-progress-bar" class="review-progress-bar" max="100" value="0"></progress>
+              </div>
 
-          <div id="changes-list" class="changes-list"></div>
+              <div class="master-meta-row">
+                <span id="changes-filter-summary" class="results-count"></span>
+              </div>
+
+              <div id="changes-list" class="changes-list"></div>
+            </section>
+
+            <section id="change-detail-pane" class="change-detail-pane" aria-label="Chi tiết điểm khác biệt">
+              <div class="detail-header-bar">
+                <div class="detail-header-main">
+                  <div class="detail-meta-row">
+                    <span id="detail-risk-badge" class="badge risk-low hidden"></span>
+                    <span class="detail-meta-text">Điểm <span id="detail-nav-counter" class="tabular-nums">0 / 0</span><span id="detail-meta-location"></span></span>
+                  </div>
+                  <h2 id="detail-title" class="detail-title">Chi tiết điểm khác biệt</h2>
+                </div>
+                <div class="detail-nav-actions">
+                  <button type="button" id="btn-detail-back" class="btn btn-secondary detail-back-btn">← Danh sách</button>
+                  <button type="button" id="btn-detail-prev" class="btn btn-secondary" aria-label="Điểm trước (K)">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M15 6l-6 6 6 6"></path>
+                    </svg>
+                    <span>Trước</span>
+                  </button>
+                  <button type="button" id="btn-detail-next" class="btn btn-secondary" aria-label="Điểm sau (J)">
+                    <span>Sau</span>
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M9 6l6 6-6 6"></path>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <div id="change-detail-body" class="change-detail-body"></div>
+
+              <div id="change-detail-footer" class="detail-footer-actions">
+                <button type="button" id="btn-detail-review" class="btn btn-primary" aria-pressed="false">Đánh dấu đã xem</button>
+                <button type="button" id="btn-detail-jump-visual" class="btn btn-secondary">Xem trên ảnh trang</button>
+              </div>
+            </section>
+          </div>
         </section>
 
-        <section id="panel-char-diff" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-char-diff">
-          <div class="toolbar">
-            <div class="toolbar-group">
-              <label for="select-diff-page" class="toolbar-label">Chọn trang đối chiếu:</label>
-              <select id="select-diff-page" class="toolbar-select" aria-label="Chọn trang để so sánh từng ký tự"></select>
+        <section id="panel-visual" class="tab-panel tab-panel-split hidden" role="tabpanel" aria-labelledby="tab-visual">
+          <div class="visual-sticky-bar">
+            <div id="visual-docx-note" class="info-banner info-banner-compact hidden" role="status">
+              <strong class="info-banner-title">Chế độ xem trước trang PDF trả về (Word ↔ PDF văn bản thuần)</strong>
+              <p class="info-banner-body">Không tạo ảnh Overlay pixel vì bản gốc là tệp Word (.docx) chưa chuyển đổi sang PDF. Ảnh bên dưới hiển thị trực tiếp trang PDF trả về để bạn đối chiếu chữ ký, con dấu và bố cục.</p>
             </div>
 
-            <div class="toolbar-group" role="group" aria-label="Chế độ hiển thị so sánh ký tự">
-              <button type="button" id="btn-mode-side" class="btn btn-toggle is-active" aria-pressed="true">Song song</button>
-              <button type="button" id="btn-mode-inline" class="btn btn-toggle" aria-pressed="false">Gộp dòng</button>
-            </div>
-
-            <div class="toolbar-group hunk-nav" aria-label="Điều hướng nhanh các điểm khác biệt">
-              <button type="button" id="btn-prev-hunk" class="btn btn-secondary btn-sm" aria-label="Chuyển tới điểm khác biệt trước">← Trước</button>
-              <span id="hunk-counter" class="hunk-counter tabular-nums">0 / 0</span>
-              <button type="button" id="btn-next-hunk" class="btn btn-secondary btn-sm" aria-label="Chuyển tới điểm khác biệt tiếp theo">Sau →</button>
-            </div>
-          </div>
-
-          <div id="char-diff-meta" class="page-summary-strip"></div>
-          <div id="char-diff-viewer" class="char-diff-viewer"></div>
-        </section>
-
-        <section id="panel-visual" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-visual">
-          <div id="visual-legend" class="visual-legend" aria-label="Chú giải màu sắc ảnh đối chiếu trực quan">
-            <span class="legend-item"><span class="legend-swatch swatch-del" aria-hidden="true"></span> Đỏ: Bị xoá / chỉ có ở bản gốc</span>
-            <span class="legend-item"><span class="legend-swatch swatch-ins" aria-hidden="true"></span> Xanh lá: Mới thêm ở bản gửi lại</span>
-            <span class="legend-item"><span class="legend-swatch swatch-mod" aria-hidden="true"></span> Vàng cam: Vùng bị sửa đổi / thay đổi nét</span>
-          </div>
-
-          <div id="visual-docx-note" class="info-banner info-banner-compact hidden" role="status">
-            <strong class="info-banner-title">Chế độ xem trước trang PDF trả về (Word ↔ PDF văn bản thuần)</strong>
-            <p class="info-banner-body">Không tạo ảnh Overlay pixel vì bản gốc là tệp Word (.docx) chưa chuyển đổi sang PDF. Ảnh bên dưới hiển thị trực tiếp trang PDF trả về để bạn đối chiếu chữ ký, con dấu và bố cục.</p>
-          </div>
-
-          <div class="toolbar">
-            <div class="toolbar-group">
-              <label for="select-visual-page" class="toolbar-label">Chọn trang trực quan:</label>
-              <select id="select-visual-page" class="toolbar-select" aria-label="Chọn trang đối chiếu trực quan"></select>
-            </div>
-
-            <div id="visual-layout-group" class="toolbar-group" role="group" aria-label="Chế độ bố cục ảnh trực quan">
-              <button type="button" id="btn-visual-layout-tri" class="btn btn-toggle is-active" aria-pressed="true">3 ảnh (Gốc · Trả về · Overlay)</button>
-              <button type="button" id="btn-visual-layout-overlay" class="btn btn-toggle" aria-pressed="false">Chỉ Overlay phóng to</button>
-            </div>
-
-            <div class="toolbar-group">
-              <label for="select-ondemand-dpi" class="toolbar-label">DPI tải ảnh:</label>
-              <select id="select-ondemand-dpi" class="toolbar-select toolbar-select-sm" aria-label="Chọn DPI tải ảnh trực quan">
-                <option value="120">120 DPI</option>
-                <option value="150" selected>150 DPI</option>
-                <option value="200">200 DPI</option>
-              </select>
-              <button type="button" id="btn-load-visual-page" class="btn btn-primary btn-sm">Tải ảnh trang này</button>
-            </div>
-          </div>
-
-          <div id="visual-page-chips" class="page-chip-strip" aria-label="Danh sách trang trực quan"></div>
-          <div id="visual-page-status" class="page-summary-strip"></div>
-          <div id="visual-stage" class="visual-stage"></div>
-        </section>
-
-        <section id="panel-anomalies" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-anomalies">
-          <div class="filter-bar" aria-label="Bộ lọc cảnh báo chữ ẩn và bất thường Unicode">
-            <div class="filter-inputs">
-              <div class="filter-control">
-                <label for="filter-anomaly-side" class="sr-only">Lọc theo tài liệu</label>
-                <select id="filter-anomaly-side" aria-label="Lọc bất thường theo tài liệu">
-                  <option value="all">Cả 2 tài liệu</option>
-                  <option value="original">Chỉ Bản Gốc</option>
-                  <option value="modified">Chỉ Bản Trả về (PDF)</option>
-                </select>
+            <div class="visual-toolbar-top">
+              <div class="visual-toolbar-pages">
+                <div id="visual-page-chips" class="page-chip-strip" role="group" aria-label="Chọn trang"></div>
+                <div class="visual-page-select-wrap">
+                  <label for="select-visual-page" class="sr-only">Chọn trang trực quan</label>
+                  <select id="select-visual-page" class="toolbar-select visual-page-select" aria-label="Chọn trang đối chiếu trực quan"></select>
+                </div>
               </div>
-              <div class="filter-control">
-                <label for="filter-anomaly-type" class="sr-only">Lọc theo loại bất thường</label>
-                <select id="filter-anomaly-type" aria-label="Lọc theo loại bất thường">
-                  <option value="all">Tất cả loại bất thường</option>
-                  <option value="white_or_camouflaged_text">Chữ trắng / Ngụy trang nền</option>
-                  <option value="tiny_font_text">Cỡ chữ siêu nhỏ (&lt; 4pt)</option>
-                  <option value="off_page_text">Văn bản ngoài lề trang</option>
-                  <option value="invisible_render_mode">Chế độ hiển thị ẩn (Tr 3)</option>
-                  <option value="invisible_unicode">Ký tự Unicode vô hình</option>
-                  <option value="bidi_override">Ký tự đảo hướng Bidi</option>
-                  <option value="homoglyph_char">Ký tự đồng hình giả mạo</option>
-                  <option value="docx_vanished_text">Chữ ẩn trong Word (w:vanish / webHidden)</option>
-                  <option value="docx_track_changes">Theo dõi chỉnh sửa Word (Track Changes)</option>
-                  <option value="docx_hidden_comment">Ghi chú ẩn trong Word (Comment)</option>
-                </select>
+
+              <div class="visual-toolbar-controls">
+                <div id="visual-layout-group" class="seg" role="group" aria-label="Cách xem hình ảnh trang">
+                  <button type="button" id="btn-visual-layout-overlay" class="seg-b is-active" aria-pressed="true">Chồng lớp</button>
+                  <button type="button" id="btn-visual-layout-tri" class="seg-b" aria-pressed="false">Song song</button>
+                  <button type="button" id="btn-visual-layout-curtain" class="seg-b" aria-pressed="false">Kéo màn</button>
+                </div>
+
+                <div id="visual-zoom-group" class="toolbar-group visual-zoom-group" role="group" aria-label="Thu phóng ảnh trực quan">
+                  <button type="button" id="btn-visual-zoom-out" class="btn btn-secondary btn-icon-sq" aria-label="Thu nhỏ ảnh trực quan">−</button>
+                  <button type="button" id="btn-visual-zoom-reset" class="btn btn-toggle btn-sm is-active tabular-nums" aria-pressed="true" aria-label="Đang hiển thị vừa khung">Vừa khung</button>
+                  <button type="button" id="btn-visual-zoom-in" class="btn btn-secondary btn-icon-sq" aria-label="Phóng to ảnh trực quan">+</button>
+                </div>
+
+                <div class="toolbar-group visual-ondemand-group">
+                  <label for="select-ondemand-dpi" class="toolbar-label">DPI:</label>
+                  <select id="select-ondemand-dpi" class="toolbar-select toolbar-select-sm" aria-label="Chọn DPI tải ảnh trực quan">
+                    <option value="120">120 DPI</option>
+                    <option value="150" selected>150 DPI</option>
+                    <option value="200">200 DPI</option>
+                  </select>
+                  <button type="button" id="btn-load-visual-page" class="btn btn-primary btn-sm">Tải ảnh trang này</button>
+                </div>
               </div>
             </div>
-            <span id="anomalies-filter-summary" class="results-count"></span>
+
+            <div id="visual-page-status" class="page-summary-strip"></div>
           </div>
 
-          <div id="anomalies-container"></div>
+          <div class="visual-workspace">
+            <section class="visual-canvas-panel" aria-label="Ảnh trang">
+              <div id="visual-stage" class="visual-stage" data-visual-zoom="fit"></div>
+              <div id="visual-legend" class="visual-legend" aria-label="Chú giải màu sắc ảnh đối chiếu trực quan">
+                <span class="legend-item"><span class="legend-swatch swatch-del" aria-hidden="true"></span> vùng ở A đã bị đổi</span>
+                <span class="legend-item"><span class="legend-swatch swatch-ins" aria-hidden="true"></span> vùng mới / đã đổi ở B</span>
+                <span class="legend-item"><span class="legend-swatch swatch-mod" aria-hidden="true"></span> khác nhau khi chồng 2 trang</span>
+              </div>
+            </section>
+
+            <aside id="visual-regions-aside" class="visual-regions-aside" aria-label="Vùng khác biệt trên trang">
+              <h2 id="visual-regions-title" class="visual-regions-title">Vùng khác biệt</h2>
+              <p id="visual-regions-hint" class="visual-regions-hint">Bấm một vùng để làm nổi trên ảnh.</p>
+              <div id="visual-regions-list" class="visual-regions-list"></div>
+            </aside>
+          </div>
+        </section>
+
+        <section id="panel-anomalies" class="tab-panel tab-panel-split hidden" role="tabpanel" aria-labelledby="tab-anomalies">
+          <div id="anomalies-empty-state" class="hidden"></div>
+
+          <div id="anomalies-workspace" class="anomalies-workspace">
+            <section id="anomalies-master-pane" class="anomalies-master-pane" aria-label="Danh sách chữ ẩn và ký tự lạ">
+              <div class="anomalies-filter-controls" aria-label="Bộ lọc cảnh báo chữ ẩn và bất thường Unicode">
+                <div class="filter-control">
+                  <label for="filter-anomaly-side" class="sr-only">Lọc theo tài liệu</label>
+                  <select id="filter-anomaly-side" aria-label="Lọc bất thường theo tài liệu">
+                    <option value="all">Cả 2 tài liệu</option>
+                    <option value="original">Chỉ Bản Gốc</option>
+                    <option value="modified">Chỉ Bản Trả về (PDF)</option>
+                  </select>
+                </div>
+                <div class="filter-control">
+                  <label for="filter-anomaly-type" class="sr-only">Lọc theo loại bất thường</label>
+                  <select id="filter-anomaly-type" aria-label="Lọc theo loại bất thường">
+                    <option value="all">Tất cả loại bất thường</option>
+                    <option value="white_or_camouflaged_text">Chữ trắng / Ngụy trang nền</option>
+                    <option value="tiny_font_text">Cỡ chữ siêu nhỏ (&lt; 4pt)</option>
+                    <option value="off_page_text">Văn bản ngoài lề trang</option>
+                    <option value="invisible_render_mode">Chế độ hiển thị ẩn (Tr 3)</option>
+                    <option value="invisible_unicode">Ký tự Unicode vô hình</option>
+                    <option value="bidi_override">Ký tự đảo hướng Bidi</option>
+                    <option value="homoglyph_char">Ký tự đồng hình giả mạo</option>
+                    <option value="docx_vanished_text">Chữ ẩn trong Word (w:vanish / webHidden)</option>
+                    <option value="docx_track_changes">Theo dõi chỉnh sửa Word (Track Changes)</option>
+                    <option value="docx_hidden_comment">Ghi chú ẩn trong Word (Comment)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="master-meta-row">
+                <span id="anomalies-filter-summary" class="results-count"></span>
+              </div>
+
+              <div id="anomalies-list" class="anomalies-list"></div>
+            </section>
+
+            <section id="anomaly-detail-pane" class="anomaly-detail-pane" aria-label="Chi tiết bất thường đang chọn">
+              <div class="detail-header-bar">
+                <div class="detail-header-main">
+                  <div class="detail-meta-row">
+                    <span id="anomaly-detail-risk" class="badge risk-medium hidden"></span>
+                    <span class="detail-meta-text">Cảnh báo <span id="anomaly-nav-counter" class="tabular-nums">0 / 0</span><span id="anomaly-detail-location"></span></span>
+                  </div>
+                  <h2 id="anomaly-detail-title" class="detail-title anomaly-detail-title">Chi tiết bất thường</h2>
+                </div>
+                <div class="detail-nav-actions">
+                  <button type="button" id="btn-anomaly-back" class="btn btn-secondary detail-back-btn">← Danh sách</button>
+                  <button type="button" id="btn-anomaly-prev" class="btn btn-secondary" aria-label="Bất thường trước">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M15 6l-6 6 6 6"></path>
+                    </svg>
+                    <span>Trước</span>
+                  </button>
+                  <button type="button" id="btn-anomaly-next" class="btn btn-secondary" aria-label="Bất thường sau">
+                    <span>Sau</span>
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M9 6l6 6-6 6"></path>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <div id="anomaly-detail-body" class="anomaly-detail-body"></div>
+
+              <div id="anomaly-detail-footer" class="detail-footer-actions hidden">
+                <button type="button" id="btn-anomaly-jump-visual" class="btn btn-secondary">Xem trên ảnh trang</button>
+              </div>
+            </section>
+          </div>
         </section>
       </div>
     </section>
