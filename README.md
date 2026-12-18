@@ -4,7 +4,7 @@
 
 <br />
 
-[![Release v0.3.0-beta.2 (Pre-release)](https://img.shields.io/badge/Release-v0.3.0--beta.2_(Pre--release)-f59e0b?style=for-the-badge&logo=github)](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2)
+[![Release v0.4.0-beta.1 (Pre-release)](https://img.shields.io/badge/Release-v0.4.0--beta.1_(Pre--release)-f59e0b?style=for-the-badge&logo=github)](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.4.0-beta.1)
 [![Python 3.13+](https://img.shields.io/badge/Python-3.13%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](pyproject.toml)
 [![100% Offline](https://img.shields.io/badge/Privacy-100%25_Offline-10b981?style=for-the-badge&logo=shield&logoColor=white)](#bao-mat)
 [![Windows .exe Ready](https://img.shields.io/badge/Windows-Setup_.exe_%26_Portable-0078d4?style=for-the-badge&logo=windows&logoColor=white)](#tai-windows)
@@ -14,7 +14,7 @@
 <h3>Đối chiếu hợp đồng <code>PDF ↔ PDF</code> &amp; <code>Word (.docx) ↔ PDF</code> hỗ trợ đối chiếu — 100% cục bộ, không gửi tài liệu ra ngoài.</h3>
 
 <p>
-  <a href="#co-gi-moi">🆕 Có gì mới (v0.3.0-beta.2)</a> ·
+  <a href="#co-gi-moi">🆕 Có gì mới (v0.4.0-beta.1)</a> ·
   <a href="#tinh-nang">✨ Tính năng</a> ·
   <a href="#giao-dien">🖼️ Trải nghiệm giao diện</a> ·
   <a href="#tai-windows">⬇️ Tải Windows .exe</a> ·
@@ -24,8 +24,8 @@
   <a href="#bao-mat">🛡️ Bảo mật</a>
 </p>
 
-> **Phát hành thử nghiệm `v0.3.0-beta.2` (Pre-release) cho Windows 10/11 (x64):**
-> [**⬇️ Tải `DoubleCheckPDF-Setup.exe` (~65,3 MB)**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2) · [**📦 Tải `DoubleCheckPDF-Windows-Portable.zip` (~87,8 MB)**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2) · [**🔐 `SHA256SUMS.txt`**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2)
+> **Phát hành thử nghiệm `v0.4.0-beta.1` (Pre-release) cho Windows 10/11 (x64):**
+> [**⬇️ Tải `DoubleCheckPDF-Setup.exe` (~65 MB)**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.4.0-beta.1) · [**📦 Tải `DoubleCheckPDF-Windows-Portable.zip` (~88 MB)**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.4.0-beta.1) · [**🔐 `SHA256SUMS.txt`**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.4.0-beta.1)
 > <sub>Gộp sẵn Python runtime &amp; Tesseract OCR (<code>vie+eng</code>), không cần cài Python hay quyền Admin. Bản ổn định trước đó (<code>v0.2.0</code> / <code>v0.1.0</code>) xem tại <a href="https://github.com/hugo-lcqh/Double_check_PDF/releases">GitHub Releases</a>.</sub>
 
 </div>
@@ -35,32 +35,33 @@
 ---
 
 <a id="co-gi-moi"></a>
-## 🆕 Có gì mới trong `v0.3.0-beta.2` &amp; Đợt 1 Report Clarity
+## 🆕 Có gì mới trong `v0.4.0-beta.1`
 
-Bản `v0.3.0-beta.2` kết hợp toàn bộ nâng cấp từ `v0.2.0`, Đợt 1 **Report Clarity** và bản vá giao diện Windows (`WIN-UI-FIX`), giúp rà soát hợp đồng nhanh hơn, ít nhiễu hơn và chuẩn xác trên cả màn hình laptop phổ thông. Riêng `beta.2` thay thế `v0.3.0-beta` (đã gỡ): văn bản giống khung chữ ký số chỉ được gắn ghi chú, **không bao giờ làm giảm mức cảnh báo**, để ô chữ ký giả không thể che giấu thay đổi MST, số tài khoản hay số tiền:
+Bản `v0.4.0-beta.1` bổ sung bản tóm tắt đối chiếu theo từng điều khoản trên cả Web UI lẫn báo cáo HTML tải về, đồng thời loại bỏ các cảnh báo nhiễu do mã hóa tiếng Việt hoặc dàn trang lại khi xuất PDF — **100% xử lý cục bộ theo quy tắc xác định (rule-based), không dùng AI và không kết nối mạng**:
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🎨 Giao diện 3 tab Master/Detail (100% offline, CSP strict)</h3>
+      <h3>📝 Tóm tắt theo điều khoản (Web UI &amp; HTML tĩnh)</h3>
       <ul>
-        <li><strong>Điểm khác biệt:</strong> Tô khác biệt <strong>2 tầng</strong> (cụm từ bị đổi + đúng ký tự khác, hiển thị rõ ký tự vô hình <code>⟨U+…⟩</code>, <code>␣</code>, <code>⇥</code>, <code>↵</code>); so sánh trực tiếp <strong>2 cột A ↔ B căn thẳng hàng</strong> cho cả thêm/xóa (chuyển <em>Song song</em> / <em>Gộp dòng</em>); <strong>Focus Mode</strong> (<code>Cần rà soát</code> lọc ngay mục <em>Nghiêm trọng + Cao</em>); checklist <code>Đã xem X / Y điểm</code> + phím tắt <code>J</code>/<code>K</code>; tối ưu laptop Windows <code>1366×768</code> / <code>1280×720</code> (ngăn kéo <em>Chi tiết kỹ thuật</em> đóng mặc định, cảnh báo Việt hóa gom gọn 1 dòng <code>&lt;details&gt;</code>).</li>
-        <li><strong>Hình ảnh trang:</strong> Mặc định chế độ <strong>Chồng lớp</strong> (làm mờ nhẹ phần giống, làm nổi vùng sai lệch) cùng <strong>Song song</strong> và <strong>Kéo màn (Curtain Slider)</strong>; lớp SVG <code>diff_boxes</code> tương tác đồng bộ danh sách <em>Vùng khác biệt</em>; thanh công cụ 1 hàng (tự tắt sticky ở màn hình thấp <code>&lt; 900px</code> hoặc tablet/mobile để không che trang); nút <code>Vừa khung</code> mở ảnh rộng tối đa cột.</li>
-        <li><strong>Chữ ẩn &amp; ký tự lạ:</strong> Master/Detail tách rõ từng loại bất thường, trích đoạn phát hiện, mã điểm Unicode, bảng đối chiếu tiền bằng số/bằng chữ và nút <strong>Xem trên ảnh trang</strong> nhảy thẳng tới đúng trang.</li>
+        <li><strong>Tab đầu <code>Tóm tắt</code> kiểu Claude Chat (<code>summary-*.js</code>, <code>clause_locator.py</code>):</strong> Đánh số từng mục theo điều khoản (<code>1. Điều …</code> từ <code>clause_heading</code> / <code>clause_anchor</code>; thiếu tiêu đề thì gom theo trang/vị trí), lập bảng <strong><code>File 1 (Bản mẫu)</code> | <code>File 2 (Bản đối chiếu)</code></strong> in đậm từ ngữ thay đổi, kèm câu ghi chú tiếng Việt dễ hiểu ngay dưới mỗi bảng và nút <strong>Xem chi tiết</strong> nhảy thẳng tới bằng chứng.</li>
+        <li><strong>Phụ lục KPI / phạt, thu gọn rủi ro thấp &amp; thẻ mobile:</strong> Hỗ trợ bảng phụ lục KPI / mức phạt vi phạm (<code>Tiêu chí | File 1 | File 2</code>), thu gọn các thay đổi mức thấp vào ngăn <code>Thay đổi ít rủi ro (N)</code> đóng mặc định, và tự chuyển bảng sang bố cục thẻ dọc (card layout) trên màn hình hẹp (<code>≤ 480px</code>).</li>
+        <li><strong>Mục <code>Tóm tắt</code> trong báo cáo HTML tải về (<code>reporter.py</code>):</strong> Báo cáo xuất qua <code>--output-html</code> hoặc <code>POST /api/report/html</code> có sẵn mục <strong><code>Tóm tắt</code></strong> cùng cấu trúc đánh số điều khoản, bảng <code>File 1 (Bản mẫu) | File 2 (Bản đối chiếu)</code> in đậm phần đổi và ghi chú tiếng Việt — <strong>HTML/CSS tĩnh 100%, không dùng JavaScript</strong> (<code>CSP default-src 'none'</code>).</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🧠 Phân tích hợp đồng thông minh hơn &amp; CI/CD Windows</h3>
+      <h3>🎯 Giảm nhiễu văn bản &amp; hình ảnh (100% cục bộ)</h3>
       <ul>
-        <li><strong>Ghi chú khung chữ ký số (<code>signature_appearance.py</code>):</strong> Đánh dấu văn bản có dấu hiệu thuộc khung chữ ký số để rà soát; giữ nguyên mức rủi ro theo quy tắc thông thường. Không xác minh chứng thư hay tính hợp lệ mật mã của chữ ký.</li>
-        <li><strong>Đối chiếu số tiền bằng số &amp; bằng chữ tiếng Việt (<code>amount_check.py</code>, <code>amount_words.py</code>):</strong> Bắt ngay bẫy sửa số <code>550.000.000 VNĐ</code> mà giữ nguyên <code>Bằng chữ: Năm trăm triệu đồng</code> ở mức <code>Nghiêm trọng</code>.</li>
-        <li><strong>Báo cáo gọn, ít nhiễu:</strong> Gộp nhóm trang/khối một phía (<code>page_coverage.py</code>, <code>report_items.py</code>), nhận diện đoạn di chuyển (<code>moved_blocks.py</code>), gom nhóm Word Track Changes (<code>docx_extractor.py</code>), gộp đúng dòng biểu mẫu tab-leader dấu chấm (<code>extractor.py</code>), tách lọc mục chỉ khoảng trắng.</li>
-        <li><strong>Tự kiểm định cục bộ (<code>pdfcheck selftest</code>):</strong> Tạo bản sao đột biến có kiểm soát từ chính tệp PDF nguồn kèm 7 loại đột biến pháp lý/chữ ẩn (<code>selftest.py</code>, <code>selftest_mutations.py</code>) để tự xác minh độ nhạy ngay trên máy.</li>
-        <li><strong>CI/CD Windows x64 hoàn thiện:</strong> Tự chạy smoke test <code>Word (.docx) ↔ PDF</code> trên máy không cài Microsoft Word (kiểm chứng fallback thuần văn bản Tầng 2) và tự đánh dấu <code>Pre-release</code> cho các tag có dấu <code>-</code>.</li>
+        <li><strong>Chuẩn hóa Unicode NFC (<code>extractor.py</code>):</strong> Chuẩn hóa văn bản <code>Strict</code> về <strong>Unicode NFC</strong> để chữ tiếng Việt tổ hợp (<code>ơ</code> + <code>U+0323</code>) và dựng sẵn (<code>ợ</code>) không bị báo là thay đổi giả; vẫn giữ nguyên ký tự vô hình zero-width, BiDi, fullwidth và khoảng trắng.</li>
+        <li><strong>Dung sai dịch chữ <code>≤ 2 px</code> cho Visual Diff (<code>visual_diff.py</code>):</strong> Khung <code>diff_boxes</code> và ảnh phủ bỏ qua độ lệch mép chữ <code>≤ 2 px</code> do căn lề/dàn dòng lại khi xuất PDF để không khoanh vùng giả; phép kiểm tra khớp pixel RGB chính xác (<code>pixel_exact_match</code>) giữ nguyên không đổi.</li>
+        <li><strong>Giữ khung đánh dấu khi phóng to (<code>app.js</code>):</strong> Cửa sổ phóng to ảnh trang (<strong>Zoom modal</strong>) giữ nguyên các khung highlight SVG trên trang đang xem.</li>
+        <li><strong>Bỏ nhiễu số trang chân/đầu trang do dồn trang (<code>diff_engine.py</code>):</strong> Số trang độc lập dạng <code>Trang/ Page N</code> (cùng <code>Trang N</code>, <code>Page N</code>, <code>N/M</code>) chỉ đổi vị trí do dồn trang không còn bị báo là thay đổi khi khớp đúng số trang của chính trang đó; các chỉnh sửa nội dung khác vẫn được báo đầy đủ.</li>
       </ul>
     </td>
   </tr>
 </table>
+
+> **Trước đó ([`v0.3.0-beta.2`](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2)):** Giao diện Master/Detail tô diff 2 tầng &amp; Focus Mode, chế độ ảnh **Chồng lớp** / **Kéo màn**, đối chiếu tiền bằng số &amp; bằng chữ tiếng Việt, ghi chú khung chữ ký số *(chỉ gắn nhãn, không bao giờ hạ mức cảnh báo)*, gộp trang một phía / đoạn di chuyển và `pdfcheck selftest` — xem tại [Tính năng](#tinh-nang) &amp; [Đọc báo cáo &amp; Selftest](#doc-bao-cao).
 
 ---
 
@@ -73,7 +74,7 @@ Khi đối tác gửi lại bản PDF đã ký hoặc đóng dấu, chỉ một 
   <tr>
     <td width="50%" valign="top">
       <h3>🔤 Đối chiếu từng ký tự &amp; % giống nhau</h3>
-      Tính song song hai chỉ số <strong>Strict</strong> (giữ nguyên hoa/thường, dấu câu, khoảng trắng, ký tự ẩn) và <strong>Normalized</strong> (chuẩn hóa NFKC, bỏ ký tự định dạng vô hình). Nội dung chưa khớp tuyệt đối luôn bị chặn trần ở <code>99,99%</code> để không tạo cảm giác an toàn giả.
+      Tính song song hai chỉ số <strong>Strict</strong> (chuẩn hóa NFC và xuống dòng; giữ hoa/thường, dấu câu, khoảng trắng, ký tự ẩn) và <strong>Normalized</strong> (chuẩn hóa NFKC, bỏ ký tự định dạng vô hình). Nội dung chưa khớp tuyệt đối luôn bị chặn trần ở <code>99,99%</code> để không tạo cảm giác an toàn giả.
     </td>
     <td width="50%" valign="top">
       <h3>📄 Hybrid Word (<code>.docx</code>) ↔ PDF 2 tầng</h3>
@@ -107,48 +108,48 @@ Khi đối tác gửi lại bản PDF đã ký hoặc đóng dấu, chỉ một 
 <a id="giao-dien"></a>
 ## 🖼️ Trải nghiệm giao diện thực tế
 
-Giao diện Web UI (<code>v0.3.0-beta.2</code>) chạy cục bộ tại `http://127.0.0.1:8000`, tinh giản quy trình từ tải tệp đến rà soát 3 tab **Điểm khác biệt** · **Hình ảnh trang** · **Chữ ẩn &amp; ký tự lạ**:
+Giao diện Web UI (<code>v0.4.0-beta.1</code>) chạy cục bộ tại `http://127.0.0.1:8000`, tinh giản quy trình từ tải tệp đến rà soát 4 tab **Tóm tắt** · **Điểm khác biệt** · **Hình ảnh trang** · **Chữ ẩn &amp; ký tự lạ**. Sau khi so sánh, mở tab đầu **Tóm tắt** để đọc nhanh theo từng điều khoản (báo cáo HTML tải về cũng có sẵn mục **Tóm tắt** tĩnh tương ứng):
 
 <p align="center">
-  <img src="docs/assets/ui-walkthrough.gif" alt="Animation GIF trình diễn toàn bộ luồng sử dụng Double Check PDF v0.3.0-beta.2 qua màn hình tải lên và 3 tab Master/Detail" width="100%" />
+  <img src="docs/assets/ui-walkthrough.gif" alt="Animation GIF (từ v0.3.0-beta.2) trình diễn luồng sử dụng Double Check PDF qua màn hình tải lên và các tab rà soát chi tiết" width="100%" />
   <br />
-  <sub><em>Luồng thao tác hoàn chỉnh trên <code>v0.3.0-beta.2</code>: Màn tải lên tối giản → Tab 1 Điểm khác biệt (tô diff 2 tầng + so sánh 2 cột A ↔ B) → Tab 2 Hình ảnh trang (Chồng lớp · Kéo màn Curtain Slider · Song song) → Tab 3 Chữ ẩn &amp; Lệch số tiền bằng chữ.</em></sub>
+  <sub><em>GIF minh họa luồng rà soát chi tiết (ghi trên bản <code>v0.3.0-beta.2</code>, chưa gồm tab đầu <strong>Tóm tắt</strong> mới của <code>v0.4.0-beta.1</code>): Màn tải lên tối giản → Điểm khác biệt (tô diff 2 tầng + so sánh 2 cột A ↔ B) → Hình ảnh trang (Chồng lớp · Kéo màn Curtain Slider · Song song) → Chữ ẩn &amp; Lệch số tiền bằng chữ.</em></sub>
 </p>
 
 <p align="center">
-  <img src="docs/assets/ui-home.png" alt="Màn hình tải lên tối giản v0.3.0-beta.2 với ô A Bản gốc, ô B Bản cần kiểm tra và các badge trạng thái cục bộ" width="100%" />
+  <img src="docs/assets/ui-home.png" alt="Màn hình tải lên tối giản (ảnh từ v0.3.0-beta.2) với ô A Bản gốc, ô B Bản cần kiểm tra và các badge trạng thái cục bộ" width="100%" />
   <br />
-  <sub><em>Màn hình tải lên tối giản: chọn cặp <strong>A · BẢN GỐC</strong> (<code>Word .docx</code> hoặc <code>PDF</code>) và <strong>B · BẢN CẦN KIỂM TRA</strong> (chỉ <code>PDF</code>), hiển thị trạng thái xử lý cục bộ, <code>OCR (vie, eng (+123))</code>, chế độ <code>Word (.docx)</code> và ngăn <strong>Tùy chọn nâng cao</strong> thu gọn.</em></sub>
+  <sub><em>Màn hình tải lên tối giản (ảnh chụp từ <code>v0.3.0-beta.2</code>): chọn cặp <strong>A · BẢN GỐC</strong> (<code>Word .docx</code> hoặc <code>PDF</code>) và <strong>B · BẢN CẦN KIỂM TRA</strong> (chỉ <code>PDF</code>), hiển thị trạng thái xử lý cục bộ, <code>OCR (vie, eng (+123))</code>, chế độ <code>Word (.docx)</code> và ngăn <strong>Tùy chọn nâng cao</strong> thu gọn.</em></sub>
 </p>
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <p align="center"><strong>Tab 1 — Điểm khác biệt (Master/Detail &amp; Tô diff 2 tầng)</strong></p>
-      <img src="docs/assets/ui-risks.png" alt="Tab 1 Điểm khác biệt hiển thị banner Không khớp có 8 thay đổi nghiêm trọng, Focus Mode Cần rà soát, tô diff 2 tầng 500.000.000 thành 550.000.000 và so sánh 2 cột A B căn thẳng hàng" width="100%" />
+      <p align="center"><strong>Điểm khác biệt (Master/Detail &amp; Tô diff 2 tầng)</strong></p>
+      <img src="docs/assets/ui-risks.png" alt="Điểm khác biệt hiển thị banner Không khớp có 8 thay đổi nghiêm trọng, Focus Mode Cần rà soát, tô diff 2 tầng 500.000.000 thành 550.000.000 và so sánh 2 cột A B căn thẳng hàng" width="100%" />
       <p><sub>Banner <strong>Không khớp — có 8 thay đổi nghiêm trọng</strong> (<code>11 điểm khác biệt · 90,0% nội dung giống · 5 bất thường</code>), Focus Mode <code>Cần rà soát (8)</code>, checklist <code>Đã xem 0 / 8 điểm</code> (<code>Phím J/K</code>), tô diff 2 tầng <code>500.000.000 → 550.000.000</code> và so sánh 2 cột <strong>A ↔ B</strong> căn thẳng hàng.</sub></p>
     </td>
     <td width="50%" valign="top">
-      <p align="center"><strong>Tab 3 — Chữ ẩn &amp; ký tự lạ (Lệch tiền bằng chữ &amp; Unicode)</strong></p>
-      <img src="docs/assets/ui-anomalies.png" alt="Tab 3 Chữ ẩn và ký tự lạ Master Detail phát hiện Số tiền bằng số và bằng chữ không khớp 550.000.000 VNĐ và Năm trăm triệu đồng cùng Chữ trắng; NBSP U+00A0 là khác biệt khoảng trắng" width="100%" />
+      <p align="center"><strong>Chữ ẩn &amp; ký tự lạ (Lệch tiền bằng chữ &amp; Unicode)</strong></p>
+      <img src="docs/assets/ui-anomalies.png" alt="Chữ ẩn và ký tự lạ Master Detail phát hiện Số tiền bằng số và bằng chữ không khớp 550.000.000 VNĐ và Năm trăm triệu đồng cùng Chữ trắng; NBSP U+00A0 là khác biệt khoảng trắng" width="100%" />
       <p><sub>Master/Detail phát hiện <strong>Số tiền bằng số và bằng chữ không khớp</strong> mức <code>NGHIÊM TRỌNG</code> (<code>550.000.000 VNĐ</code> ≠ <code>Năm trăm triệu đồng</code> / <code>500.000.000 đồng</code>), NBSP <code>U+00A0</code> được xử lý như khác biệt khoảng trắng, cảnh báo <code>Chữ trắng / Ngụy trang nền</code> và nút <strong>Xem trên ảnh trang</strong>.</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <p align="center"><strong>Tab 2 — Hình ảnh trang (Chế độ Chồng lớp mặc định)</strong></p>
-      <img src="docs/assets/ui-visual-diff.png" alt="Tab 2 Hình ảnh trang chế độ Chồng lớp mặc định làm mờ phần giống, nổi bật vùng khác biệt kèm khung SVG diff_boxes và danh sách 21 vùng khác biệt" width="100%" />
+      <p align="center"><strong>Hình ảnh trang (Chế độ Chồng lớp mặc định)</strong></p>
+      <img src="docs/assets/ui-visual-diff.png" alt="Hình ảnh trang chế độ Chồng lớp mặc định làm mờ phần giống, nổi bật vùng khác biệt kèm khung SVG diff_boxes và danh sách 21 vùng khác biệt" width="100%" />
       <p><sub>Chế độ <strong>Chồng lớp</strong> mặc định làm mờ nhẹ phần giống, nổi bật vùng sai khác pixel (<code>0.850%</code>, <code>992 × 1404 px</code>), lớp SVG <code>diff_boxes</code> tương tác đồng bộ danh sách <strong>21 vùng khác biệt</strong> bên phải và thanh công cụ 1 hàng.</sub></p>
     </td>
     <td width="50%" valign="top">
-      <p align="center"><strong>Tab 2 — Hình ảnh trang (Chế độ Kéo màn A ↔ B)</strong></p>
-      <img src="docs/assets/ui-visual-curtain.png" alt="Tab 2 Hình ảnh trang chế độ Kéo màn Curtain Slider so sánh trực tiếp 35% Gốc và 65% Trả về với thanh kéo giữa hai trang" width="100%" />
+      <p align="center"><strong>Hình ảnh trang (Chế độ Kéo màn A ↔ B)</strong></p>
+      <img src="docs/assets/ui-visual-curtain.png" alt="Hình ảnh trang chế độ Kéo màn Curtain Slider so sánh trực tiếp 35% Gốc và 65% Trả về với thanh kéo giữa hai trang" width="100%" />
       <p><sub>Chế độ <strong>Kéo màn (Curtain Slider)</strong> kéo trượt trực tiếp giữa <strong>A · Bản gốc</strong> và <strong>B · Bản cần kiểm tra</strong> (<code>35% Gốc · 65% Trả về</code>) kèm nút nhảy nhanh <code>0% Trả về</code> / <code>50% Chia đôi</code> / <code>100% Gốc</code> và lớp vùng khác biệt SVG.</sub></p>
     </td>
   </tr>
 </table>
 
-<p align="center"><sub><em>Ghi chú: Các ảnh chụp màn hình và GIF phía trên minh họa trực tiếp trên bộ hợp đồng mẫu giả lập ở phiên bản <code>v0.3.0-beta.2</code>.</em></sub></p>
+<p align="center"><sub><em>Ghi chú: Toàn bộ ảnh chụp màn hình và GIF phía trên được ghi từ bộ hợp đồng mẫu giả lập ở bản <code>v0.3.0-beta.2</code> (chưa chụp lại giao diện tab <strong>Tóm tắt</strong> mới của <code>v0.4.0-beta.1</code>).</em></sub></p>
 
 ---
 
@@ -159,9 +160,9 @@ Giao diện Web UI (<code>v0.3.0-beta.2</code>) chạy cục bộ tại `http://
 
 Gói phát hành đã gộp sẵn Python runtime, Web UI tĩnh và **Tesseract OCR (`vie+eng`)** trong thư mục `tesseract\` ngay cạnh file chạy. Ứng dụng tự nhận diện bộ OCR gộp sẵn trước `Program Files` và `PATH`, đồng thời ghi đè `TESSDATA_PREFIX` nội bộ nên không xung đột với cấu hình cũ trên máy.
 
-1. Mở trang [**GitHub Releases `v0.3.0-beta.2` (Pre-release)**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2) (hoặc bản ổn định trước đó tại [**Releases**](https://github.com/hugo-lcqh/Double_check_PDF/releases)) và chọn 1 trong 2 bản (có kèm `SHA256SUMS.txt` để kiểm chứng toàn vẹn):
-   - **`DoubleCheckPDF-Setup.exe` (`~65,4 MB`):** Bộ cài chuẩn cho người dùng cuối, cài vào `%LOCALAPPDATA%\Programs\DoubleCheckPDF` **không yêu cầu quyền Admin (UAC)**, tạo lối tắt Start Menu/Desktop và kiểm tra Win32 mutex `Local\DoubleCheckPDFAppMutex` khi nâng cấp hoặc gỡ (`unins000.exe`).
-   - **`DoubleCheckPDF-Windows-Portable.zip` (`~87,8 MB`):** Giải nén vào bất kỳ thư mục nào và chạy trực tiếp `DoubleCheckPDF.exe` hoặc `pdfcheck.exe`, không ghi cấu hình cài đặt hệ thống.
+1. Mở trang [**GitHub Releases `v0.4.0-beta.1` (Pre-release)**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.4.0-beta.1) (hoặc bản ổn định trước đó tại [**Releases**](https://github.com/hugo-lcqh/Double_check_PDF/releases)) và chọn 1 trong 2 bản (có kèm `SHA256SUMS.txt` để kiểm chứng toàn vẹn):
+   - **`DoubleCheckPDF-Setup.exe` (`~65 MB`):** Bộ cài chuẩn cho người dùng cuối, cài vào `%LOCALAPPDATA%\Programs\DoubleCheckPDF` **không yêu cầu quyền Admin (UAC)**, tạo lối tắt Start Menu/Desktop và kiểm tra Win32 mutex `Local\DoubleCheckPDFAppMutex` khi nâng cấp hoặc gỡ (`unins000.exe`).
+   - **`DoubleCheckPDF-Windows-Portable.zip` (`~88 MB`):** Giải nén vào bất kỳ thư mục nào và chạy trực tiếp `DoubleCheckPDF.exe` hoặc `pdfcheck.exe`, không ghi cấu hình cài đặt hệ thống.
 2. Mở **Double Check PDF** (`DoubleCheckPDF.exe`): launcher khởi chạy máy chủ cục bộ tại `127.0.0.1:8000` (nếu bận sẽ tự dò tối đa `20` cổng kế tiếp `8001..8020` rồi cổng tạm hệ thống), chờ `/api/health` sẵn sàng, tự mở trình duyệt mặc định và hiện cửa sổ trạng thái (`OCR (vie+eng): Sẵn sàng`, 3 nút **Mở lại trình duyệt**, **Sao chép địa chỉ**, **Đóng chương trình**).
 3. Nếu cần quét hàng loạt hoặc tích hợp script, mở PowerShell tại thư mục cài đặt (hoặc thêm `%LOCALAPPDATA%\Programs\DoubleCheckPDF` vào `PATH` của User) và gọi `pdfcheck.exe`:
 
@@ -236,7 +237,7 @@ Mã nguồn hiện có đúng **3 verdict**: `SAFE_EXACT_MATCH`, `REVIEW_REQUIRE
 
 ### 1. Cách đọc các mục gộp, chữ ký số, đoạn di chuyển & bất thường số tiền
 
-Trên Web UI (3 tab **Điểm khác biệt** · **Hình ảnh trang** · **Chữ ẩn & ký tự lạ**), báo cáo HTML offline và tóm tắt CLI, các thay đổi nguyên tử được gom thông minh để nổi bật rủi ro thực chất mà không làm mất bằng chứng gốc:
+Trên Web UI (4 tab **Tóm tắt** · **Điểm khác biệt** · **Hình ảnh trang** · **Chữ ẩn & ký tự lạ**), báo cáo HTML offline và tóm tắt CLI, các thay đổi nguyên tử được gom thông minh để nổi bật rủi ro thực chất mà không làm mất bằng chứng gốc:
 
 | Hạng mục trên báo cáo | Cách hiển thị & ý nghĩa khi rà soát |
 | --- | --- |
@@ -246,7 +247,7 @@ Trên Web UI (3 tab **Điểm khác biệt** · **Hình ảnh trang** · **Chữ
 | **Đoạn di chuyển**<br>`Đoạn di chuyển từ trang X sang trang Y` | Ghép cặp một-một bảo thủ giữa một khối xóa thuần và một khối thêm thuần (ngoài mục khoảng trắng và nhóm một phía) có độ dài sau thu gọn khoảng trắng `>= 40` ký tự, độ tương đồng ký tự `>= 0,90` trong ngân sách `WorkBudget` hữu hạn và thực sự đổi vị trí (nếu Bản A là Word `text_only` thì ghi vị trí ký tự trong văn bản Word), hỗ trợ nhảy tới cả trang nguồn (A) lẫn trang đích (B). Đoạn di chuyển giữ nguyên nội dung mang mức `low`; nếu vừa đổi chỗ vừa sửa chữ/số bên trong, báo cáo tô đậm phần sửa và chấm `risk_level` / `risk_codes` theo vùng chỉnh sửa thực tế. Các đoạn lặp lại, hòa điểm hoặc chạm trần ngân sách giữ nguyên ở dạng xóa/thêm. |
 | **Bất thường tiền bằng số & bằng chữ**<br>`Số tiền bằng số và bằng chữ không khớp` | Rà soát nội bộ **từng tài liệu độc lập** (cả Bản A và Bản B — bắt được ngay cả khi hai bản giống hệt nhau nhưng tự mâu thuẫn giữa số và chữ), hiển thị trong tab **`Chữ ẩn & ký tự lạ`** với mã `amount_words_mismatch` và mức **`critical`** (`HIGH_RISK_ALERT`, tính vào `anomaly_count`). Hỗ trợ số nguyên đồng không âm `0..999.999.999.999.999` kèm `đồng` / `VNĐ` / `VND` đi với mốc `Bằng chữ:` hoặc `(Bằng chữ: …)` gần phía sau (tối đa `240` ký tự và `3` lần xuống dòng, không qua dòng trống hay khoản tiền khác; nhận biến thể `nghìn`/`ngàn`, `tỷ`/`tỉ`, `linh`/`lẻ`, `mươi`/`mười`, `mốt`/`tư`/`lăm`, hậu tố `đồng`/`đồng chẵn`, kể cả cụm vắt qua 2 trang PDF liền kề; bỏ qua cặp mơ hồ hoặc không đọc được). Báo cáo nêu rõ `Bản A`/`Bản B`, vị trí (`Trang X`, `Văn bản Word` hoặc `Trang X của bản dựng Word`), số ghi, cụm bằng chữ và số tiền đọc được từ chữ. |
 
-> **Tương thích ngược JSON:** Các trường (`DiffChange.whitespace_only` mặc định `false`, `ComparisonReport.page_groups` mặc định `[]`, `HiddenTextAnomaly.amount_words` mặc định `null`, `VisualPage.diff_boxes` mặc định `[]`, `change_type="moved"`, `anomaly_type="amount_words_mismatch"`) đều tương thích với JSON báo cáo từ phiên bản trước khi nạp lại hoặc gửi tới `POST /api/report/html`.
+> **Tương thích ngược JSON:** Các trường (`DiffChange.whitespace_only` mặc định `false`, `DiffChange.clause_heading` / `clause_anchor` mặc định `null`, `ComparisonReport.page_groups` mặc định `[]`, `HiddenTextAnomaly.amount_words` mặc định `null`, `VisualPage.diff_boxes` mặc định `[]`, `change_type="moved"`, `anomaly_type="amount_words_mismatch"`) đều tương thích với JSON báo cáo từ phiên bản trước khi nạp lại hoặc gửi tới `POST /api/report/html`.
 
 ### 2. Tự kiểm tra độ nhạy phát hiện với `pdfcheck selftest`
 
@@ -392,7 +393,7 @@ Base URL mặc định: `http://127.0.0.1:8000`. Các endpoint nhận tệp dùn
 
 - **`preview_only=false` (mặc định):** số trang bỏ trống/`null`/`none` hiểu là không có phía đó (thêm/xóa trang). Nếu `original_file` là `.docx` và có `page_original`, server chuyển `.docx → PDF` ở Pha 2 để dựng ảnh 2 bên (trả `VISUAL_DIFF_UNSUPPORTED_FOR_DOCX` `400` nếu thiếu MS Word/LibreOffice).
 - **`preview_only=true`:** chỉ trả ảnh xem trước sạch của trang PDF trả về (`modified_png_b64`, không overlay); bắt buộc có `page_modified` và không chấp nhận `page_original` (`400` `VISUAL_DIFF_UNSUPPORTED_FOR_DOCX` với `.docx`, `400` `INVALID_PAGE_NUMBER` với PDF).
-- **Web UI &amp; `visual_scope`:** `changed_only` (mặc định) vẫn kiểm tra pixel mọi cặp trang nhưng chỉ đưa kết quả/ảnh cần thiết vào báo cáo; `all` đưa mọi trang; `none` tắt kiểm tra hình ảnh. Tải ảnh theo nhu cầu (`120`/`150`/`200` DPI, mặc định `150`) là thao tác riêng, không tự cập nhật verdict của báo cáo trước đó. Trên Tab **Hình ảnh trang**, chế độ **Chồng lớp** mặc định làm mờ nhẹ nền trùng khớp để làm nổi sai lệch và khung SVG `diff_boxes` (cũng có thể chuyển sang **Song song** hoặc **Kéo màn**).
+- **Web UI &amp; `visual_scope`:** `changed_only` (mặc định) vẫn kiểm tra pixel mọi cặp trang nhưng chỉ đưa kết quả/ảnh cần thiết vào báo cáo; `all` đưa mọi trang; `none` tắt kiểm tra hình ảnh. Tải ảnh theo nhu cầu (`120`/`150`/`200` DPI, mặc định `150`) là thao tác riêng, không tự cập nhật verdict của báo cáo trước đó. Vùng khoanh và ảnh phủ bỏ qua lệch ≤2 px ở mép chữ do dàn chữ lại khi xuất PDF; cờ khớp/sai khác pixel RGB vẫn kiểm tra chính xác, không áp dụng dung sai này. Trên Tab **Hình ảnh trang**, chế độ **Chồng lớp** mặc định làm mờ nhẹ nền trùng khớp để làm nổi sai lệch và khung SVG `diff_boxes` (cũng có thể chuyển sang **Song song** hoặc **Kéo màn**).
 
 #### Ví dụ gọi API bằng `curl`
 
@@ -427,7 +428,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/report/html \
 
 #### Hai chỉ số độ giống nhau (`Strict` &amp; `Normalized`)
 
-- **Strict:** So sánh văn bản trích xuất, giữ nguyên hoa/thường, dấu câu, khoảng trắng, tab và ký tự ẩn; chỉ chuẩn hóa kết thúc dòng `CRLF`/`CR` thành `LF`.
+- **Strict:** So sánh văn bản trích xuất sau chuẩn hóa NFC (dấu tiếng Việt dựng sẵn/tổ hợp tương đương chuẩn được coi là giống nhau) và kết thúc dòng `CRLF`/`CR` thành `LF`; vẫn giữ hoa/thường, dấu câu, khoảng trắng, tab, ký tự zero-width, BiDi và fullwidth.
 - **Normalized:** Áp dụng Unicode NFKC, loại bỏ các ký tự định dạng vô hình/BiDi trong bộ chuẩn hóa, đổi khoảng trắng không ngắt, gộp chuỗi khoảng trắng/xuống dòng và bỏ khoảng trắng hai đầu (không chuyển toàn bộ văn bản thành chữ thường).
 - **Công thức:** `2 × số ký tự khớp / (số ký tự gốc + số ký tự đối chiếu) × 100`, tổng hợp sau ghép trang và diff văn bản, làm tròn 2 chữ số. Nội dung chưa khớp tuyệt đối bị chặn trần tối đa `99,99%`. Lưu ý `Normalized = 100%` vẫn có thể đi kèm ký tự ẩn hoặc khác biệt `Strict`.
 
@@ -491,7 +492,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/report/html \
 
 ```text
 src/pdf_checker/
-├── __init__.py                # Phiên bản gói (0.3.0b1)
+├── __init__.py                # Phiên bản gói (0.4.0b1)
 ├── __main__.py                # Điểm vào python -m pdf_checker
 ├── api.py                     # FastAPI server, upload RAM, /api/compare, /api/visual-page, /api/report/html
 ├── cli.py                     # CLI pdfcheck compare / selftest / serve & exit code 0/1/2
@@ -503,6 +504,7 @@ src/pdf_checker/
 ├── docx_extractor.py          # Parser OOXML thuần Python, quét chữ ẩn, Track Changes (gom nhóm) & XML
 ├── docx_converter.py          # Chuyển đổi .docx -> .pdf cô lập qua MS Word COM / LibreOffice
 ├── signature_appearance.py    # Ghi chú văn bản có dấu hiệu khung chữ ký, không xác thực mật mã
+├── clause_locator.py          # Định vị tiêu đề điều khoản/phụ lục theo tọa độ văn bản diff
 ├── diff_engine.py             # Đối chiếu cấp ký tự, chỉ số Strict / Normalized và ghi chú chữ ký để tham khảo
 ├── moved_blocks.py            # Ghép cặp bảo thủ đoạn văn bản di chuyển giữa Bản A và Bản B
 ├── page_coverage.py           # Gom nhóm dải trang / khối văn bản chỉ có ở một phía
@@ -515,7 +517,7 @@ src/pdf_checker/
 ├── reporter.py                # Xuất báo cáo JSON & HTML độc lập 100% offline (CSP strict)
 ├── selftest_mutations.py      # Sinh 7 loại đột biến pháp lý/chữ ẩn có seed cho PDF
 ├── selftest.py                # Chạy đối chiếu cô lập & chấm điểm tỷ lệ phát hiện của selftest
-└── static/                    # Web UI offline 3 tab Master/Detail (index.html, app.js, styles.css)
+└── static/                    # Web UI offline 4 tab (index.html, app.js, summary-*.js, styles.css)
 ```
 
 #### Tự build Windows `.exe` qua GitHub Actions hoặc PowerShell
@@ -524,9 +526,9 @@ Mọi thành phần đóng gói Windows nằm trong [packaging/windows/](packagi
 
 ##### Cách 1: Build tự động qua GitHub Actions (không cần máy Windows)
 
-1. Workflow chạy tự động trên `windows-latest` khi push vào `main`, mở PR vào `main`, chạy thủ công **Actions → Build Windows Executable → Run workflow** (`workflow_dispatch`, có tùy chọn `allow_unpinned_tesseract` nếu muốn thử nghiệm bản Tesseract chưa ghim SHA-256), hoặc push tag `v*` (ví dụ `git tag v0.3.0-beta.2 && git push origin v0.3.0-beta.2`).
+1. Workflow chạy tự động trên `windows-latest` khi push vào `main`, mở PR vào `main`, chạy thủ công **Actions → Build Windows Executable → Run workflow** (`workflow_dispatch`, có tùy chọn `allow_unpinned_tesseract` nếu muốn thử nghiệm bản Tesseract chưa ghim SHA-256), hoặc push tag `v*` (ví dụ `git tag v0.4.0-beta.1 && git push origin v0.4.0-beta.1`).
 2. CI cài Python 3.13 (x64), Inno Setup 6 (`ISCC.exe`), chạy toàn bộ `pytest` (`1.265` tests), đóng gói PyInstaller `--onedir`, smoke-test `pdfcheck.exe` (OCR `vie+eng` + smoke test `Word (.docx) ↔ PDF` bằng [tests/fixtures/windows-smoke-contract.docx](tests/fixtures/windows-smoke-contract.docx) trên máy không cài MS Word để kiểm chứng fallback thuần văn bản) và `DoubleCheckPDF.exe --headless`, kiểm thử cài/gỡ `/VERYSILENT` (`-VerifyInstaller`), rồi xuất artifact `double-check-pdf-windows`.
-3. Khi push tag `v*`, job `release` kiểm tra `sha256sum -c SHA256SUMS.txt` và đính kèm `DoubleCheckPDF-Setup.exe`, `DoubleCheckPDF-Windows-Portable.zip` và `SHA256SUMS.txt` vào GitHub Release — đồng thời tự đánh dấu **`Pre-release`** nếu tên tag chứa dấu `-` (như `v0.3.0-beta.2`).
+3. Khi push tag `v*`, job `release` kiểm tra `sha256sum -c SHA256SUMS.txt` và đính kèm `DoubleCheckPDF-Setup.exe`, `DoubleCheckPDF-Windows-Portable.zip` và `SHA256SUMS.txt` vào GitHub Release — đồng thời tự đánh dấu **`Pre-release`** nếu tên tag chứa dấu `-` (như `v0.4.0-beta.1`).
 
 ##### Cách 2: Build cục bộ trên Windows 10/11 (x64)
 

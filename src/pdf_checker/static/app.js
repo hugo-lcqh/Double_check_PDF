@@ -190,6 +190,7 @@
     },
     report: null,
     reportItems: null,
+    summaryRendered: false,
     visualFindings: null,
     visualMap: new Map(),
     visualRequests: new Map(),
@@ -237,6 +238,7 @@
     htmlExportAbortController: null,
     loadingTimerId: null,
     lastFocusedBeforeModal: null,
+    modalBboxSvg: null,
   };
 
   function byId(id) {
@@ -859,7 +861,7 @@
     const converterDot = byId("docx-converter-dot");
     const converterText = byId("docx-converter-text");
     const footerVersion = byId("footer-version");
-    const fallbackVersion = "0.3.0-beta.2";
+    const fallbackVersion = "0.4.0-beta.1";
     footerVersion.textContent = "Phiên bản v" + fallbackVersion;
 
     try {
@@ -1250,6 +1252,7 @@
     }
     state.visualRequests.clear();
     cancelHtmlExport();
+    clearSummary();
     return state.comparisonRunId;
   }
 
@@ -1259,6 +1262,7 @@
     state.comparedFiles.original = null;
     state.comparedFiles.modified = null;
     state.report = null;
+    state.reportItems = null;
     state.visualFindings = null;
     state.visualMap.clear();
     state.visual.errorMessage = null;
@@ -1723,6 +1727,7 @@
       visualResult.diff_pixel_ratio = visualResult.pixel_diff_pct;
     }
     const key = visualKey(visualResult.page_original, visualResult.page_modified);
+    const previousVisual = state.visualMap.get(key);
     state.visualMap.set(key, visualResult);
 
     if (!Array.isArray(state.report.visual_pages)) {
@@ -1740,9 +1745,12 @@
     if (isDocxTextOnlyReport()) {
       return;
     }
-
     const needsDowngrade = hasVisualDiff && state.report.verdict === "SAFE_EXACT_MATCH";
+    const summaryChanged = needsDowngrade || hasVisualDifference(previousVisual) !== hasVisualDiff ||
+      (previousVisual?.size_mismatch === true) !== (visualResult.size_mismatch === true);
+    if (summaryChanged) clearSummary();
     if (!needsDowngrade && !hasRgbDiff) {
+      if (summaryChanged && state.activeTab === "tab-summary") renderSummary();
       return;
     }
 
@@ -1769,6 +1777,7 @@
     const incomplete = renderComparisonChecks(meta);
     updateCollapsedUploadBar(meta);
     renderWarnings(meta, incomplete);
+    if (state.activeTab === "tab-summary") renderSummary();
   }
 
   /* ---------------- Rendering: Verdict & KPIs ---------------- */
@@ -2337,8 +2346,9 @@
   }
 
   /* ---------------- Tabs & Keyboard Navigation ---------------- */
-  const TAB_IDS = ["tab-changes", "tab-visual", "tab-anomalies"];
+  const TAB_IDS = ["tab-summary", "tab-changes", "tab-visual", "tab-anomalies"];
   const TAB_PANEL_MAP = {
+    "tab-summary": "panel-summary",
     "tab-changes": "panel-changes",
     "tab-visual": "panel-visual",
     "tab-anomalies": "panel-anomalies",
@@ -2362,6 +2372,61 @@
     if (verdictBanner) {
       verdictBanner.classList.toggle("is-compact", tabId !== "tab-changes");
     }
+    if (tabId === "tab-summary") renderSummary();
+  }
+
+  function clearSummary() {
+    const panel = byId("panel-summary");
+    if (state.summaryRendered && panel.contains(document.activeElement)) byId("tab-summary").focus();
+    panel.replaceChildren();
+    state.summaryRendered = false;
+  }
+
+  function renderSummary() {
+    if (!state.report || state.summaryRendered) return;
+    const panel = byId("panel-summary");
+    state.summaryRendered = true;
+    try {
+      SummaryView.render(panel, SummaryContent.build(state.report, state.reportItems), {
+        el, displayDiffText, visualizeInvisibleInSnippet, riskLabels: RISK_LABELS,
+        detailAction: summaryDetailAction,
+      });
+    } catch (error) {
+      console.error("Không thể dựng tóm tắt đối chiếu", error);
+      const message = el("p", "summary-notice", "Không thể hiển thị tóm tắt. Vui lòng xem các tab chi tiết.");
+      message.setAttribute("role", "alert");
+      panel.replaceChildren(message);
+    }
+  }
+
+  function summaryDetailAction(evidence) {
+    if (evidence.tab === "tab-changes") {
+      const { group, entry, parentId } = evidence;
+      if (group) return () => openChangeDetail(group, entry, parentId);
+      if (parentId === null) return () => openChangeDetail(entry.change, entry, null);
+      return () => openChangeDetail(entry.change);
+    }
+    if (evidence.tab === "tab-anomalies") {
+      return () => openAnomalyDetail(evidence.anomaly);
+    }
+    if (evidence.tab === "tab-visual") {
+      const slots = getVisualSlots();
+      const page = evidence.page;
+      const index = page ? slots.findIndex((slot) =>
+        visualKey(slot.page_original, slot.page_modified) === visualKey(page.page_original, page.page_modified))
+        : state.visual.slotIndex;
+      return slots[index] ? () => openVisualSlot(index) : null;
+    }
+    const warnings = byId("warnings-banner");
+    const messages = state.report.metadata?.warnings;
+    if (evidence.links && Array.isArray(messages) && !warnings.classList.contains("hidden") &&
+        evidence.links.some((link) => messages.includes(link))) {
+      return () => {
+        warnings.open = true;
+        byId("warnings-summary").focus();
+      };
+    }
+    return null;
   }
 
   function setupTabs() {
@@ -3386,10 +3451,11 @@
   }
 
   function jumpToVisualForChange(chg, side) {
-    const visualSlotIdx = findVisualSlotIndexForChange(chg, side);
-    if (visualSlotIdx < 0) {
-      return;
-    }
+    openVisualSlot(findVisualSlotIndexForChange(chg, side));
+  }
+
+  function openVisualSlot(visualSlotIdx) {
+    if (visualSlotIdx < 0) return;
     state.visual.slotIndex = visualSlotIdx;
     state.visual.selectedBoxIdx = null;
     state.visual.errorMessage = null;
@@ -4998,7 +5064,7 @@
     return getIndexedVisualFindings(page).pageChanges;
   }
 
-  function openChangeFromVisual(chg, evidence) {
+  function openChangeDetail(chg, evidence, parentId = chg?.id) {
     if (!chg) {
       return;
     }
@@ -5016,7 +5082,8 @@
     byId("filter-change-page").value = "all";
     byId("filter-change-search").value = "";
     state.changeDetail.selectedId = chg.id;
-    state.changeDetail.evidence = evidence ? { parentId: chg.id, entry: evidence } : null;
+    state.changeDetail.evidence = evidence ? { parentId, entry: evidence } : null;
+    if (parentId === null) state.changeDetail.whitespaceOpen = true;
     state.changeDetail.mobileView = "detail";
     syncRiskFilterChipUI();
     activateTab("tab-changes");
@@ -5024,7 +5091,7 @@
     byId("detail-title").focus();
   }
 
-  function openAnomalyFromVisual(anom) {
+  function openAnomalyDetail(anom) {
     if (!anom) {
       return;
     }
@@ -5036,6 +5103,7 @@
     state.anomalyDetail.mobileView = "detail";
     activateTab("tab-anomalies");
     renderAnomaliesTab();
+    byId("anomaly-detail-title").focus();
   }
 
   function getVisualPageFindings(page, visual, previewOnlyMode) {
@@ -5138,7 +5206,7 @@
         }
         openBtn.appendChild(body);
         openBtn.addEventListener("click", function () {
-          openChangeFromVisual(chg, entry.evidence);
+          openChangeDetail(chg, entry.evidence);
         });
 
         card.appendChild(openBtn);
@@ -5161,7 +5229,7 @@
         body.appendChild(el("span", "reg-note", "Không nhìn thấy trên ảnh. Xem tab Chữ ẩn & ký tự lạ."));
         btn.appendChild(body);
         btn.addEventListener("click", function () {
-          openAnomalyFromVisual(anom);
+          openAnomalyDetail(anom);
         });
         fragment.appendChild(btn);
       });
@@ -5688,7 +5756,7 @@
     zoomBtn.type = "button";
     zoomBtn.setAttribute("aria-label", "Phóng to " + title);
     zoomBtn.addEventListener("click", function () {
-      openImageModal(title, dataUrl, altText);
+      openImageModal(title, dataUrl, altText, boxes, boxKind);
     });
     header.appendChild(zoomBtn);
 
@@ -5706,7 +5774,7 @@
     btn.appendChild(img);
 
     btn.addEventListener("click", function () {
-      openImageModal(title, dataUrl, altText);
+      openImageModal(title, dataUrl, altText, boxes, boxKind);
     });
 
     wrap.appendChild(btn);
@@ -5723,13 +5791,28 @@
   }
 
   /* ---------------- Lightbox Modal ---------------- */
-  function openImageModal(title, dataUrl, altText) {
+  function setModalBoxes(img, boxes, boxKind) {
+    const old = state.modalBboxSvg;
+    if (old && typeof old.remove === "function") {
+      old.remove();
+    }
+    state.modalBboxSvg = null;
+    const frame = img && img.parentNode;
+    const svg = frame ? buildVisualBboxSvg(boxes, boxKind, false) : null;
+    if (svg) {
+      frame.appendChild(svg);
+      state.modalBboxSvg = svg;
+    }
+  }
+
+  function openImageModal(title, dataUrl, altText, boxes, boxKind) {
     state.lastFocusedBeforeModal = document.activeElement;
     const modal = byId("image-modal");
     byId("image-modal-title").textContent = title;
     const img = byId("image-modal-img");
     img.src = dataUrl;
     img.alt = altText;
+    setModalBoxes(img, boxes, boxKind);
     modal.classList.remove("hidden");
     byId("btn-close-modal").focus();
   }
@@ -5740,7 +5823,9 @@
       return;
     }
     modal.classList.add("hidden");
-    byId("image-modal-img").removeAttribute("src");
+    const img = byId("image-modal-img");
+    img.removeAttribute("src");
+    setModalBoxes(img, null);
     if (state.lastFocusedBeforeModal && typeof state.lastFocusedBeforeModal.focus === "function") {
       state.lastFocusedBeforeModal.focus();
     }
@@ -5810,16 +5895,7 @@
   }
 
   function jumpToVisualForAnomaly(anom) {
-    const slotIdx = findVisualSlotIndexForAnomaly(anom);
-    if (slotIdx < 0) {
-      return;
-    }
-    state.visual.slotIndex = slotIdx;
-    state.visual.selectedBoxIdx = null;
-    state.visual.errorMessage = null;
-    byId("select-visual-page").value = String(slotIdx);
-    activateTab("tab-visual");
-    renderVisualTab();
+    openVisualSlot(findVisualSlotIndexForAnomaly(anom));
   }
 
   function getSelectedFilteredAnomaly() {

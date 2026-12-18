@@ -8,7 +8,7 @@ from collections import deque
 from contextlib import closing
 
 import pymupdf
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageFilter
 
 from pdf_checker.models import VisualDiffBox, VisualPageResult
 from pdf_checker.security import (
@@ -22,6 +22,14 @@ from pdf_checker.security import (
 DIFF_INTENSITY_THRESHOLD: int = 18
 WHITE_BG_THRESHOLD: int = 220
 MIN_CHANGED_PIXELS: int = 25
+# Re-exported PDFs often re-justify identical text by a fraction of a point (0.2-0.5 pt), which
+# moves anti-aliased glyph edges by 1-2 px. For regions/overlay only, a pixel near an ink edge
+# (local contrast > EDGE_CONTRAST_THRESHOLD in the other render) is tolerated if it matches that
+# render within +/-SHIFT_TOLERANCE_PX and EDGE_INTENSITY_THRESHOLD. Flat areas keep the strict
+# DIFF_INTENSITY_THRESHOLD. Raw metrics and pixel_exact_match stay exact.
+SHIFT_TOLERANCE_PX: int = 2
+EDGE_CONTRAST_THRESHOLD: int = 64
+EDGE_INTENSITY_THRESHOLD: int = 64
 OVERLAY_BG_ALPHA: float = 0.35
 GRID_COLS: int = 24
 GRID_ROWS: int = 34
@@ -33,6 +41,8 @@ COLOR_MODIFIED: tuple[int, int, int] = (0xF5, 0x9E, 0x0B)  # Amber #F59E0B
 
 _DIFF_LUT: list[int] = [255 if v > DIFF_INTENSITY_THRESHOLD else 0 for v in range(256)]
 _LIGHT_BG_LUT: list[int] = [255 if v > WHITE_BG_THRESHOLD else 0 for v in range(256)]
+_EDGE_CONTRAST_LUT: list[int] = [255 if v > EDGE_CONTRAST_THRESHOLD else 0 for v in range(256)]
+_EDGE_DIFF_LUT: list[int] = [255 if v > EDGE_INTENSITY_THRESHOLD else 0 for v in range(256)]
 
 _NEIGHBORS_8: tuple[tuple[int, int], ...] = (
     (-1, -1),
@@ -213,6 +223,42 @@ def compute_diff_boxes(
     return boxes
 
 
+def shift_tolerant_diff_mask(
+    gray_a: Image.Image,
+    gray_b: Image.Image,
+    radius: int = SHIFT_TOLERANCE_PX,
+) -> Image.Image:
+    """Mask pixels that a small glyph shift cannot explain, comparing each image to the other's window."""
+    if radius <= 0:
+        return ImageChops.difference(gray_a, gray_b).point(_DIFF_LUT, mode="L")
+    size = 2 * radius + 1
+    mask: Image.Image | None = None
+    for src, other in ((gray_a, gray_b), (gray_b, gray_a)):
+        other_min = other.filter(ImageFilter.MinFilter(size))
+        other_max = other.filter(ImageFilter.MaxFilter(size))
+        too_dark = ImageChops.subtract(other_min, src)
+        too_light = ImageChops.subtract(src, other_max)
+        outside = ImageChops.lighter(too_dark, too_light)
+        contrast = ImageChops.subtract(other_max, other_min)
+        edge = contrast.point(_EDGE_CONTRAST_LUT, mode="L")
+        strict = outside.point(_DIFF_LUT, mode="L")
+        flat_hits = ImageChops.subtract(strict, edge)
+        edge_hits = outside.point(_EDGE_DIFF_LUT, mode="L")
+        part = ImageChops.lighter(flat_hits, edge_hits)
+        for tmp in (other_min, other_max, too_dark, too_light, outside, contrast, edge, strict,
+                    flat_hits, edge_hits):
+            tmp.close()
+        if mask is None:
+            mask = part
+        else:
+            merged = ImageChops.lighter(mask, part)
+            mask.close()
+            part.close()
+            mask = merged
+    assert mask is not None
+    return mask
+
+
 def _build_overlay_image(
     gray_a: Image.Image,
     gray_b: Image.Image,
@@ -224,11 +270,13 @@ def _build_overlay_image(
 
     darker_in_a = ImageChops.subtract(gray_b, gray_a).point(_DIFF_LUT, mode="L")
     b_is_light = gray_b.point(_LIGHT_BG_LUT, mode="L")
-    removed_mask = ImageChops.darker(darker_in_a, b_is_light)
+    removed_raw = ImageChops.darker(darker_in_a, b_is_light)
+    removed_mask = ImageChops.darker(removed_raw, diff_mask)
 
     darker_in_b = ImageChops.subtract(gray_a, gray_b).point(_DIFF_LUT, mode="L")
     a_is_light = gray_a.point(_LIGHT_BG_LUT, mode="L")
-    added_mask = ImageChops.darker(darker_in_b, a_is_light)
+    added_raw = ImageChops.darker(darker_in_b, a_is_light)
+    added_mask = ImageChops.darker(added_raw, diff_mask)
 
     removed_or_added = ImageChops.lighter(removed_mask, added_mask)
     modified_mask = ImageChops.subtract(diff_mask, removed_or_added)
@@ -244,9 +292,11 @@ def _build_overlay_image(
     for tmp in (
         darker_in_a,
         b_is_light,
+        removed_raw,
         removed_mask,
         darker_in_b,
         a_is_light,
+        added_raw,
         added_mask,
         removed_or_added,
         modified_mask,
@@ -285,6 +335,7 @@ def compute_image_visual_diff(
     gray_b: Image.Image | None = None
     abs_diff: Image.Image | None = None
     diff_mask: Image.Image | None = None
+    region_mask: Image.Image | None = None
     overlay: Image.Image | None = None
 
     try:
@@ -303,14 +354,19 @@ def compute_image_visual_diff(
         )
         has_visual_diff = changed_pixels >= MIN_CHANGED_PIXELS
 
-        diff_boxes = compute_diff_boxes(diff_mask) if has_visual_diff else []
+        region_mask = shift_tolerant_diff_mask(gray_a, gray_b) if has_visual_diff else None
+        # Stray edge pixels below the same minimum as the raw check draw no region.
+        region_hits = region_mask.histogram()[255] if region_mask is not None else 0
+        diff_boxes = compute_diff_boxes(region_mask) if region_hits >= MIN_CHANGED_PIXELS else []
 
         original_png_b64: str | None = None
         modified_png_b64: str | None = None
         diff_png_b64: str | None = None
 
         if include_images:
-            overlay = _build_overlay_image(gray_a, gray_b, diff_mask)
+            overlay = _build_overlay_image(
+                gray_a, gray_b, region_mask if region_mask is not None else diff_mask
+            )
             if encode_original:
                 original_png_b64 = encode_image_png_b64(canvas_a)
             if encode_modified:
@@ -331,7 +387,7 @@ def compute_image_visual_diff(
             diff_png_b64=diff_png_b64,
         )
     finally:
-        for img in (canvas_a, canvas_b, gray_a, gray_b, abs_diff, diff_mask, overlay):
+        for img in (canvas_a, canvas_b, gray_a, gray_b, abs_diff, diff_mask, region_mask, overlay):
             if img is not None:
                 img.close()
 

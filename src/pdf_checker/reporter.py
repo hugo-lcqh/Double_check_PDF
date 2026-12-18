@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from itertools import pairwise
 from struct import Struct
 
+from pdf_checker.diff_engine import CONTEXT_CHARS
 from pdf_checker.hidden_text import BIDI_OVERRIDE_CHARS, INVISIBLE_UNICODE_CHARS, format_codepoint
 from pdf_checker.models import (
     AmountWordsMismatch,
@@ -37,7 +38,7 @@ from pdf_checker.models import (
     VisualPageResult,
 )
 from pdf_checker.report_items import ReportItem, project_report_items
-from pdf_checker.risk_analyzer import summarize_risks
+from pdf_checker.risk_analyzer import RISK_SEVERITY_ORDER, summarize_risks
 from pdf_checker.security import MAX_RENDER_AXIS_PX, PdfSecurityError
 
 PNG_MAGIC: bytes = b"\x89PNG\r\n\x1a\n"
@@ -336,6 +337,9 @@ th {
   color: var(--text-muted);
 }
 .table-wrap { overflow-x: auto; }
+.summary-clause { margin-top: 18px; }
+.summary-clause td { width: 40%; overflow-wrap: anywhere; }
+.summary-note { color: var(--text-muted); }
 .empty-state {
   padding: 14px 16px;
   border-radius: 8px;
@@ -1100,6 +1104,209 @@ def _write_changes_section(
         out.append("</details>")
 
 
+def _summary_clip(
+    text: str, limit: int, *, tail: bool = False, context: bool = False,
+) -> tuple[str, bool]:
+    if limit <= 0:
+        return "", bool(text)
+    # Translate only the visible slice and count the Unicode markers toward the limit.
+    visible = (text[-limit:] if tail else text[:limit]).translate(_DIFF_TEXT_TRANSLATION)
+    if len(text) <= limit and len(visible) <= limit:
+        # The diff engine caps context at CONTEXT_CHARS, so a full-length context can split a word ("day un").
+        edge = visible[:1] if tail else visible[-1:]
+        if context and len(text) >= CONTEXT_CHARS and edge.isalnum() and re.search(r"\s\S", visible):
+            if tail:
+                return "…" + re.sub(r"^\S*\s+", "", visible), True
+            trimmed = re.sub(r"\s+\S*$", "", visible)
+            if trimmed:
+                return trimmed + "…", True
+        return visible, False
+    if tail:
+        window = visible[-limit:]
+        boundary = re.search(r"\s", window)
+        kept = window[boundary.end():].lstrip() if boundary else ""
+        if not kept and limit > 1:
+            kept = window[-(limit - 1):]
+        return "…" + kept, True
+    boundary = re.search(r"\s\S*$", visible[:limit])
+    kept = visible[:boundary.start()].rstrip() if boundary else ""
+    if not kept and limit > 1:
+        kept = visible[:limit - 1]
+    return kept + "…", True
+
+
+def _write_summary_excerpt(
+    out: _BoundedHtmlBuilder, change: DiffChange, text: str, *, show_context: bool = True,
+) -> None:
+    changed, clipped = _summary_clip(text, 120)
+    if clipped:
+        # A long edit gets a plain preview so the highlighted span always contains the full edit.
+        out.append(f'<td><bdi>{_esc(changed)}</bdi></td>')
+        return
+    if show_context:
+        before_limit, extra = divmod(120 - len(changed), 2)
+        before, _ = _summary_clip(change.context_before, before_limit, tail=True, context=True)
+        after, _ = _summary_clip(change.context_after, before_limit + extra, context=True)
+    elif changed:
+        before = after = "…"
+    else:
+        before = after = ""
+    out.append('<td><bdi>')
+    out.append(f'<span class="ctx">{_esc(before)}</span>' if before else "")
+    out.append(f"<strong>{_esc(changed)}</strong>" if changed else "")
+    out.append(f'<span class="ctx">{_esc(after)}</span>' if after else "")
+    if not (before or changed or after):
+        out.append("—")
+    out.append("</bdi></td>")
+
+
+def _clean_summary_phrase(text: str) -> str:
+    collapsed = " ".join(text.split())
+    return collapsed.strip(" ,.;:") or collapsed
+
+
+def _summary_note(change: DiffChange) -> str:
+    kind = change.change_type
+    if kind == ChangeType.PAGE_ADDED:
+        return "File 2 có thêm một trang."
+    if kind == ChangeType.PAGE_REMOVED:
+        return "File 2 đã bỏ một trang."
+    if kind == ChangeType.MOVED:
+        return "File 2 đã chuyển đoạn này sang vị trí khác."
+    if kind == ChangeType.SIGNATURE_ADDED:
+        return "File 2 có thêm chữ ký số."
+
+    original, modified = (
+        _clean_summary_phrase(text) for text in (change.original_text, change.modified_text)
+    )
+    before, _ = _summary_clip(original, 55)
+    after, _ = _summary_clip(modified, 55)
+    if kind == ChangeType.DELETE:
+        return f"File 2 đã bỏ cụm “{before}”."
+    if kind == ChangeType.INSERT:
+        return f"File 2 đã thêm cụm “{after}”."
+    if all(re.fullmatch(r"[+−-]?\d+(?:[.,/ -]\d+)*", value) for value in (original, modified)):
+        return f"Giá trị đổi từ “{before}” thành “{after}”."
+    return f"File 2 thay “{before}” bằng “{after}”."
+
+
+def _summary_heading(heading: str) -> str:
+    heading = heading.translate(_DIFF_TEXT_TRANSLATION)
+    clause = re.match(r"(\d+(?:\.\d+)+)(?=$|[\s.:–—(-])\.?\s*(?:[:–—-]\s*)?", heading)
+    if clause is None:
+        label = heading
+    else:
+        rest = heading[clause.end():].strip()
+        label = f"Điều {clause[1]}"
+        if rest:
+            label += f" — {rest}"
+    return label if len(label) <= 90 else label[:89].rstrip() + "…"
+
+
+def _unsafe_modified_context_ids(changes: Sequence[DiffChange]) -> set[int]:
+    """Return object ids of changes whose File 1 context overlaps another edit on the same page pair."""
+    by_page_pair: dict[tuple[int | None, int | None], list[tuple[int, int, int]]] = {}
+    for change in changes:
+        start = change.char_offset_original
+        end = start + len(change.original_text)
+        by_page_pair.setdefault((change.page_original, change.page_modified), []).append(
+            (id(change), start, end)
+        )
+
+    unsafe: set[int] = set()
+    for group in by_page_pair.values():
+        if len(group) < 2:
+            continue
+        group.sort(key=lambda item: (item[1], item[2]))
+        max_end = group[0][2]
+        for change_id, start, end in group[1:]:
+            if start - max_end <= CONTEXT_CHARS:
+                unsafe.add(change_id)
+            if end > max_end:
+                max_end = end
+        min_start = group[-1][1]
+        for change_id, start, end in reversed(group[:-1]):
+            if min_start - end <= CONTEXT_CHARS:
+                unsafe.add(change_id)
+            if start < min_start:
+                min_start = start
+    return unsafe
+
+
+def _summary_position(change: DiffChange) -> tuple[float, int]:
+    if change.page_original is not None:
+        return change.page_original, change.char_offset_original
+    if change.page_modified is not None:
+        return change.page_modified, change.char_offset_modified
+    return float("inf"), change.char_offset_original
+
+
+def _write_summary(out: _BoundedHtmlBuilder, changes: Sequence[DiffChange]) -> None:
+    unsafe_modified_context = _unsafe_modified_context_ids(changes)
+    groups: dict[str | int | None, list[DiffChange]] = {}
+    low_count = 0
+    for change in changes:
+        if change.risk_level == RiskLevel.LOW:
+            low_count += 1
+            continue
+        heading = (change.clause_heading or "").strip()
+        key = heading or change.page_original or change.page_modified
+        groups.setdefault(key, []).append(change)
+
+    def severity(change: DiffChange) -> int:
+        return -RISK_SEVERITY_ORDER[change.risk_level]
+
+    ordered = sorted(groups.items(), key=lambda group: (
+        min(map(severity, group[1])), min(map(_summary_position, group[1])),
+    ))
+    out.append('<section class="section" aria-labelledby="report-summary">\n<h2 id="report-summary">Tóm tắt</h2>\n')
+    if not changes:
+        out.append('<p class="empty-state">Báo cáo chưa có thay đổi để tóm tắt.</p>\n')
+    shown = 0
+    for number, (key, group) in enumerate(ordered[:12], start=1):
+        heading = _summary_heading(key) if isinstance(key, str) else (
+            f"Trang {key}" if key is not None else "Không xác định trang"
+        )
+        rows = sorted(group, key=lambda change: (severity(change), _summary_position(change)))[:6]
+        shown += len(rows)
+        out.append(
+            f'<section class="summary-clause"><h3>{number}. <bdi>{_esc(heading)}</bdi></h3>\n'
+            '<div class="table-wrap"><table><thead><tr><th scope="col">Hạng mục</th>'
+            '<th scope="col">File 1 (Bản mẫu)</th><th scope="col">File 2 (Bản đối chiếu)</th>'
+            '</tr></thead><tbody>\n'
+        )
+        paragraph_number = 0
+        for change in rows:
+            if change.change_type == ChangeType.PAGE_ADDED:
+                label = "Trang thêm"
+            elif change.change_type == ChangeType.PAGE_REMOVED:
+                label = "Trang bị bỏ"
+            else:
+                paragraph_number += 1
+                label = f"Đoạn {paragraph_number}"
+            out.append(f'<tr><th scope="row">{label}</th>')
+            _write_summary_excerpt(out, change, change.original_text)
+            _write_summary_excerpt(
+                out,
+                change,
+                change.modified_text,
+                show_context=id(change) not in unsafe_modified_context,
+            )
+            out.append("</tr>\n")
+        sentences = list(dict.fromkeys(map(_summary_note, rows)))
+        notes = " ".join(f"<bdi>{_esc(sentence)}</bdi>" for sentence in sentences[:4])
+        if len(sentences) > 4:
+            notes += f" Còn {len(sentences) - 4} thay đổi tương tự."
+        out.append(f'</tbody></table></div>\n<p class="summary-note">{notes}</p></section>\n')
+
+    remaining = len(changes) - low_count - shown
+    if remaining:
+        out.append(f"<p>Còn {remaining} thay đổi — xem phần chi tiết bên dưới.</p>\n")
+    if low_count:
+        out.append(f"<p>Thay đổi ít rủi ro ({low_count}).</p>\n")
+    out.append("</section>\n")
+
+
 def _write_inline_page_tokens_section(
     out: _BoundedHtmlBuilder,
     page_diffs: Sequence[PageDiffSummary],
@@ -1427,8 +1634,9 @@ def render_html_report(report: ComparisonReport, *, max_bytes: int | None = None
         out.append("Không sử dụng OCR")
     out.append("</bdi></span></div>\n</div>")
     _write_warnings(out, meta.warnings, leading_newline=True)
+    out.append("\n</header>\n")
+    _write_summary(out, report.changes)
     out.append(
-        "\n</header>\n"
         '<section class="kpi-grid" aria-label="Chỉ số tổng quan">\n'
         '<div class="kpi-card">\n'
         '<div class="kpi-label">Độ khớp nghiêm ngặt (Strict)</div>\n'

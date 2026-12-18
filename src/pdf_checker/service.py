@@ -657,7 +657,8 @@ def _check_visual_pages(
     if below_overlay_threshold:
         warnings.append(
             "So sánh RGB phát hiện sai khác dưới ngưỡng tô màu của ảnh phủ tại các trang "
-            f"(gốc/đối chiếu): {', '.join(below_overlay_threshold)}."
+            f"(gốc/đối chiếu): {', '.join(below_overlay_threshold)}. Thường do chữ bị dàn lệch "
+            "≤2 px khi xuất lại PDF; nội dung chữ vẫn được so riêng ở tab Điểm khác biệt."
         )
     if size_mismatches:
         warnings.append(f"Khác kích thước trang (gốc/đối chiếu): {', '.join(size_mismatches)}.")

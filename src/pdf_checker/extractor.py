@@ -237,10 +237,15 @@ class _TraceIndex:
 
 
 def normalize_strict_text(text: str) -> str:
-    """Normalize line endings to '\\n' while preserving every character, space, and mark."""
+    """Normalize line endings to '\\n' and compose to NFC; every other character is preserved.
+
+    NFC only merges canonically equivalent sequences (e.g. 'ơ' + U+0323 -> 'ợ'), which render
+    identically, so decomposed vs precomposed Vietnamese is not reported as a change. Zero-width,
+    bidi, fullwidth and other compatibility characters are untouched (that would be NFKC).
+    """
     if not text:
         return ""
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n"))
 
 
 def normalize_content_text(text: str) -> str:

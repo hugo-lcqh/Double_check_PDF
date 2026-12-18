@@ -209,6 +209,9 @@ class DiffChange(BaseModel):
     risk_codes: list[str] = Field(default_factory=list)
     risk_reasons: list[str] = Field(default_factory=list)
     whitespace_only: bool = Field(default=False, strict=True)
+    clause_heading: str | None = Field(default=None, max_length=90)
+    # Opaque grouping key from the heading's source side, page or stream, and character offset.
+    clause_anchor: str | None = Field(default=None, max_length=64)
 
     def is_whitespace_only(self) -> bool:
         """Check whether a low-risk text edit only changes whitespace and preserves token boundaries."""

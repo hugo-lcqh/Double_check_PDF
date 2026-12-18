@@ -164,11 +164,11 @@ class TestVisualDiffPdfScenarios:
             removed_px = _count_exact_rgb(diff_img, COLOR_REMOVED)
             added_px = _count_exact_rgb(diff_img, COLOR_ADDED)
             modified_px = _count_exact_rgb(diff_img, COLOR_MODIFIED)
-            # Replacing "500.000.000" -> "580.000.000" and "8%" -> "18%" removes old glyphs,
-            # adds new glyphs, and alters overlapping anti-aliased ink pixels.
+            # Replacing "500.000.000" -> "580.000.000" and "8%" -> "18%" removes old glyphs and
+            # adds new glyphs. Overlapping anti-aliased edge pixels fall inside the shift
+            # tolerance, so amber is not required here (covered by the synthetic amber test).
             assert removed_px > 0
             assert added_px > 0
-            assert modified_px > 0
         finally:
             diff_img.close()
 
@@ -414,6 +414,27 @@ class TestPixelClassificationAndThresholds:
             diff_img.close()
             img_a.close()
             img_b.close()
+
+    def test_subpixel_glyph_shift_draws_no_region_but_faint_flat_change_does(self) -> None:
+        # Re-justified identical text: same glyphs moved by 1 px -> no region/overlay box.
+        img_a = Image.new("RGB", (400, 60), color=WHITE_RGB)
+        img_b = Image.new("RGB", (400, 60), color=WHITE_RGB)
+        ImageDraw.Draw(img_a).text((10, 20), "the Manager shall not be exempt", fill=(0, 0, 0))
+        ImageDraw.Draw(img_b).text((11, 20), "the Manager shall not be exempt", fill=(0, 0, 0))
+        shifted = compute_image_visual_diff(img_a, img_b, include_images=False)
+        assert shifted.has_visual_diff is True  # raw pixels still differ
+        assert shifted.diff_boxes == []
+
+        # A faint flat-area change (e.g. light watermark 200 -> 170) still gets a region.
+        flat_a = Image.new("RGB", (200, 200), color=WHITE_RGB)
+        flat_b = Image.new("RGB", (200, 200), color=WHITE_RGB)
+        ImageDraw.Draw(flat_a).rectangle((50, 50, 99, 99), fill=(200, 200, 200))
+        ImageDraw.Draw(flat_b).rectangle((50, 50, 99, 99), fill=(170, 170, 170))
+        faint = compute_image_visual_diff(flat_a, flat_b, include_images=False)
+        assert len(faint.diff_boxes) == 1
+
+        for img in (img_a, img_b, flat_a, flat_b):
+            img.close()
 
     def test_has_visual_diff_threshold_at_25_pixels(self) -> None:
         base = Image.new("RGB", (200, 200), color=WHITE_RGB)

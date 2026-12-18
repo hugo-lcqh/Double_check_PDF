@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import html
 import io
 import json
 import re
@@ -602,6 +603,369 @@ class TestReportClarity:
         assert "Chữ trắng / Ngụy trang nền" in doc
         assert "Chi tiết thay đổi &amp; Phân tích rủi ro (3)" in doc
         assert '<details class="change-disclosure">' not in doc
+
+
+def _html_summary(doc: str) -> str:
+    return doc.split('<section class="section" aria-labelledby="report-summary">', 1)[1].split(
+        '<section class="kpi-grid"', 1
+    )[0]
+
+
+class TestHtmlClauseSummary:
+    def test_groups_by_heading_and_orders_by_worst_risk_then_position(self) -> None:
+        report = _build_sample_report(include_visual=False)
+        replace, delete, added_page = report.changes
+        report.changes = [
+            added_page.model_copy(update={"risk_level": RiskLevel.MEDIUM}),
+            replace.model_copy(update={
+                "clause_heading": "Điều 3", "page_original": 3, "risk_level": RiskLevel.HIGH,
+            }),
+            replace.model_copy(update={
+                "id": "late-critical", "clause_heading": "Điều 2", "clause_anchor": "original:3:340",
+                "page_original": 3, "original_text": "30 ngày", "modified_text": "60 ngày",
+            }),
+            delete.model_copy(update={
+                "clause_heading": "Điều 2", "clause_anchor": "original:1:120", "risk_level": RiskLevel.HIGH,
+            }),
+            delete.model_copy(update={
+                "id": "early-high", "clause_heading": "Điều 1", "change_type": ChangeType.INSERT,
+                "risk_level": RiskLevel.HIGH, "original_text": "", "modified_text": "phụ phí",
+            }),
+            delete.model_copy(update={"id": "low", "clause_heading": "Lỗi gõ", "risk_level": RiskLevel.LOW}),
+            replace.model_copy(update={
+                "id": "earlier-high", "clause_heading": "Điều mở đầu", "risk_level": RiskLevel.HIGH,
+            }),
+        ]
+
+        doc = render_html_report(report)
+        summary = _html_summary(doc)
+
+        assert doc.index("</header>") < doc.index(">Tóm tắt</h2>") < doc.index("Chi tiết thay đổi")
+        assert re.findall(r"<h3>(\d+)\. <bdi>(.*?)</bdi></h3>", summary) == [
+            ("1", "Điều 2"), ("2", "Điều mở đầu"), ("3", "Điều 1"), ("4", "Điều 3"), ("5", "Trang 2"),
+        ]
+        clauses = summary.split('<section class="summary-clause">')[1:]
+        assert [re.findall(r'<th scope="row">(.*?)</th>', clause) for clause in clauses] == [
+            ["Đoạn 1", "Đoạn 2"], ["Đoạn 1"], ["Đoạn 1"], ["Đoạn 1"], ["Trang thêm"],
+        ]
+        first_clause = clauses[0]
+        assert first_clause.index("<strong>30 ngày</strong>") < first_clause.index("<strong>không </strong>")
+        assert "Hạng mục</th>" in first_clause
+        assert "File 1 (Bản mẫu)</th>" in first_clause
+        assert "File 2 (Bản đối chiếu)</th>" in first_clause
+        assert '</table></div>\n<p class="summary-note">' in first_clause
+        assert "File 2 thay “30 ngày” bằng “60 ngày”." in first_clause
+        assert "File 2 đã bỏ cụm “không”." in first_clause
+        assert "File 2 đã thêm cụm “phụ phí”." in summary
+        assert summary.count("Thay đổi ít rủi ro (1).") == 1
+        assert "Lỗi gõ" not in summary
+
+    def test_caps_sections_and_rows_without_removing_detail(self) -> None:
+        report = _build_sample_report(include_visual=False)
+        base = report.changes[0]
+        report.changes = [
+            base.model_copy(update={
+                "id": f"change-{section}-{row}", "clause_heading": f"Điều tổng hợp {section}",
+                "page_original": section, "page_modified": section, "char_offset_original": row,
+                "original_text": f"Đoạn {section}/{row}", "tokens": [],
+                "risk_level": RiskLevel.CRITICAL if section == 1 and row == 7 else RiskLevel.HIGH,
+            })
+            for section in range(1, 14)
+            for row in range(1, 8)
+        ]
+
+        doc = render_html_report(report)
+        summary = _html_summary(doc)
+        clauses = summary.split('<section class="summary-clause">')[1:]
+
+        assert len(clauses) == 12
+        assert all(clause.count('<th scope="row">') == 6 for clause in clauses)
+        assert "<strong>Đoạn 1/7</strong>" in clauses[0]
+        assert "Đoạn 1/6" not in clauses[0]
+        assert "Điều tổng hợp 13" not in summary
+        assert "Còn 19 thay đổi — xem phần chi tiết bên dưới." in summary
+        assert "Đoạn 13/7" in doc
+
+    def test_section_notes_deduplicate_in_row_order_and_count_distinct_overflow(self) -> None:
+        report = _build_sample_report(include_visual=False)
+        report.changes = [
+            report.changes[0].model_copy(update={
+                "id": f"change-{index}", "clause_heading": heading, "char_offset_original": index,
+                "original_text": value, "modified_text": "10",
+            })
+            for index, (heading, value) in enumerate([
+                ("Điều 1", "4"), ("Điều 1", "4"), ("Điều 1", "8"), ("Điều 1", "2"),
+                ("Điều 1", "7"), ("Điều 1", "3"), ("Điều 2", "4"), ("Điều 2", "4"),
+            ])
+        ]
+
+        summary = _html_summary(render_html_report(report))
+        notes = re.findall(r'<p class="summary-note">(.*?)</p>', summary)
+
+        assert notes == [
+            " ".join(f"<bdi>Giá trị đổi từ “{value}” thành “10”.</bdi>" for value in ("4", "8", "2", "7"))
+            + " Còn 1 thay đổi tương tự.",
+            "<bdi>Giá trị đổi từ “4” thành “10”.</bdi>",
+        ]
+
+    @pytest.mark.parametrize(("kind", "original", "modified", "expected"), [
+        (ChangeType.REPLACE, " , 4. ", ": 10;", "Giá trị đổi từ “4” thành “10”."),
+        (
+            ChangeType.REPLACE, "01/04/2026", "2026-05-02",
+            "Giá trị đổi từ “01/04/2026” thành “2026-05-02”.",
+        ),
+        (
+            ChangeType.REPLACE, "Employees", "The average",
+            "File 2 thay “Employees” bằng “The average”.",
+        ),
+        (ChangeType.REPLACE, "4", "Group 10", "File 2 thay “4” bằng “Group 10”."),
+        (
+            ChangeType.REPLACE, " , \nlicences for\tsoftware ; ", ". \nlicences for\u00a0hardware : ",
+            "File 2 thay “licences for software” bằng “licences for hardware”.",
+        ),
+        (ChangeType.INSERT, "", " ; added\n phrase , ", "File 2 đã thêm cụm “added phrase”."),
+        (ChangeType.DELETE, " : removed\r\n phrase . ", "", "File 2 đã bỏ cụm “removed phrase”."),
+    ])
+    def test_note_wording_and_quote_cleanup(
+        self, kind: ChangeType, original: str, modified: str, expected: str,
+    ) -> None:
+        report = _build_sample_report(include_visual=False)
+        report.changes = [report.changes[0].model_copy(update={
+            "change_type": kind, "original_text": original, "modified_text": modified,
+        })]
+
+        summary = _html_summary(render_html_report(report))
+
+        assert f'<p class="summary-note"><bdi>{expected}</bdi></p>' in summary
+
+    @pytest.mark.parametrize(("heading", "expected"), [
+        ("3.1.2.  Quyền sử dụng  ", "Điều 3.1.2 — Quyền sử dụng"),
+        ("3.1.2 Quyền sử dụng", "Điều 3.1.2 — Quyền sử dụng"),
+        ("3.1.2.", "Điều 3.1.2"),
+        ("3.1.2", "Điều 3.1.2"),
+        ("Điều 3.1.2. Quyền sử dụng", "Điều 3.1.2. Quyền sử dụng"),
+        ("PHỤ LỤC A", "PHỤ LỤC A"),
+        ("APPENDIX B", "APPENDIX B"),
+        ("3.1.2 " + "đ" * 84, "Điều 3.1.2 — " + "đ" * 76 + "…"),
+    ])
+    def test_formats_numbered_clause_headings(self, heading: str, expected: str) -> None:
+        report = _build_sample_report(include_visual=False)
+        report.changes = [report.changes[0].model_copy(update={"clause_heading": heading})]
+
+        summary = _html_summary(render_html_report(report))
+        headings = re.findall(r"<h3>1\. <bdi>(.*?)</bdi></h3>", summary)
+
+        assert headings == [expected]
+        assert len(headings[0]) <= 90
+
+    def test_escapes_heading_excerpts_and_notes(self) -> None:
+        report = _build_sample_report(include_visual=False)
+        payload = '<script>alert("T3")</script>'
+        report.changes = [report.changes[0].model_copy(update={
+            "clause_heading": f"3.1.2 {payload}", "original_text": payload, "modified_text": "Mới & đúng",
+            "context_before": "<b>Trước ", "context_after": ' sau "<i>"', "tokens": [],
+        })]
+
+        summary = _html_summary(render_html_report(report))
+        escaped = html.escape(payload)
+        parser = _DomAuditParser()
+        parser.feed(summary)
+
+        assert "<script>" not in summary and {"script", "b", "i"}.isdisjoint(parser.tags)
+        assert f"<h3>1. <bdi>Điều 3.1.2 — {escaped}</bdi></h3>" in summary
+        assert f"<strong>{escaped}</strong>" in summary
+        assert "&lt;b&gt;Trước " in summary and " sau &quot;&lt;i&gt;&quot;" in summary
+        assert f"File 2 thay “{escaped}” bằng “Mới &amp; đúng”." in summary
+
+    @pytest.mark.parametrize(("long_edit", "preview"), [
+        ("ỗ" * 150, "ỗ" * 119 + "…"),
+        ("the agreement " * 8 + "unlimited", ("the agreement " * 8).rstrip() + "…"),
+    ])
+    def test_excerpt_length_and_utf8_report_budget(self, long_edit: str, preview: str) -> None:
+        report = _build_sample_report(include_visual=False)
+        report.changes = [report.changes[0].model_copy(update={
+            "context_before": "Bỏ đầu " + "á" * 150 + " sát trước ",
+            "context_after": " sát sau " + "đ" * 150 + " Bỏ cuối",
+            "original_text": "ký hạn", "modified_text": long_edit,
+        })]
+
+        doc = render_html_report(report)
+        summary = _html_summary(doc)
+        cells = re.findall(r"<td><bdi>(.*?)</bdi></td>", summary)
+        excerpts = [html.unescape(re.sub(r"<[^>]+>", "", cell)) for cell in cells]
+
+        assert len(excerpts) == 2 and all(len(excerpt) <= 120 for excerpt in excerpts)
+        assert cells[0] == '<span class="ctx">…sát trước </span><strong>ký hạn</strong><span class="ctx"> sát sau…</span>'
+        assert cells[1] == preview
+        max_bytes = len(doc.encode("utf-8"))
+        assert render_html_report(report, max_bytes=max_bytes) == doc
+        with pytest.raises(HTMLReportTooLargeError):
+            render_html_report(report, max_bytes=max_bytes - 1)
+
+    def test_medium_length_edit_renders_whole_inside_strong_while_context_trims_edge_words(self) -> None:
+        report = _build_sample_report(include_visual=False)
+        edit_66 = "Bên B đồng ý thanh toán toàn bộ giá trị hợp đồng trong 60 ngày yes"
+        assert len(edit_66) == 66
+        report.changes = [report.changes[0].model_copy(update={
+            "change_type": ChangeType.DELETE,
+            "original_text": edit_66,
+            "modified_text": "",
+            "context_before": "cutword " + "a" * 52,
+            "context_after": "b" * 52 + " tailcut",
+        })]
+
+        summary = _html_summary(render_html_report(report))
+        cells = re.findall(r"<td><bdi>(.*?)</bdi></td>", summary)
+        assert f"<strong>{edit_66}</strong>" in cells[0]
+        assert cells[1] == (
+            f'<span class="ctx">…{"a" * 52}</span>'
+            f'<span class="ctx">{"b" * 52}…</span>'
+        )
+
+    def test_long_whitespace_free_tokens_clip_with_hard_cut_in_excerpts_and_notes(self) -> None:
+        report = _build_sample_report(include_visual=False)
+        token_orig = "A" * 70
+        token_mod = "B" * 130
+        report.changes = [report.changes[0].model_copy(update={
+            "original_text": token_orig,
+            "modified_text": token_mod,
+            "context_before": "X" * 80,
+            "context_after": "Y" * 80,
+        })]
+
+        summary = _html_summary(render_html_report(report))
+        cells = re.findall(r"<td><bdi>(.*?)</bdi></td>", summary)
+        assert cells[0] == (
+            f'<span class="ctx">…{"X" * 24}</span>'
+            f"<strong>{token_orig}</strong>"
+            f'<span class="ctx">{"Y" * 24}…</span>'
+        )
+        assert cells[1] == "B" * 119 + "…"
+        assert f'<p class="summary-note"><bdi>File 2 thay “{"A" * 54}…” bằng “{"B" * 54}…”.</bdi></p>' in summary
+
+    @pytest.mark.parametrize(("kind", "original", "modified", "expected"), [
+        (ChangeType.REPLACE, ".", ",", "File 2 thay “.” bằng “,”."),
+        (ChangeType.REPLACE, " . ; ", " : , ", "File 2 thay “. ;” bằng “: ,”."),
+        (ChangeType.DELETE, " ; ", "", "File 2 đã bỏ cụm “;”."),
+        (ChangeType.INSERT, "", " : ", "File 2 đã thêm cụm “:”."),
+    ])
+    def test_punctuation_only_edits_preserve_raw_collapsed_phrase_in_notes(
+        self, kind: ChangeType, original: str, modified: str, expected: str,
+    ) -> None:
+        report = _build_sample_report(include_visual=False)
+        report.changes = [report.changes[0].model_copy(update={
+            "change_type": kind, "original_text": original, "modified_text": modified,
+        })]
+
+        summary = _html_summary(render_html_report(report))
+        assert f"<p class=\"summary-note\"><bdi>{expected}</bdi></p>" in summary
+
+    def test_non_numbered_heading_cap_bidi_translation_and_page_removed_label(self) -> None:
+        report = _build_sample_report(include_visual=False)
+        long_heading = "Điều khoản bảo mật " + "x" * 90
+        bidi_heading = "Điều khoản \u202e bí mật <bdi>"
+        removed_page = report.changes[2].model_copy(update={
+            "id": "removed-page",
+            "change_type": ChangeType.PAGE_REMOVED,
+            "page_original": 4,
+            "page_modified": None,
+            "original_text": "Nội dung trang bị xoá.",
+            "modified_text": "",
+        })
+        report.changes = [
+            report.changes[0].model_copy(update={"clause_heading": bidi_heading}),
+            removed_page,
+        ]
+
+        summary = _html_summary(render_html_report(report))
+        assert "\u202e" not in summary
+        assert "<h3>1. <bdi>Điều khoản ⟨U+202E⟩ bí mật &lt;bdi&gt;</bdi></h3>" in summary
+        assert "<h3>2. <bdi>Trang 4</bdi></h3>" in summary
+        assert '<tr><th scope="row">Trang bị bỏ</th>' in summary
+        assert "File 2 đã bỏ một trang." in summary
+
+        capped = reporter_module._summary_heading(long_heading)
+        assert len(capped) == 90
+        assert capped == long_heading[:89] + "…"
+        assert reporter_module._summary_heading("PHỤ LỤC " + "a" * 79 + "\u202e") == (
+            "PHỤ LỤC " + "a" * 79 + "⟨U" + "…"
+        )
+        # Verify non-numbered heading capping end-to-end inside render_html_report as well.
+        report.changes = [report.changes[0].model_copy(update={"clause_heading": "PHỤ LỤC " + "a" * 75 + "\u202e\u202e"})]
+        rendered_headings = re.findall(r"<h3>1\. <bdi>(.*?)</bdi></h3>", _html_summary(render_html_report(report)))
+        assert rendered_headings == ["PHỤ LỤC " + "a" * 75 + "⟨U+202…"]
+        assert len(rendered_headings[0]) == 90
+
+    def test_adjacent_edits_suppress_file2_context_while_distant_edit_keeps_context(self) -> None:
+        report = _build_sample_report(include_visual=False)
+        deleted = report.changes[1].model_copy(update={
+            "id": "adj-delete",
+            "clause_heading": "Điều 5",
+            "page_original": 1,
+            "page_modified": 1,
+            "char_offset_original": 100,
+            "original_text": "không ",
+            "modified_text": "",
+            "context_before": "Bên B ",
+            "context_after": "được đơn phương huỷ trong 30 ngày",
+        })
+        nearby_replace = report.changes[0].model_copy(update={
+            "id": "adj-replace",
+            "clause_heading": "Điều 5",
+            "page_original": 1,
+            "page_modified": 1,
+            "char_offset_original": 129,
+            "original_text": "30 ngày",
+            "modified_text": "60 ngày",
+            "context_before": "Bên B không được đơn phương huỷ trong ",
+            "context_after": " kể từ ngày ký.",
+        })
+        distant_replace = report.changes[0].model_copy(update={
+            "id": "distant-replace",
+            "clause_heading": "Điều 6",
+            "page_original": 1,
+            "page_modified": 1,
+            "char_offset_original": 400,
+            "original_text": "10%",
+            "modified_text": "20%",
+            "context_before": "Mức phạt là ",
+            "context_after": " giá trị hợp đồng.",
+        })
+        report.changes = [deleted, nearby_replace, distant_replace]
+
+        summary = _html_summary(render_html_report(report))
+        cells = re.findall(r"<td><bdi>(.*?)</bdi></td>", summary)
+        assert len(cells) == 6
+        # Row 1 (adj-delete): File 1 keeps context, File 2 hides File 1 context.
+        assert "<strong>không </strong>" in cells[0]
+        assert cells[1] == "—"
+        # Row 2 (adj-replace): File 1 keeps context, File 2 does not leak "không" from File 1.
+        assert "không được đơn phương huỷ trong " in cells[2]
+        assert cells[3] == '<span class="ctx">…</span><strong>60 ngày</strong><span class="ctx">…</span>'
+        assert "không" not in cells[3]
+        # Row 3 (distant-replace): outside CONTEXT_CHARS on same page pair, keeps File 2 context.
+        assert cells[5] == (
+            '<span class="ctx">Mức phạt là </span>'
+            "<strong>20%</strong>"
+            '<span class="ctx"> giá trị hợp đồng.</span>'
+        )
+
+    @pytest.mark.parametrize("low_count", [0, 2])
+    def test_empty_and_low_only_reports(self, low_count: int) -> None:
+        report = _build_sample_report(include_visual=False)
+        report.anomalies = []
+        report.changes = [
+            change.model_copy(update={"risk_level": RiskLevel.LOW}) for change in report.changes[:low_count]
+        ]
+
+        summary = _html_summary(render_html_report(report))
+
+        assert "<table>" not in summary and 'class="summary-clause"' not in summary
+        assert "Còn " not in summary
+        if low_count:
+            assert summary.count("Thay đổi ít rủi ro (2).") == 1
+        else:
+            assert "Báo cáo chưa có thay đổi để tóm tắt." in summary
 
 
 class TestHtmlXssHardening:

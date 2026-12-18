@@ -14,10 +14,10 @@
   #define MyAppName "Double Check PDF"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.0-beta.2"
+  #define MyAppVersion "0.4.0-beta.1"
 #endif
 #ifndef MyAppVersionNumeric
-  #define MyAppVersionNumeric "0.3.0.0"
+  #define MyAppVersionNumeric "0.4.0.0"
 #endif
 #ifndef MyAppPublisher
   #define MyAppPublisher "Double Check PDF"

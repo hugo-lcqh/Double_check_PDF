@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Double Check PDF — Đối chiếu Hợp đồng Word &amp; PDF Nội bộ</title>
   <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/summary-clauses.js" defer></script>
+  <script src="/static/summary-excerpts.js" defer></script>
+  <script src="/static/summary-content.js" defer></script>
+  <script src="/static/summary-view.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -461,6 +465,7 @@
 
       <div class="tabs-shell">
         <div class="tablist" role="tablist" aria-label="Chế độ xem kết quả đối chiếu">
+          <button type="button" id="tab-summary" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-summary" tabindex="-1">Tóm tắt</button>
           <button type="button" id="tab-changes" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="panel-changes" tabindex="0">
             <span>Điểm khác biệt</span>
             <span id="tab-badge-changes" class="tab-badge tabular-nums">0</span>
@@ -474,6 +479,8 @@
             <span id="tab-badge-anomalies" class="tab-badge tabular-nums">0</span>
           </button>
         </div>
+
+        <section id="panel-summary" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-summary" tabindex="0"></section>
 
         <section id="panel-changes" class="tab-panel tab-panel-split" role="tabpanel" aria-labelledby="tab-changes">
           <div class="master-filter-block" aria-label="Bộ lọc thay đổi và rủi ro">
@@ -671,7 +678,7 @@
                     <span id="anomaly-detail-risk" class="badge risk-medium hidden"></span>
                     <span class="detail-meta-text">Cảnh báo <span id="anomaly-nav-counter" class="tabular-nums">0 / 0</span><span id="anomaly-detail-location"></span></span>
                   </div>
-                  <h2 id="anomaly-detail-title" class="detail-title anomaly-detail-title">Chi tiết bất thường</h2>
+                  <h2 id="anomaly-detail-title" class="detail-title anomaly-detail-title" tabindex="-1">Chi tiết bất thường</h2>
                 </div>
                 <div class="detail-nav-actions">
                   <button type="button" id="btn-anomaly-back" class="btn btn-secondary detail-back-btn">← Danh sách</button>
@@ -719,7 +726,9 @@
         <button type="button" id="btn-close-modal" class="btn btn-secondary btn-sm" aria-label="Đóng cửa sổ phóng to">Đóng (Esc)</button>
       </div>
       <div class="modal-body">
-        <img id="image-modal-img" class="modal-img" alt="Ảnh phóng to trang PDF">
+        <div class="modal-img-wrap">
+          <img id="image-modal-img" class="modal-img" alt="Ảnh phóng to trang PDF">
+        </div>
       </div>
     </div>
   </div>
