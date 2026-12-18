@@ -38,6 +38,9 @@ STATIC_DIR = Path(__file__).resolve().parents[1] / "src" / "pdf_checker" / "stat
 INDEX_HTML = STATIC_DIR / "index.html"
 STYLES_CSS = STATIC_DIR / "styles.css"
 APP_JS = STATIC_DIR / "app.js"
+SUMMARY_SCRIPTS = (
+    "summary-clauses.js", "summary-excerpts.js", "summary-content.js", "summary-view.js",
+)
 
 
 class _HtmlInspector(HTMLParser):
@@ -82,11 +85,12 @@ class _HtmlInspector(HTMLParser):
 
 @pytest.fixture(scope="module")
 def assets() -> dict[str, str]:
-    """Read all three static frontend assets as UTF-8 strings."""
+    """Read the static frontend assets as UTF-8 strings."""
     return {
         "html": INDEX_HTML.read_text(encoding="utf-8"),
         "css": STYLES_CSS.read_text(encoding="utf-8"),
         "js": APP_JS.read_text(encoding="utf-8"),
+        **{name: (STATIC_DIR / name).read_text(encoding="utf-8") for name in SUMMARY_SCRIPTS},
     }
 
 
@@ -99,15 +103,34 @@ def parsed_html(assets: dict[str, str]) -> _HtmlInspector:
     return inspector
 
 
+VM_LOADER = """
+function loadPageScripts(context) {
+  for (const filename of process.argv.slice(3)) {
+    vm.runInContext(fs.readFileSync(filename, "utf8"), context, { filename });
+  }
+}
+"""
+
+
+@pytest.fixture(scope="module")
+def page_script_paths(parsed_html: _HtmlInspector) -> list[str]:
+    paths = []
+    for attrs, _ in parsed_html.script_tags:
+        src = attrs.get("src")
+        assert src and src.startswith("/static/")
+        paths.append(str(STATIC_DIR / src.removeprefix("/static/")))
+    return paths
+
+
 def test_required_static_assets_exist_and_non_empty() -> None:
-    """All three static assets must exist in src/pdf_checker/static/ and contain content."""
-    for asset_path in (INDEX_HTML, STYLES_CSS, APP_JS):
+    """All static assets must exist in src/pdf_checker/static/ and contain content."""
+    for asset_path in (INDEX_HTML, STYLES_CSS, APP_JS, *(STATIC_DIR / name for name in SUMMARY_SCRIPTS)):
         assert asset_path.is_file(), f"Missing static asset: {asset_path}"
         content = asset_path.read_text(encoding="utf-8")
         assert len(content.strip()) > 200, f"Static asset appears empty/incomplete: {asset_path}"
 
 
-@pytest.mark.parametrize("asset_key", ["html", "css", "js"])
+@pytest.mark.parametrize("asset_key", ["html", "css", "js", *SUMMARY_SCRIPTS])
 def test_100_percent_offline_no_external_urls(assets: dict[str, str], asset_key: str) -> None:
     """No external http(s) URLs, CDNs, or protocol-relative asset links may exist."""
     text = assets[asset_key]
@@ -127,10 +150,12 @@ def test_csp_strict_no_inline_scripts_handlers_or_styles(
     parsed_html: _HtmlInspector,
 ) -> None:
     """index.html must comply with CSP script-src 'self' (no inline JS or event handlers)."""
-    assert len(parsed_html.script_tags) == 1, "Expected exactly one external local <script> tag"
-    script_attrs, script_body = parsed_html.script_tags[0]
-    assert script_attrs.get("src") == "/static/app.js"
-    assert script_body.strip() == "", "Inline <script> body is forbidden by CSP script-src 'self'"
+    assert [attrs.get("src") for attrs, _ in parsed_html.script_tags] == [
+        f"/static/{name}" for name in (*SUMMARY_SCRIPTS, "app.js")
+    ]
+    for attrs, body in parsed_html.script_tags:
+        assert "defer" in attrs and "async" not in attrs and "type" not in attrs
+        assert not body.strip(), "Inline <script> body is forbidden by CSP script-src 'self'"
 
     stylesheet_links = [
         attrs for tag, attrs in parsed_html.tags if tag == "link" and attrs.get("rel") == "stylesheet"
@@ -150,9 +175,10 @@ def test_csp_strict_no_inline_scripts_handlers_or_styles(
     assert not re.search(r"javascript:", assets["html"], re.IGNORECASE)
 
 
-def test_xss_safe_dom_patterns_in_app_js(assets: dict[str, str]) -> None:
-    """app.js must strictly avoid unsafe HTML injection sinks and use safe DOM APIs."""
-    js = assets["js"]
+@pytest.mark.parametrize("asset_key", ["js", *SUMMARY_SCRIPTS])
+def test_xss_safe_dom_patterns(assets: dict[str, str], asset_key: str) -> None:
+    """All scripts avoid unsafe DOM sinks, inline styling and browser storage."""
+    js = assets[asset_key]
     forbidden_patterns = [
         (r"\.innerHTML\b", "innerHTML"),
         (r"\.outerHTML\b", "outerHTML"),
@@ -161,9 +187,11 @@ def test_xss_safe_dom_patterns_in_app_js(assets: dict[str, str]) -> None:
         (r"\beval\s*\(", "eval"),
         (r"\bnew\s+Function\s*\(", "new Function"),
         (r"\bDOMParser\b", "DOMParser"),
+        (r"""setAttribute\(\s*["']style["']""", "inline style attribute"),
+        (r"\.style\s*\[|\bcssText\b", "inline styling"),
     ]
     for pattern, label in forbidden_patterns:
-        assert not re.search(pattern, js), f"Forbidden XSS-prone sink '{label}' found in app.js"
+        assert not re.search(pattern, js), f"Forbidden sink '{label}' found in {asset_key}"
 
     zero_storage_patterns = [
         (r"\blocalStorage\b", "localStorage"),
@@ -173,8 +201,11 @@ def test_xss_safe_dom_patterns_in_app_js(assets: dict[str, str]) -> None:
         (r"\.style\.", "dynamic inline element.style.*"),
     ]
     for pattern, label in zero_storage_patterns:
-        assert not re.search(pattern, js), f"Forbidden pattern '{label}' found in app.js"
+        assert not re.search(pattern, js), f"Forbidden pattern '{label}' found in {asset_key}"
 
+    if asset_key != "js":
+        assert not re.search(r"\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\b", js)
+        return
     assert "textContent" in js, "app.js must render dynamic strings using textContent"
     assert "createTextNode" in js, "app.js must render text diff tokens using createTextNode"
     assert "replaceChildren" in js, "app.js should clear DOM containers safely with replaceChildren()"
@@ -243,8 +274,9 @@ def test_vietnamese_ui_copy_states_and_tabs(
     for state_id in ("state-empty", "state-loading", "state-error", "report-workspace"):
         assert state_id in parsed_html.ids, f"Missing UI state container #{state_id}"
 
-    # Verify 3 streamlined interactive tabs and tabpanels exist (and removed tab-char-diff is absent)
+    # Verify all result tabs and tabpanels exist.
     for tab_id, panel_id in (
+        ("tab-summary", "panel-summary"),
         ("tab-changes", "panel-changes"),
         ("tab-visual", "panel-visual"),
         ("tab-anomalies", "panel-anomalies"),
@@ -271,7 +303,9 @@ def test_accessibility_semantics_and_responsive_styles(
         assert required_role in roles, f"Missing ARIA role='{required_role}'"
 
     tab_elements = [attrs for _, attrs in parsed_html.tags if attrs.get("role") == "tab"]
-    assert len(tab_elements) == 3
+    assert [attrs["id"] for attrs in tab_elements] == [
+        "tab-summary", "tab-changes", "tab-visual", "tab-anomalies",
+    ]
     for tab_attrs in tab_elements:
         assert "aria-selected" in tab_attrs
         assert "aria-controls" in tab_attrs
@@ -285,6 +319,16 @@ def test_accessibility_semantics_and_responsive_styles(
     assert "@media (max-width: 1024px)" in css, "CSS must define tablet responsive breakpoint"
     assert "@media (max-width: 680px)" in css, "CSS must define mobile responsive breakpoint"
     assert "-apple-system" in css and "sans-serif" in css, "CSS must use offline system font stack"
+
+
+def test_summary_row_cards_use_only_mobile_styles(assets: dict[str, str]) -> None:
+    css = assets["css"]
+    wide, mobile = css.split("@media (max-width: 480px)", 1)
+    assert re.search(r"\.summary-file-label\s*\{\s*display: none;", wide)
+    assert re.search(r"\.summary-table\s*\{[^}]*table-layout: fixed;", wide)
+    assert re.search(r"\.summary-table tbody tr\s*\{\s*display: grid;", mobile)
+    assert re.search(r"\.summary-table tbody\s*\{[^}]*min-width: 0;", mobile)
+    assert re.search(r"\.summary-file-label\s*\{\s*display: block;", mobile)
 
 
 def test_t1_design_tokens_a11y_and_contextual_shell(
@@ -816,19 +860,20 @@ def test_three_comparison_modes_word_anomalies_and_visual_preview_only(
     assert "Không áp dụng (bản gốc Word)" in js
 
 
-def test_app_js_passes_node_syntax_check() -> None:
-    """Validate app.js syntax with ``node --check`` whenever Node.js is available."""
+@pytest.mark.parametrize("name", [*SUMMARY_SCRIPTS, "app.js"])
+def test_scripts_pass_node_syntax_check(name: str) -> None:
+    """Validate the browser scripts with ``node --check``."""
     node_bin = shutil.which("node")
     if node_bin is None:
         pytest.skip("node executable not installed in environment")
     proc = subprocess.run(
-        [node_bin, "--check", str(APP_JS)],
+        [node_bin, "--check", str(STATIC_DIR / name)],
         capture_output=True,
         text=True,
         encoding="utf-8",
         check=False,
     )
-    assert proc.returncode == 0, f"app.js failed node --check:\n{proc.stderr}"
+    assert proc.returncode == 0, f"{name} failed node --check:\n{proc.stderr}"
 
 
 def test_ux_fixes_static_contracts(assets: dict[str, str]) -> None:
@@ -854,6 +899,7 @@ def test_ux_fixes_static_contracts(assets: dict[str, str]) -> None:
 def test_ux_fixes_runtime_behavior_in_node_vm(
     assets: dict[str, str],
     tmp_path: Path,
+    page_script_paths: list[str],
 ) -> None:
     """Execute app.js in Node VM against index.html DOM to verify UX-1, UX-2, UX-3, and UX-5."""
     node_bin = shutil.which("node")
@@ -866,9 +912,7 @@ const vm = require("vm");
 const assert = require("assert");
 
 const htmlPath = process.argv[2];
-const jsPath = process.argv[3];
 const htmlText = fs.readFileSync(htmlPath, "utf8");
-const jsCode = fs.readFileSync(jsPath, "utf8");
 
 class ClassList {
   constructor(node) {
@@ -1129,7 +1173,7 @@ const sandbox = {
         ok: true,
         status: 200,
         json: async () => ({
-          version: "0.3.0b2",
+          version: "0.4.0b1",
           tesseract_available: true,
           tesseract_languages: ["eng", "vie"],
           docx_converter_available: true,
@@ -1185,7 +1229,7 @@ const sandbox = {
 };
 sandbox.window.document = mockDocument;
 vm.createContext(sandbox);
-vm.runInContext(jsCode, sandbox);
+loadPageScripts(sandbox);
 
 async function runWithReport(report, origName = "orig.pdf") {
   queuedReport = report;
@@ -1299,7 +1343,7 @@ function makeBaseReport(overrides) {
     ],
   });
   await runWithReport(fontDriftNullReport, "orig.docx");
-  assert.strictEqual(elementsById.get("footer-version").textContent, "Phiên bản v0.3.0-beta.2");
+  assert.strictEqual(elementsById.get("footer-version").textContent, "Phiên bản v0.4.0-beta.1");
   const pageFilter = elementsById.get("filter-change-page");
   pageFilter.value = "1";
   pageFilter.dispatchEvent({ type: "change" });
@@ -2219,9 +2263,9 @@ function makeBaseReport(overrides) {
 """
 
     runner_script = tmp_path / "ux_vm_runner.cjs"
-    runner_script.write_text(node_script, encoding="utf-8")
+    runner_script.write_text(VM_LOADER + node_script, encoding="utf-8")
     proc = subprocess.run(
-        [node_bin, str(runner_script), str(INDEX_HTML), str(APP_JS)],
+        [node_bin, str(runner_script), str(INDEX_HTML), *page_script_paths],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -2457,6 +2501,7 @@ def test_accessibility_wcag_touch_targets_contrast_and_form_labels(
 
 def test_pre_report_toolbar_handlers_guard_against_null_report_in_node_vm(
     tmp_path: Path,
+    page_script_paths: list[str],
 ) -> None:
     """Clicking report toolbar controls before any report exists must not throw TypeError."""
     node_bin = shutil.which("node")
@@ -2469,7 +2514,6 @@ const vm = require("vm");
 const assert = require("assert");
 
 const htmlText = fs.readFileSync(process.argv[2], "utf8");
-const jsCode = fs.readFileSync(process.argv[3], "utf8");
 
 class ClassList {
   constructor() { this.set = new Set(); }
@@ -2584,7 +2628,7 @@ const sandbox = {
   console, Number, String, Array, Map, Set, Date, Math, RegExp, JSON, Boolean,
 };
 vm.createContext(sandbox);
-vm.runInContext(jsCode, sandbox);
+loadPageScripts(sandbox);
 
 // Regression check: firing toolbar events while state.report === null must not throw TypeError
 const preReportFailures = [];
@@ -2612,9 +2656,9 @@ assert.deepStrictEqual(
 console.log("NULL_REPORT_GUARD_OK");
 """
     runner = tmp_path / "null_report_guard.cjs"
-    runner.write_text(node_script, encoding="utf-8")
+    runner.write_text(VM_LOADER + node_script, encoding="utf-8")
     proc = subprocess.run(
-        [node_bin, str(runner), str(INDEX_HTML), str(APP_JS)],
+        [node_bin, str(runner), str(INDEX_HTML), *page_script_paths],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -2624,7 +2668,9 @@ console.log("NULL_REPORT_GUARD_OK");
     assert "NULL_REPORT_GUARD_OK" in proc.stdout
 
 
-def test_comprehensive_runtime_flows_and_edge_cases_in_node_vm(tmp_path: Path) -> None:
+def test_comprehensive_runtime_flows_and_edge_cases_in_node_vm(
+    tmp_path: Path, page_script_paths: list[str],
+) -> None:
     """Exercise full UI lifecycle, security/trust boundaries, Tab 1-4 edge cases, cancel/errors & exports in Node VM."""
     node_bin = shutil.which("node")
     if node_bin is None:
@@ -2636,7 +2682,6 @@ const vm = require("vm");
 const assert = require("assert");
 
 const htmlText = fs.readFileSync(process.argv[2], "utf8");
-const jsCode = fs.readFileSync(process.argv[3], "utf8");
 
 class ClassList {
   constructor() { this.set = new Set(); }
@@ -2900,7 +2945,7 @@ let healthHandler = async () => ({
   ok: true,
   status: 200,
   json: async () => ({
-    version: "0.3.0b2",
+    version: "0.4.0b1",
     tesseract_available: true,
     tesseract_languages: ["fra", "deu", "vie", "jpn", "eng", "chi_sim"],
     docx_converter_available: true,
@@ -2918,6 +2963,7 @@ let htmlReportHandler = async () => ({
 
 let compareCallCount = 0;
 let htmlReportBodies = [];
+const fetchCalls = [];
 const createdBlobUrls = [];
 const revokedBlobUrls = [];
 const downloadedLinks = [];
@@ -2951,6 +2997,7 @@ const sandbox = {
     revokeObjectURL(u) { revokedBlobUrls.push(u); },
   },
   fetch: async (url, opts) => {
+    fetchCalls.push(url);
     if (url === "/api/health") return healthHandler(opts);
     if (url === "/api/compare") {
       compareCallCount += 1;
@@ -3042,7 +3089,7 @@ function selectFiles(origFile, modFile) {
 }
 
 (async () => {
-  vm.runInContext(jsCode, sandbox);
+  loadPageScripts(sandbox);
   await flush();
 
   // === A. Health & DOCX Converter Header States ===
@@ -3069,7 +3116,7 @@ function selectFiles(origFile, modFile) {
       console, Number, String, Array, Map, Set, Date, Math, RegExp, JSON, Boolean, Error,
     };
     vm.createContext(vCtx);
-    vm.runInContext(jsCode, vCtx);
+    loadPageScripts(vCtx);
     await flush();
     return vDom.idMap;
   };
@@ -3093,7 +3140,7 @@ function selectFiles(origFile, modFile) {
   assert.strictEqual(vOffline.get("health-text").textContent, "Không kết nối được API cục bộ (/api/health)");
   assert.strictEqual(vOffline.get("health-pill").classList.contains("status-pill-error"), true);
   assert.strictEqual(vOffline.get("docx-converter-text").textContent, "Word → PDF: chưa kết nối");
-  assert.strictEqual(vOffline.get("footer-version").textContent, "Phiên bản v0.3.0-beta.2");
+  assert.strictEqual(vOffline.get("footer-version").textContent, "Phiên bản v0.4.0-beta.1");
 
   // === B. Client-Side Upload Validation, Swap, Clear, Reset ===
   const origInput = elementsById.get("input-original");
@@ -3434,15 +3481,25 @@ function selectFiles(origFile, modFile) {
   mockDocument.querySelector('[data-jump-risk="medium"]').click();
   assert.strictEqual(elementsById.get("changes-list").querySelectorAll(".change-card").length, 1);
 
-  // Tablist keyboard navigation (3 tabs: tab-changes <-> tab-visual <-> tab-anomalies)
-  elementsById.get("tab-changes").dispatchEvent({ type: "keydown", key: "ArrowRight" });
-  assert.strictEqual(elementsById.get("tab-visual").classList.contains("is-active"), true);
-  elementsById.get("tab-visual").dispatchEvent({ type: "keydown", key: "End" });
-  assert.strictEqual(elementsById.get("tab-anomalies").classList.contains("is-active"), true);
-  elementsById.get("tab-anomalies").dispatchEvent({ type: "keydown", key: "Home" });
-  assert.strictEqual(elementsById.get("tab-changes").classList.contains("is-active"), true);
-  elementsById.get("tab-changes").dispatchEvent({ type: "keydown", key: "ArrowLeft" });
-  assert.strictEqual(elementsById.get("tab-anomalies").classList.contains("is-active"), true);
+  const tabs = ["summary", "changes", "visual", "anomalies"];
+  function assertTab(active) {
+    for (const name of tabs) {
+      const tab = elementsById.get("tab-" + name);
+      const panel = elementsById.get("panel-" + name);
+      assert.strictEqual(tab.getAttribute("aria-selected"), String(name === active));
+      assert.strictEqual(tab.getAttribute("tabindex"), name === active ? "0" : "-1");
+      assert.strictEqual(panel.classList.contains("hidden"), name !== active);
+    }
+  }
+  for (const [from, key, to] of [
+    ["changes", "ArrowRight", "visual"], ["visual", "End", "anomalies"],
+    ["anomalies", "Home", "summary"], ["summary", "ArrowLeft", "anomalies"],
+    ["anomalies", "ArrowRight", "summary"], ["summary", "ArrowRight", "changes"],
+  ]) {
+    elementsById.get("tab-" + from).dispatchEvent({ type: "keydown", key });
+    assertTab(to);
+    assert.strictEqual(mockDocument.activeElement, elementsById.get("tab-" + to));
+  }
 
   // Tab Anomalies: all 10 AnomalyTypes + side filter + empty filter state + prev/next boundaries
   const anomItems = elementsById.get("anomalies-list").querySelectorAll(".anomaly-item-btn");
@@ -3808,6 +3865,242 @@ function selectFiles(origFile, modFile) {
   assert.deepStrictEqual(anomalySidebar.querySelectorAll(".reg-anomaly").map((btn) => btn.getAttribute("data-anomaly-id")),
     [tinyPdf.id]);
 
+  // Summary uses one tab-wide budget, lazy excerpts and per-row evidence.
+  const clauseHeading = "3.1.2. Chi phí " + xssStr + "\u202E";
+  const clausePrefix = "Đơn giá ";
+  const clauseChanges = Array.from({ length: 55 }, (_, i) => ({
+    id: "chg-summary-" + i + xssStr, change_type: "replace", risk_level: "critical",
+    page_original: 1, page_modified: 1, clause_heading: clauseHeading,
+    context_before: clausePrefix, context_after: " tại vị trí " + (i + 1) + "\n␣↵",
+    char_offset_original: Array.from(clausePrefix).length,
+    original_text: "đã bao gồm chi phí", modified_text: "chưa bao gồm chi phí " + xssStr,
+    tokens: [
+      { op: "delete", text: "đã" }, { op: "insert", text: "chưa" },
+      { op: "equal", text: " bao gồm chi phí" }, { op: "insert", text: " " + xssStr },
+    ],
+    risk_reasons: ["Lý do " + xssStr + "\u202E tại vị trí " + (i + 1)],
+  }));
+  const kpiPrefix = "Bảng KPI/phạt vi phạm\nNhóm A\t";
+  const supplementHeading = "PHỤ LỤC C. NỘI DUNG BỔ SUNG";
+  const summaryReport = makeBaseReport({
+    metadata: { ...makeBaseReport({}).metadata, incomplete: true,
+      warnings: ["Lưu ý từ báo cáo"], ocr_used_pages: [2] },
+    page_diffs: groupedSlots.map((page) => page.page_modified !== 2 ? page : {
+      ...page, inline_tokens: [{ op: "equal", text: kpiPrefix }, { op: "delete", text: "2" },
+        { op: "insert", text: "3" }, { op: "equal", text: "0%\n" }],
+    }),
+    visual_pages: [{ page_original: 2, page_modified: 2, pixel_exact_match: false }],
+    changes: [...clauseChanges, ...groupChildren.map((child) => ({ ...child,
+      clause_heading: supplementHeading, clause_anchor: "modified:7:0",
+    })), ...whitespaceChanges, {
+      id: "chg-supplement-edit", change_type: "delete", risk_level: "high", page_original: 1, page_modified: 1,
+      clause_heading: supplementHeading, clause_anchor: "modified:7:0",
+      original_text: ", bản quyền", modified_text: "",
+    }, {
+      id: "chg-supplement-move", change_type: "moved", risk_level: "medium", page_original: 1, page_modified: 2,
+      clause_heading: supplementHeading, clause_anchor: "modified:7:0",
+      original_text: "Nội dung chuyển", modified_text: "Nội dung chuyển",
+    }, {
+      id: "chg-footer", change_type: "replace", risk_level: "high", page_original: 1, page_modified: 1,
+      clause_heading: supplementHeading, clause_anchor: "modified:7:0", context_before: "Nội dung\nTrang/ Page 2",
+      original_text: "2", modified_text: "5",
+    }, {
+      id: "chg-kpi", change_type: "replace", risk_level: "high", page_original: 2, page_modified: 2,
+      clause_heading: "PHỤ LỤC B1. BẢNG TIÊU CHÍ",
+      char_offset_original: kpiPrefix.length, char_offset_modified: kpiPrefix.length,
+      context_before: kpiPrefix, context_after: "0%\n", original_text: "2", modified_text: "3",
+      tokens: [{ op: "delete", text: "2" }, { op: "insert", text: "3" }],
+    }],
+    page_groups: groupedReport.page_groups,
+    anomalies: [xmlOnly],
+  });
+  await submitReport(summaryReport);
+  const panel = elementsById.get("panel-summary");
+  const openSummary = () => { elementsById.get("tab-summary").click(); assertTab("summary"); };
+  assertTab("changes");
+  assert.strictEqual(panel.children.length, 0);
+  const summarySearch = elementsById.get("filter-change-search");
+  summarySearch.value = "chg-footer";
+  summarySearch.dispatchEvent({ type: "input" });
+  assert.ok(changesList.querySelector('[data-change-id="chg-footer"]'));
+  summarySearch.value = "";
+  summarySearch.dispatchEvent({ type: "input" });
+  const requestsBefore = fetchCalls.slice();
+  openSummary();
+  const lowSummary = panel.querySelector(".summary-low");
+  assert.ok(!lowSummary.open);
+  assert.strictEqual(lowSummary.querySelector("summary").textContent, "Thay đổi ít rủi ro (51)");
+  const summaryRows = (node = panel) => node.querySelectorAll("tbody").flatMap((body) => body.children);
+  assert.strictEqual(panel.querySelector("tbody").children.length, 2);
+  assert.match(panel.querySelector("h3").textContent, /^1\. Điều 3\.1\.2/);
+  assert.strictEqual(panel.querySelector(".summary-notice").textContent,
+    "Một vài bước kiểm tra chưa chạy hết (xem 2 lưu ý ở thanh vàng phía trên), nên hãy xem lại chi tiết trước khi ký.");
+  assert.ok(panel.textContent.includes("Báo cáo có sử dụng OCR"));
+  assert.ok(panel.querySelector("h3").textContent.includes(xssStr + "⟨U+202E⟩"));
+  assert.doesNotMatch(panel.textContent, /[↵␣]/u);
+  assert.ok(panel.querySelectorAll("strong").some((node) => node.textContent.includes(xssStr)));
+  const firstSection = panel.querySelector(".summary-section");
+  assert.ok(panel.querySelector(".summary-overview").textContent.includes("Hai file khác nhau"));
+  const [firstRow, secondRow] = summaryRows(firstSection);
+  assert.strictEqual(firstRow.querySelector("th").textContent, "Đoạn 1");
+  assert.match(firstRow.querySelector("td").textContent, /Đơn giá đã bao gồm chi phí/);
+  assert.doesNotMatch(firstRow.querySelectorAll("td")[1].textContent, /Đơn giá|tại vị trí/);
+  assert.match(firstRow.querySelectorAll("td")[1].textContent, /Trích đoạn/);
+  // Explanations are prose under the table (Claude style), not inside the row header.
+  assert.strictEqual(firstRow.querySelector("th").querySelector(".summary-explanation"), null);
+  assert.ok(secondRow);
+  const note = firstSection.querySelector(".summary-note").textContent;
+  assert.match(note, /^File 2 .*Vì sao cần chú ý: Lý do .*tại vị trí 1$/su);
+  assert.strictEqual(note.split("Vì sao cần chú ý: ").length, 2);
+  assert.doesNotMatch(note, /tại vị trí 2/u);
+  const [rowLink] = firstRow.querySelectorAll("a");
+  assert.strictEqual(firstRow.querySelectorAll("a").length, 1);
+  assert.strictEqual(rowLink.getAttribute("href"), "#tab-changes");
+  assert.strictEqual(rowLink.textContent, "Đoạn 1");
+  assert.strictEqual(rowLink.getAttribute("aria-label"), "Xem chi tiết · Đoạn 1 · " + firstSection.querySelector("h3").textContent);
+  const fileLabels = firstRow.querySelectorAll(".summary-file-label");
+  assert.deepStrictEqual(fileLabels.map((label) => label.textContent), ["File 1", "File 2"]);
+  assert.ok(fileLabels.every((label) => label.getAttribute("aria-hidden") === "true"));
+  assert.strictEqual(firstRow.getAttribute("role"), "row");
+  for (const selector of ["script", "img", "[src]", "[onerror]", "[style]"]) {
+    assert.strictEqual(panel.querySelector(selector), null, selector);
+  }
+  lowSummary.open = true;
+  lowSummary.dispatchEvent({ type: "toggle" });
+  assert.strictEqual(summaryRows(lowSummary).length, 2);
+  assert.ok(summaryRows().length <= 60);
+  const moreSummary = panel.querySelector(".summary-pagination").querySelector("button");
+  assert.strictEqual(moreSummary.textContent, "Xem thêm mục");
+  const initialRows = summaryRows().length;
+  moreSummary.click();
+  assert.ok(summaryRows().length - initialRows <= 60);
+  assert.strictEqual(summaryRows(firstSection).length, 55);
+  assert.strictEqual(mockDocument.activeElement, summaryRows(firstSection)[2]);
+  assert.ok(panel.querySelectorAll("thead").some((head) =>
+    head.querySelectorAll("th").map((th) => th.textContent).join("|") === "Tiêu chí|File 1|File 2"));
+  assert.match(panel.textContent, /20%.*30%/);
+  const kpiTable = panel.querySelectorAll("table").find((table) => table.querySelector("th").textContent === "Tiêu chí");
+  assert.deepStrictEqual(kpiTable.querySelectorAll("strong").map((node) => node.textContent), ["2", "3"]);
+  assert.strictEqual(kpiTable.querySelector("th").scope, "col");
+  const kpiRow = kpiTable.querySelector("tbody").querySelector("tr");
+  assert.strictEqual(kpiRow.querySelector("th").scope, "row");
+  assert.deepStrictEqual(kpiRow.querySelectorAll(".summary-excerpt").map((node) => node.textContent), ["20%", "30%"]);
+  secondRow.querySelector("a").click();
+  assertTab("changes");
+  assert.ok(detailBody.textContent.includes("tại vị trí 2"));
+  openSummary();
+  assert.strictEqual(panel.querySelector(".summary-low"), lowSummary);
+  assert.ok(lowSummary.open);
+  const supplementSections = panel.querySelectorAll(".summary-section").filter((section) =>
+    section.querySelector("h3").textContent.includes(supplementHeading));
+  const groupSummary = supplementSections.find((section) => section.textContent.includes("bản quyền"));
+  assert.ok(groupSummary.querySelector("h4").textContent.includes("Nhóm trang chỉ có trong File 2"));
+  assert.match(groupSummary.textContent, /Trang\/ Page 22/);
+  assert.match(groupSummary.querySelector(".summary-note").textContent, /đã bỏ cụm "bản quyền"/);
+  assert.ok(supplementSections.some((section) => section.textContent.includes("Đoạn chuyển vị trí")));
+  groupSummary.querySelector("h4").parentNode.querySelector(".summary-detail").click();
+  assertTab("changes");
+  assert.ok(groupItems().length > 1);
+  openSummary();
+  const addedPageRow = summaryRows(groupSummary).find((row) => row.textContent.includes("Nội dung phụ lục 9"));
+  addedPageRow.querySelector(".summary-detail").click();
+  assertTab("changes");
+  assert.match(detailBody.textContent, /Nội dung phụ lục 9/);
+  openSummary();
+  lowSummary.querySelector("a").click();
+  assertTab("changes");
+  assert.strictEqual(title.textContent, "Khác biệt chỉ do khoảng trắng");
+  assert.ok(changesList.querySelector("details").open);
+  openSummary();
+  const anomalySummary = panel.querySelectorAll(".summary-section").find((section) =>
+    section.querySelector("h3").textContent.includes("Ký tự Unicode vô hình"));
+  anomalySummary.querySelector('a[href="#tab-anomalies"]').click();
+  assertTab("anomalies");
+  assert.strictEqual(mockDocument.activeElement, elementsById.get("anomaly-detail-title"));
+  assert.ok(elementsById.get("btn-anomaly-jump-visual").disabled);
+  openSummary();
+  panel.querySelector(".summary-information").querySelector("button").click();
+  assertTab("visual");
+  assert.strictEqual(elementsById.get("select-visual-page").value, "1");
+  assert.deepStrictEqual(fetchCalls, requestsBefore, "Summary reading and navigation make no requests");
+
+  await submitReport(makeBaseReport({
+    changes: [
+      ...Array.from({ length: 120 }, (_, index) => ({
+        id: "long-" + index, page_original: 1, page_modified: 1, clause_anchor: "original:1:0",
+        clause_heading: "PHỤ LỤC B1. BẢNG TIÊU CHÍ", change_type: "replace", risk_level: "critical",
+        original_text: "4", modified_text: "10",
+      })),
+      ...Array.from({ length: 1100 }, (_, index) => ({
+        id: "heading-" + index, clause_heading: "Điều " + (index + 1), change_type: "delete", risk_level: "high",
+        page_original: 1, page_modified: 1, original_text: "Chi phí",
+      })),
+      ...whitespaceChanges,
+    ],
+  }));
+  openSummary();
+  const sections = () => panel.querySelectorAll(".summary-section");
+  assert.strictEqual(sections().length, 30);
+  assert.ok(summaryRows().length <= 60);
+  const appendix = sections()[0];
+  assert.strictEqual(appendix.querySelector("thead").querySelector("th").textContent, "Hạng mục");
+  assert.strictEqual(summaryRows(appendix).length, 2);
+  assert.deepStrictEqual(summaryRows(appendix)[0].querySelectorAll("strong").map((node) => node.textContent), ["4", "10"]);
+  const largeLow = panel.querySelector(".summary-low");
+  largeLow.open = true;
+  largeLow.dispatchEvent({ type: "toggle" });
+  assert.strictEqual(sections().length, 30);
+  assert.ok(summaryRows().length <= 60);
+  const moreItems = panel.querySelector(".summary-pagination").querySelector("button");
+  let seen = summaryRows().length;
+  moreItems.click();
+  assert.strictEqual(sections().length, 60);
+  assert.ok(summaryRows().length - seen <= 60);
+  assert.strictEqual(mockDocument.activeElement, summaryRows(sections()[30])[0]);
+  assert.strictEqual(panel.getAttribute("aria-busy"), "false");
+  while (!panel.querySelector(".summary-pagination").classList.contains("hidden")) {
+    seen = summaryRows().length;
+    moreItems.click();
+    assert.ok(summaryRows().length > seen && summaryRows().length - seen <= 60);
+  }
+  assert.strictEqual(sections().length, 1102);
+  assert.strictEqual(summaryRows(appendix).length, 120);
+  assert.strictEqual(summaryRows(largeLow).length, 51);
+  assert.strictEqual(summaryRows().length, 1271);
+
+  const phraseChanges = [
+    { id: "insert-phrase", change_type: "insert", original_text: "", modified_text: "VAT invoice." },
+    { id: "replace-phrase", change_type: "replace", original_text: "draft", modified_text: "final" },
+    { id: "delete-phrase", change_type: "delete", original_text: "VAT invoice,", modified_text: "" },
+  ].map((change) => ({ page_original: 1, page_modified: 1, risk_level: "high",
+    clause_heading: "Điều 1. Phí", ...change }));
+  await submitReport(makeBaseReport({ changes: phraseChanges }));
+  openSummary();
+  const phraseNote = panel.querySelector(".summary-note");
+  assert.match(phraseNote.textContent, /^File 2 đã thêm cụm "VAT invoice"\./u);
+  panel.querySelector(".summary-pagination").querySelector("button").click();
+  assert.strictEqual(phraseNote.textContent,
+    'Cụm "VAT invoice" được chuyển sang vị trí khác. File 2 bỏ cụm "draft" và thêm cụm "final".');
+
+  const legacySummaryReport = makeBaseReport({ metadata: { original_filename: xssStr + ".pdf" } });
+  delete legacySummaryReport.changes;
+  delete legacySummaryReport.anomalies;
+  delete legacySummaryReport.visual_pages;
+  await submitReport(legacySummaryReport);
+  openSummary();
+  assert.match(panel.textContent, /Một vài bước kiểm tra chưa chạy hết \(xem 1 lưu ý ở thanh vàng phía trên\), nên/);
+  assert.doesNotMatch(panel.textContent, /khớp hoàn toàn/);
+
+  await submitReport(makeBaseReport({ verdict: "SAFE_EXACT_MATCH" }));
+  assert.strictEqual(panel.children.length, 0);
+  openSummary();
+  assert.match(panel.textContent, /Hai tài liệu khớp hoàn toàn/);
+  assert.strictEqual(panel.querySelector(".summary-low"), null);
+  elementsById.get("btn-reset").click();
+  assert.strictEqual(panel.children.length, 0);
+  selectFiles({ name: "a.pdf", size: 1024, type: "application/pdf" },
+    { name: "b.pdf", size: 1024, type: "application/pdf" });
+
   // Network error on submit
   compareHandler = async () => { throw new TypeError("Failed to fetch"); };
   elementsById.get("compare-form").dispatchEvent({ type: "submit" });
@@ -3821,9 +4114,9 @@ function selectFiles(origFile, modFile) {
 });
 """
     runner_script = tmp_path / "comprehensive_vm_runner.cjs"
-    runner_script.write_text(node_script, encoding="utf-8")
+    runner_script.write_text(VM_LOADER + node_script, encoding="utf-8")
     proc = subprocess.run(
-        [node_bin, str(runner_script), str(INDEX_HTML), str(APP_JS)],
+        [node_bin, str(runner_script), str(INDEX_HTML), *page_script_paths],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -3938,7 +4231,9 @@ def test_win_ui_fix_static_contracts(
     assert ".visual-sticky-bar" in tall_vp_block.group(1) and "top: 114px;" in tall_vp_block.group(1)
 
 
-def test_win_ui_fix_runtime_behavior_in_node_vm(tmp_path: Path) -> None:
+def test_win_ui_fix_runtime_behavior_in_node_vm(
+    tmp_path: Path, page_script_paths: list[str],
+) -> None:
     """Verify runtime behavior of WIN-UI-FIX items 1, 2, 4, 7, 8, and 9 in Node VM."""
     node_bin = shutil.which("node")
     if node_bin is None:
@@ -3950,7 +4245,6 @@ const vm = require("vm");
 const assert = require("assert");
 
 const htmlText = fs.readFileSync(process.argv[2], "utf8");
-const jsCode = fs.readFileSync(process.argv[3], "utf8");
 
 class ClassList {
   constructor() { this.set = new Set(); }
@@ -4222,7 +4516,7 @@ const sandbox = {
   URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
   fetch: async (url) => {
     if (url === "/api/health") {
-      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b2", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
+      return { ok: true, status: 200, json: async () => ({ version: "0.4.0b1", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
     }
     if (url === "/api/compare") {
       return { ok: true, status: 200, json: async () => reportPayload };
@@ -4233,7 +4527,7 @@ const sandbox = {
 };
 
 vm.createContext(sandbox);
-vm.runInContext(jsCode, sandbox);
+loadPageScripts(sandbox);
 
 (async () => {
   const flush = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
@@ -4374,9 +4668,9 @@ vm.runInContext(jsCode, sandbox);
 });
 """
     runner_script = tmp_path / "win_ui_fix_vm_runner.cjs"
-    runner_script.write_text(node_script, encoding="utf-8")
+    runner_script.write_text(VM_LOADER + node_script, encoding="utf-8")
     proc = subprocess.run(
-        [node_bin, str(runner_script), str(INDEX_HTML), str(APP_JS)],
+        [node_bin, str(runner_script), str(INDEX_HTML), *page_script_paths],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -4449,7 +4743,9 @@ def test_ui_r2_static_contracts(
     assert title_chg_rule is not None and "display: block;" in title_chg_rule.group(1)
 
 
-def test_ui_r2_runtime_behavior_in_node_vm(tmp_path: Path) -> None:
+def test_ui_r2_runtime_behavior_in_node_vm(
+    tmp_path: Path, page_script_paths: list[str],
+) -> None:
     """Verify UI-R2 runtime behavior (R2-1, R2-2, R2-3, R2-5) in Node VM."""
     node_bin = shutil.which("node")
     if node_bin is None:
@@ -4461,7 +4757,6 @@ const vm = require("vm");
 const assert = require("assert");
 
 const htmlText = fs.readFileSync(process.argv[2], "utf8");
-const jsCode = fs.readFileSync(process.argv[3], "utf8");
 
 class ClassList {
   constructor() { this.set = new Set(); }
@@ -4636,7 +4931,7 @@ const sandbox = {
   URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
   fetch: async (url) => {
     if (url === "/api/health") {
-      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b2", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
+      return { ok: true, status: 200, json: async () => ({ version: "0.4.0b1", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
     }
     if (url === "/api/compare") {
       return { ok: true, status: 200, json: async () => activeReport };
@@ -4647,7 +4942,7 @@ const sandbox = {
 };
 
 vm.createContext(sandbox);
-vm.runInContext(jsCode, sandbox);
+loadPageScripts(sandbox);
 
 (async () => {
   const flush = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
@@ -4857,9 +5152,9 @@ vm.runInContext(jsCode, sandbox);
 });
 """
     runner_script = tmp_path / "ui_r2_vm_runner.cjs"
-    runner_script.write_text(node_script, encoding="utf-8")
+    runner_script.write_text(VM_LOADER + node_script, encoding="utf-8")
     proc = subprocess.run(
-        [node_bin, str(runner_script), str(INDEX_HTML), str(APP_JS)],
+        [node_bin, str(runner_script), str(INDEX_HTML), *page_script_paths],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -4869,7 +5164,9 @@ vm.runInContext(jsCode, sandbox);
     assert "ALL_UI_R2_VM_TESTS_PASSED" in proc.stdout
 
 
-def test_signature_note_displays_alongside_normal_severity_in_node_vm(tmp_path: Path) -> None:
+def test_signature_note_displays_alongside_normal_severity_in_node_vm(
+    tmp_path: Path, page_script_paths: list[str],
+) -> None:
     """A signature note leaves the normal severity badge and insertion title in place."""
     node_bin = shutil.which("node")
     if node_bin is None:
@@ -4881,7 +5178,6 @@ const vm = require("vm");
 const assert = require("assert");
 
 const htmlText = fs.readFileSync(process.argv[2], "utf8");
-const jsCode = fs.readFileSync(process.argv[3], "utf8");
 
 class ClassList {
   constructor() { this.set = new Set(); }
@@ -5061,7 +5357,7 @@ const sandbox = {
   URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
   fetch: async (url) => {
     if (url === "/api/health") {
-      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b2", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
+      return { ok: true, status: 200, json: async () => ({ version: "0.4.0b1", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
     }
     if (url === "/api/compare") {
       return { ok: true, status: 200, json: async () => sigReport };
@@ -5072,7 +5368,7 @@ const sandbox = {
 };
 
 vm.createContext(sandbox);
-vm.runInContext(jsCode, sandbox);
+loadPageScripts(sandbox);
 
 (async () => {
   const flush = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
@@ -5104,9 +5400,9 @@ vm.runInContext(jsCode, sandbox);
 });
 """
     runner_script = tmp_path / "sig_ui_vm_runner.cjs"
-    runner_script.write_text(node_script, encoding="utf-8")
+    runner_script.write_text(VM_LOADER + node_script, encoding="utf-8")
     proc = subprocess.run(
-        [node_bin, str(runner_script), str(INDEX_HTML), str(APP_JS)],
+        [node_bin, str(runner_script), str(INDEX_HTML), *page_script_paths],
         capture_output=True,
         text=True,
         encoding="utf-8",

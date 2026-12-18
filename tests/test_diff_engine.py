@@ -30,6 +30,37 @@ _INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufef
 _WS_RE = re.compile(r"\s+")
 
 
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("Trang/ Page 1", (1, None)),
+        ("TRANG / PAGE 12/30", (12, 30)),
+        ("Trang/Page 2", (2, None)),
+        ("Trang/ Page 1 của phụ lục", None),
+        ("Phụ lục - Trang/ Page 1", None),
+        ("Page/Trang 1", (1, None)),
+        ("Page / Trang 2", (2, None)),
+        ("Page/Trang 2/5", (2, 5)),
+        ("Page / Trang 12 / 30", (12, 30)),
+        ("Page/Trang 3 of 10", (3, 10)),
+        ("PAGE / TRANG 4 of 12", (4, 12)),
+        ("Page / Trang 5 trên 15", (5, 15)),
+        ("Page/Trang 1 của phụ lục", None),
+        ("Phụ lục - Page / Trang 1", None),
+    ],
+)
+def test_parse_bilingual_page_number_line(line: str, expected: tuple[int, int | None] | None) -> None:
+    assert diff_engine._parse_page_number_line(line) == expected
+
+
+def test_page_number_line_re_stays_linear_on_adversarial_whitespace() -> None:
+    for prefix in ("Page", "Page /", "Page / Trang 1", "Trang", "Trang /"):
+        adversarial = prefix + " " * 25_000 + "X"
+        start = time.perf_counter()
+        assert diff_engine._parse_page_number_line(adversarial) is None
+        assert time.perf_counter() - start < 0.1
+
+
 def _normalize_content(text: str) -> str:
     """Mirror extractor normalized_text rules for test fixture construction."""
     nfkc = unicodedata.normalize("NFKC", text)
@@ -432,6 +463,123 @@ class TestWhitespaceReflowAndNormalization:
 
 
 class TestPageAlignment:
+    @pytest.mark.parametrize(
+        ("original_footer", "modified_footer", "expected_edit"),
+        [
+            ("Trang/ Page 2", "Trang/ Page 3", None),
+            ("Page/Trang 2", "Page/Trang 3", None),
+            ("Page / Trang 2/2", "Page / Trang 3/3", None),
+            ("Page / Trang 2 of 2", "Page / Trang 3 of 3", None),
+            ("Trang/ Page ２/2", "Trang/ Page ３/3", None),
+            ("Trang/ Page 2", "Trang/ Page 9", ("2", "9")),
+            ("Trang/ Page 9", "Trang/ Page 3", ("9", "3")),
+            ("Trang/ Page 2/2", "Trang/ Page 3/9", ("2/2", "3/9")),
+            ("Trang/ Page 2", "Trang/ Page 3\nAdded text", ("2", "3\nAdded text")),
+        ],
+    )
+    def test_filters_only_valid_pagination_on_shifted_pages(
+        self, original_footer: str, modified_footer: str, expected_edit: tuple[str, str] | None
+    ) -> None:
+        first = "The parties agree to the terms and definitions in this document."
+        inserted = "ANNEX: Independent inventory of purchased laboratory equipment."
+        body = "Payment is due within thirty calendar days after receipt of the invoice."
+        doc_a = _make_doc([first, f"{body}\n{original_footer}"])
+        doc_b = _make_doc([first, inserted, f"{body}\n{modified_footer}"])
+
+        result = compute_diff(doc_a, doc_b)
+
+        added, *paired_changes = result.changes
+        assert added.change_type == ChangeType.PAGE_ADDED
+        assert added.page_modified == 2
+        paired_page = result.page_diffs[-1]
+        assert (paired_page.page_original, paired_page.page_modified) == (2, 3)
+        assert paired_page.change_count == len(paired_changes)
+        assert [(c.original_text, c.modified_text) for c in paired_changes] == (
+            [] if expected_edit is None else [expected_edit]
+        )
+        _assert_token_reconstruction(result, doc_a, doc_b)
+
+    def test_preserves_body_reference_and_change_ids_after_filtering_pagination(self) -> None:
+        first = "The parties agree to the terms and definitions in this document."
+        inserted = "ANNEX: Independent inventory of purchased laboratory equipment."
+        body = "See Page {} for the payment schedule and invoicing instructions."
+        closing = "Either party may terminate the agreement with {} days of written notice."
+        doc_a = _make_doc([first, f"{body.format(2)}\nTrang/ Page 2", closing.format(30)])
+        doc_b = _make_doc([first, inserted, f"{body.format(3)}\nTrang/ Page 3", closing.format(60)])
+
+        result = compute_diff(doc_a, doc_b)
+
+        added, reference, notice = result.changes
+        assert added.change_type == ChangeType.PAGE_ADDED
+        assert (reference.page_original, reference.page_modified) == (2, 3)
+        assert (reference.original_text, reference.modified_text) == ("2", "3")
+        assert reference.context_before == "See Page "
+        assert (notice.page_original, notice.page_modified) == (3, 4)
+        assert (notice.original_text, notice.modified_text) == ("3", "6")
+        assert [c.id for c in result.changes] == ["chg-0001", "chg-0002", "chg-0004"]
+        _assert_token_reconstruction(result, doc_a, doc_b)
+
+    @pytest.mark.parametrize(
+        ("middle_orig", "middle_mod", "expected_edit"),
+        [
+            ("Page 2", "Page 3", ("2", "3")),
+            ("2", "3", ("2", "3")),
+        ],
+    )
+    def test_reports_standalone_middle_body_edit_on_shifted_pages(
+        self,
+        middle_orig: str,
+        middle_mod: str,
+        expected_edit: tuple[str, str],
+    ) -> None:
+        first = "The parties agree to the terms and definitions in this document."
+        inserted = "ANNEX: Independent inventory of purchased laboratory equipment."
+
+        def _make_body_page(middle_line: str, footer_page: int, total_pages: int) -> str:
+            return "\n".join(
+                [
+                    "ACME CORP - SUPPLY AGREEMENT",
+                    "Section 2. Delivery schedule and item quantities:",
+                    "",
+                    middle_line,
+                    "",
+                    "Payment is due within thirty calendar days after receipt.",
+                    f"Page / Trang {footer_page} of {total_pages}",
+                ]
+            )
+
+        doc_a = _make_doc([first, _make_body_page(middle_orig, 2, 2)])
+        doc_b = _make_doc([first, inserted, _make_body_page(middle_mod, 3, 3)])
+
+        result = compute_diff(doc_a, doc_b)
+
+        added, *paired_changes = result.changes
+        assert added.change_type == ChangeType.PAGE_ADDED
+        assert added.page_modified == 2
+        assert [(c.original_text, c.modified_text) for c in paired_changes] == [expected_edit]
+        assert (paired_changes[0].page_original, paired_changes[0].page_modified) == (2, 3)
+        paired_page = result.page_diffs[-1]
+        assert paired_page.change_count == 1
+        _assert_token_reconstruction(result, doc_a, doc_b)
+
+    def test_page_number_line_spans_restricted_to_header_footer_zones(self) -> None:
+        page = _make_page(
+            2,
+            "\n".join(
+                [
+                    "Page 2",
+                    "Header line 2",
+                    "Page 2",
+                    "2",
+                    "Body line 5",
+                    "Trang / Page 2 of 4",
+                ]
+            ),
+        )
+        spans = diff_engine._page_number_line_spans(page, total_pages=4)
+        matched_lines = [page.raw_text[start:end] for start, end in spans]
+        assert matched_lines == ["Page 2", "Trang / Page 2 of 4"]
+
     def test_inserted_middle_page_aligned_deterministically(self) -> None:
         p1 = "Trang 1: Thông tin các bên ký kết hợp đồng cung cấp dịch vụ kỹ thuật số."
         p2 = "Trang 2: Điều khoản thanh toán, nghiệm thu và bảo hành thiết bị trong 24 tháng."
@@ -830,13 +978,14 @@ class TestStreamVsPdfDiffDocxAndFontDrift:
         assert result.similarity.normalized_similarity == 100.0
         _assert_stream_invariants(result, doc_word, doc_pdf)
 
-    def test_docx_vs_pdf_bare_sequential_page_numbers_deduplicated(self) -> None:
+    @pytest.mark.parametrize("footer", ["{page}", "Trang/ Page {page}"])
+    def test_docx_vs_pdf_sequential_page_numbers_deduplicated(self, footer: str) -> None:
         word_body = "Trang đầu hợp đồng.\nTrang giữa hợp đồng.\nTrang cuối hợp đồng."
         doc_word = _make_docx_doc(word_body, headers_footers=[])
         pdf_pages = [
-            "Trang đầu hợp đồng.\n1",
-            "Trang giữa hợp đồng.\n2",
-            "Trang cuối hợp đồng.\n3",
+            f"Trang đầu hợp đồng.\n{footer.format(page=1)}",
+            f"Trang giữa hợp đồng.\n{footer.format(page=2)}",
+            f"Trang cuối hợp đồng.\n{footer.format(page=3)}",
         ]
         doc_pdf = _make_doc(pdf_pages, filename="returned.pdf")
 
@@ -1052,15 +1201,16 @@ class TestStreamVsPdfDiffDocxAndFontDrift:
         assert chg.modified_text == "8"
         _assert_stream_invariants(result, converted_pdf, returned_pdf)
 
-    def test_font_drift_guard_1_vs_2_pages_deduplicates_shared_header_footer(self) -> None:
+    @pytest.mark.parametrize("label", ["Trang", "Trang/ Page"])
+    def test_font_drift_guard_1_vs_2_pages_deduplicates_shared_header_footer(self, label: str) -> None:
         converted_pdf = _make_doc(
-            ["CÔNG TY ABC\nĐiều 1. Nội dung A.\nĐiều 2. Nội dung B.\nTrang 1/1"],
+            [f"CÔNG TY ABC\nĐiều 1. Nội dung A.\nĐiều 2. Nội dung B.\n{label} 1/1"],
             filename="converted.pdf",
         )
         returned_pdf = _make_doc(
             [
-                "CÔNG TY ABC\nĐiều 1. Nội dung A.\nTrang 1/2",
-                "CÔNG TY ABC\nĐiều 2. Nội dung B.\nTrang 2/2",
+                f"CÔNG TY ABC\nĐiều 1. Nội dung A.\n{label} 1/2",
+                f"CÔNG TY ABC\nĐiều 2. Nội dung B.\n{label} 2/2",
             ],
             filename="returned.pdf",
         )

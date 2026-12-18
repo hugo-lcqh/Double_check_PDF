@@ -37,7 +37,7 @@ from pdf_checker.models import (
 
 
 def test_package_version() -> None:
-    assert pdf_checker.__version__ == "0.3.0b2"
+    assert pdf_checker.__version__ == "0.4.0b1"
 
 
 def test_enum_values_match_spec() -> None:

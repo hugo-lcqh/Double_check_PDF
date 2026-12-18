@@ -5,13 +5,14 @@ from __future__ import annotations
 import difflib
 import re
 import unicodedata
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 from typing import TypeVar
 
 from pydantic import BaseModel, Field
 
+from pdf_checker.clause_locator import ClauseLocator, set_change_heading
 from pdf_checker.models import (
     ChangeType,
     DiffChange,
@@ -66,7 +67,8 @@ _STREAM_TRIGRAM_GAP_MIN: int = 64
 _PAGE_NUMBER_LINE_RE = re.compile(
     r"^(?:"
     r"(?:[-–—|•·]\s*)?(?P<bare>\d{1,4})(?:\s*[-–—|•·])?"
-    r"|(?:trang|page|p\.)\s*(?P<labeled>\d{1,4})(?:\s*(?:/|of|trên)\s*(?P<labeled_total>\d{1,4}))?"
+    r"|(?:trang(?:\s*/\s*page)?|page(?:\s*/\s*trang)?|p\.)\s*(?P<labeled>\d{1,4})"
+    r"(?:\s*(?:/|of|trên)\s*(?P<labeled_total>\d{1,4}))?"
     r"|(?P<frac>\d{1,4})\s*(?:/|of|trên)\s*(?P<frac_total>\d{1,4})"
     r")$",
     re.IGNORECASE | re.UNICODE,
@@ -1018,6 +1020,34 @@ def _matches_page_number_line(norm_line: str, expected_page: int, total_pages: i
     return total is None or total == total_pages
 
 
+def _page_number_line_spans(page: ExtractedPage, total_pages: int) -> list[tuple[int, int]]:
+    """Locate standalone page numbers in header/footer zones, excluding line terminators."""
+    lines = page.raw_text.splitlines(keepends=True)
+    if not lines:
+        return []
+    page_num_zone: set[int] = set()
+    for from_end in (False, True):
+        zone = _zone_nonempty_indices(lines, _HEADER_FOOTER_ZONE_LINES, from_end=from_end)
+        page_num_zone.update(
+            zone[-_PAGE_NUM_ZONE_LINES:] if from_end else zone[:_PAGE_NUM_ZONE_LINES]
+        )
+
+    spans: list[tuple[int, int]] = []
+    offset = 0
+    for idx, line in enumerate(lines):
+        if idx in page_num_zone and _matches_page_number_line(
+            _normalize_content(line), page.page_num, total_pages
+        ):
+            spans.append((offset, offset + len(line.splitlines()[0])))
+        offset += len(line)
+    return spans
+
+
+def _in_page_number_line(spans: list[tuple[int, int]], offset: int, text: str) -> bool:
+    index = bisect_right(spans, offset, key=lambda span: span[0]) - 1
+    return index >= 0 and offset + len(text) <= spans[index][1]
+
+
 def _header_footer_skeleton(
     norm_line: str,
     page_num: int | None = None,
@@ -1915,6 +1945,18 @@ def _stream_change_details(
     }
     referenced: dict[_Opcode, tuple[int, int | None]] = {}
     changes: list[DiffChange] = []
+    clause_indexes = None
+    if any(opcode[0] != "equal" for opcode in char_opcodes):
+        original_starts = () if word_text else (
+            (start, page.page_num) for (start, _), page in zip(orig_spans, doc_a.pages, strict=True)
+        )
+        modified_starts = (
+            (start, page.page_num) for (start, _), page in zip(mod_spans, doc_b.pages, strict=True)
+        )
+        clause_indexes = (
+            ClauseLocator([(None, original)], page_starts=original_starts),
+            ClauseLocator([(None, modified)], page_starts=modified_starts),
+        )
     for slot_index, ops in enumerate(page_opcodes):
         page_diff = page_diffs[slot_index] if page_diffs else None
         groups = _group_chunk_opcodes(ops, original, isolated)
@@ -1941,6 +1983,8 @@ def _stream_change_details(
                 page_modified=page_diff.page_modified if page_diff is not None else None,
                 change_id=f"chg-{len(changes) + 1:04d}",
             )
+            if clause_indexes is not None:
+                set_change_heading(change, *clause_indexes, stream=True)
             change.char_offset_original = max(0, change.char_offset_original - orig_base)
             if page_diff is not None:
                 change.char_offset_modified = max(0, change.char_offset_modified - mod_spans[slot_index][0])
@@ -2230,6 +2274,7 @@ def compute_diff(
     resolved_alignments: list[PageAlignment] = []
     page_diffs: list[PageDiffSummary] = []
     all_changes: list[DiffChange] = []
+    change_seq = 0
 
     total_orig_strict_chars = sum(len(page.raw_text) for page in pages_a)
     total_mod_strict_chars = sum(len(page.raw_text) for page in pages_b)
@@ -2306,9 +2351,25 @@ def compute_diff(
                 all_strict_matched = False
                 page_changes, inline_tokens, matched_strict, del_chars, ins_chars = (
                     _diff_modified_page(
-                        page_a, page_b, start_change_seq=len(all_changes), budget=page_budget
+                        page_a, page_b, start_change_seq=change_seq, budget=page_budget
                     )
                 )
+                # Reserve IDs for all raw changes so filtering cannot shift later IDs.
+                change_seq += len(page_changes)
+                if page_changes:
+                    spans_a = _page_number_line_spans(page_a, doc_a.page_count)
+                    spans_b = _page_number_line_spans(page_b, doc_b.page_count)
+                    page_changes = [
+                        change for change in page_changes
+                        if not (
+                            _in_page_number_line(
+                                spans_a, change.char_offset_original, change.original_text
+                            )
+                            and _in_page_number_line(
+                                spans_b, change.char_offset_modified, change.modified_text
+                            )
+                        )
+                    ]
                 all_changes.extend(page_changes)
                 total_matched_strict_chars += matched_strict
                 total_deleted_chars += del_chars
@@ -2382,10 +2443,10 @@ def compute_diff(
                 if page_a.raw_text
                 else []
             )
-            seq = len(all_changes) + 1
+            change_seq += 1
             all_changes.append(
                 DiffChange(
-                    id=f"chg-{seq:04d}",
+                    id=f"chg-{change_seq:04d}",
                     page_original=page_a.page_num,
                     page_modified=None,
                     change_type=ChangeType.PAGE_REMOVED,
@@ -2439,10 +2500,10 @@ def compute_diff(
                 if page_b.raw_text
                 else []
             )
-            seq = len(all_changes) + 1
+            change_seq += 1
             all_changes.append(
                 DiffChange(
-                    id=f"chg-{seq:04d}",
+                    id=f"chg-{change_seq:04d}",
                     page_original=None,
                     page_modified=page_b.page_num,
                     change_type=ChangeType.PAGE_ADDED,
@@ -2518,6 +2579,11 @@ def compute_diff(
         for alignment in resolved_alignments:
             alignment.incomplete = True
 
+    if all_changes:
+        original_clauses = ClauseLocator((page.page_num, page.raw_text) for page in pages_a)
+        modified_clauses = ClauseLocator((page.page_num, page.raw_text) for page in pages_b)
+        for change in all_changes:
+            set_change_heading(change, original_clauses, modified_clauses)
     if not warnings:
         note_signature_changes(all_changes)
     return DiffResult(

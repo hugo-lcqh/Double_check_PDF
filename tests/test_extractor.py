@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 from stat import S_IMODE
@@ -37,6 +38,13 @@ class TestTextNormalization:
         assert "\u200b" in result
         assert "\ufeff" in result
         assert "\u202e" in result
+
+    def test_normalize_strict_text_composes_decomposed_vietnamese(self) -> None:
+        # "được quy định tại Hợp đồng này" typed as decomposed Unicode (Unikey "tổ hợp").
+        nfc = "được quy định tại Hợp đồng này"
+        nfd = unicodedata.normalize("NFD", nfc)
+        assert nfd != nfc
+        assert normalize_strict_text(nfd) == nfc
 
     def test_normalize_strict_text_empty_string(self) -> None:
         assert normalize_strict_text("") == ""
