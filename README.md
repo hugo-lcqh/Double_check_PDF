@@ -25,7 +25,7 @@
 </p>
 
 > **Phát hành thử nghiệm `v0.3.0-beta.2` (Pre-release) cho Windows 10/11 (x64):**
-> [**⬇️ Tải `DoubleCheckPDF-Setup.exe` (~65,4 MB)**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2) · [**📦 Tải `DoubleCheckPDF-Windows-Portable.zip` (~87,8 MB)**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2) · [**🔐 `SHA256SUMS.txt`**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2)
+> [**⬇️ Tải `DoubleCheckPDF-Setup.exe` (~65,3 MB)**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2) · [**📦 Tải `DoubleCheckPDF-Windows-Portable.zip` (~87,8 MB)**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2) · [**🔐 `SHA256SUMS.txt`**](https://github.com/hugo-lcqh/Double_check_PDF/releases/tag/v0.3.0-beta.2)
 > <sub>Gộp sẵn Python runtime &amp; Tesseract OCR (<code>vie+eng</code>), không cần cài Python hay quyền Admin. Bản ổn định trước đó (<code>v0.2.0</code> / <code>v0.1.0</code>) xem tại <a href="https://github.com/hugo-lcqh/Double_check_PDF/releases">GitHub Releases</a>.</sub>
 
 </div>
@@ -37,7 +37,7 @@
 <a id="co-gi-moi"></a>
 ## 🆕 Có gì mới trong `v0.3.0-beta.2` &amp; Đợt 1 Report Clarity
 
-Bản `v0.3.0-beta.2` kết hợp toàn bộ nâng cấp từ `v0.2.0`, Đợt 1 **Report Clarity** và bản vá giao diện Windows (`WIN-UI-FIX`), giúp rà soát hợp đồng nhanh hơn, ít nhiễu hơn và chuẩn xác trên cả màn hình laptop phổ thông:
+Bản `v0.3.0-beta.2` kết hợp toàn bộ nâng cấp từ `v0.2.0`, Đợt 1 **Report Clarity** và bản vá giao diện Windows (`WIN-UI-FIX`), giúp rà soát hợp đồng nhanh hơn, ít nhiễu hơn và chuẩn xác trên cả màn hình laptop phổ thông. Riêng `beta.2` thay thế `v0.3.0-beta` (đã gỡ): văn bản giống khung chữ ký số chỉ được gắn ghi chú, **không bao giờ làm giảm mức cảnh báo**, để ô chữ ký giả không thể che giấu thay đổi MST, số tài khoản hay số tiền:
 
 <table>
   <tr>
@@ -223,7 +223,7 @@ Mã nguồn hiện có đúng **3 verdict**: `SAFE_EXACT_MATCH`, `REVIEW_REQUIRE
 
 | Chế độ (`comparison_mode`) | Khi nào kích hoạt & Cơ chế xử lý | `HIGH_RISK_ALERT` | `REVIEW_REQUIRED` | `SAFE_EXACT_MATCH` |
 | --- | --- | --- | --- | --- |
-| **`pdf_vs_pdf`** | Cả 2 file đầu vào đều là `.pdf`. So sánh ký tự, cấu trúc liên kết, văn bản khung chữ ký số, chữ ẩn & từng pixel RGB | Có thay đổi/bất thường `critical` hoặc `high`, lệch số trang, hoặc thay đổi liên kết PDF (`link_changes`) | Chưa thuộc mức trên: có thay đổi/bất thường `medium`/`low`, Strict/Normalized chưa khớp, khác ảnh/kích thước, dùng OCR, hoặc kiểm tra chưa hoàn tất | Strict & Normalized khớp 100%, cùng số trang/kích thước, từng pixel RGB khớp tại DPI kiểm tra, 0 thay đổi/bất thường, không OCR, mọi kiểm tra hoàn tất |
+| **`pdf_vs_pdf`** | Cả 2 file đầu vào đều là `.pdf`. So sánh ký tự, cấu trúc liên kết, chữ ẩn & từng pixel RGB (văn bản giống khung chữ ký số chỉ được gắn ghi chú) | Có thay đổi/bất thường `critical` hoặc `high`, lệch số trang, hoặc thay đổi liên kết PDF (`link_changes`) | Chưa thuộc mức trên: có thay đổi/bất thường `medium`/`low`, Strict/Normalized chưa khớp, khác ảnh/kích thước, dùng OCR, hoặc kiểm tra chưa hoàn tất | Strict & Normalized khớp 100%, cùng số trang/kích thước, từng pixel RGB khớp tại DPI kiểm tra, 0 thay đổi/bất thường, không OCR, mọi kiểm tra hoàn tất |
 | **`docx_via_pdf`** *(Tầng 1)* | Ô A là `.docx`, `docx_mode=auto`, OOXML an toàn để chuyển đổi và máy có **MS Word COM** hoặc **LibreOffice** (`soffice --headless`). Quét pháp y `.docx` XML ở Pha 1, chuyển Word → PDF ở subprocess ngoài `PdfWorker` (timeout `45s`), chạy đủ pipeline `PDF ↔ PDF` và hợp nhất kết quả | Có thay đổi/bất thường `critical`/`high` (gồm cả từ `.docx` XML như `w:vanish`, Track Changes), lệch số trang thực sự (ngoài Font Drift Guard), hoặc thay đổi liên kết PDF/URI ngoài | Chưa thuộc mức trên: có thay đổi/bất thường `medium`/`low`, Strict/Normalized chưa khớp, khác ảnh/kích thước, dùng OCR, nội dung tương tác chưa xác minh, hoặc kích hoạt **Font Drift Guard** (lệch số trang do font khi dựng Word→PDF nhưng chuẩn hóa khớp `>= 90%`, không chèn/xóa khối lớn) | Strict & Normalized khớp 100%, cùng số trang/kích thước, từng pixel RGB khớp tại DPI kiểm tra, 0 thay đổi/bất thường từ cả `.docx` XML và PDF, không OCR, mọi kiểm tra hoàn tất |
 | **`docx_vs_pdf`** *(Tầng 2)* | Ô A là `.docx` và `docx_mode=text_only`, không có Word/LibreOffice, OOXML không an toàn để mở bằng bộ chuyển đổi, hoặc chuyển đổi Tầng 1 lỗi/quá hạn. Parser OOXML thuần Python (`zipfile` + `xml.etree.ElementTree`) trích xuất theo thứ tự đọc, khử lặp header/footer, ánh xạ trang PDF trả về và dựng ảnh xem trước (`preview_only`) | Có thay đổi/bất thường `critical`/`high` hoặc thay đổi liên kết ngoài (URI) / hành động ngoài (`Launch`/`GoToR`). Không sinh lỗi giả `PAGE_ADDED`/`PAGE_REMOVED` (`original_page_count=0`, `page_count_diff=0`) | Mọi trường hợp còn lại (kể cả khi văn bản khớp 100%). Đánh dấu `visual_diff_applicable=False` (`visual_status="skipped_docx_source"`), không báo thiếu visual là lỗi | **Không bao giờ cấp** vì chưa đối chiếu pixel 1:1 với bản Word gốc (cần xem nhanh ảnh PDF trả về để kiểm tra chữ ký, con dấu) |
 
