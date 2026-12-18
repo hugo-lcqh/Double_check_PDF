@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Sequence, Set
 
 from pdf_checker.diff_engine import CONTEXT_CHARS, _append_token, _group_chunk_opcodes, _match_opcodes
-from pdf_checker.models import ChangeType, DiffChange, DiffToken, DiffTokenOp, RiskLevel, WorkBudget
+from pdf_checker.models import (
+    SIGNATURE_APPEARANCE_NOTE, ChangeType, DiffChange, DiffToken, DiffTokenOp, RiskLevel, WorkBudget,
+)
 from pdf_checker.risk_analyzer import RISK_SEVERITY_ORDER, _collapse_spaces, classify_change
 
 MIN_MOVED_CHARS = 40
@@ -90,6 +92,7 @@ def _edited_regions(
             "context_after": before[a2:a2 + CONTEXT_CHARS],
             "deleted_chars": a2 - a1,
             "inserted_chars": b2 - b1,
+            "risk_reasons": [],
         })
         risks.append(classify_change(edit))
     return risks
@@ -122,6 +125,10 @@ def _build_move(
         for code, reason in zip(change.risk_codes, change.risk_reasons, strict=True):
             reasons.setdefault(code, reason)
 
+    risk_reasons = list(reasons.values())
+    if SIGNATURE_APPEARANCE_NOTE in source.risk_reasons or SIGNATURE_APPEARANCE_NOTE in target.risk_reasons:
+        risk_reasons.append(SIGNATURE_APPEARANCE_NOTE)
+
     return source.model_copy(update={
         "change_type": ChangeType.MOVED,
         "modified_text": raw_after,
@@ -131,7 +138,7 @@ def _build_move(
         "tokens": tokens,
         "risk_level": risks[0].risk_level if risks else RiskLevel.LOW,
         "risk_codes": list(reasons),
-        "risk_reasons": list(reasons.values()),
+        "risk_reasons": risk_reasons,
     })
 
 

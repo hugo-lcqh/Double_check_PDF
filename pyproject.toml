@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "double-check-pdf"
-version = "0.3.0b1"
+version = "0.3.0b2"
 description = "100% local PDF contract diff, hidden text & risk checker"
 requires-python = ">=3.13"
 dependencies = [

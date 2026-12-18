@@ -1365,11 +1365,14 @@ class TestRealWorldContractExtractionFixes:
             doc.xref_set_key(bm2, "A", f"<< /S /GoTo /D [{p2_xref} 0 R /Fit] >>")
 
             # Add a standard static digital signature widget (/FT /Sig) + /AcroForm.
+            appearance = doc.get_new_xref()
+            doc.update_object(appearance, "<< /Type /XObject /Subtype /Form /BBox [0 0 125 60] >>")
+            doc.update_stream(appearance, b"q Q")
             sig_xref = doc.get_new_xref()
             doc.update_object(
                 sig_xref,
                 f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature_0) "
-                f"/Rect [15 200 140 260] /F 132 /P {p2_xref} 0 R >>",
+                f"/Rect [15 200 140 260] /F 132 /P {p2_xref} 0 R /AP << /N {appearance} 0 R >> >>",
             )
             doc.xref_set_key(p2_xref, "Annots", f"[{sig_xref} 0 R]")
             acro_xref = doc.get_new_xref()
@@ -1385,6 +1388,55 @@ class TestRealWorldContractExtractionFixes:
         assert report.metadata.checks.unverified_interactive_content == []
         assert report.metadata.incomplete is False
         assert report.verdict is Verdict.SAFE_EXACT_MATCH
+
+    @pytest.mark.parametrize(("appearance_dict", "extra"), [
+        ("", "/F 4"),
+        ("/AP << /N << >> >>", "/F 4"),
+        ("/AP << /N << /On {stream} 0 R >> >>", "/F 4"),
+        ("/AP << /N {stream} 0 R /D {stream} 0 R >>", "/F 4"),
+        ("/AP << /N {stream} 0 R /R {stream} 0 R >>", "/F 4"),
+        ("/AP << /N {stream} 0 R /Other {stream} 0 R >>", "/F 4"),
+        ("/AP << /N {stream} 0 R >>", "/F 4 /AS /On"),
+        ("/AP << /N {stream} 0 R >>", "/F 4 /AS null"),
+        ("/AP << /N {stream} 0 R >>", ""),
+        ("/AP << /N {stream} 0 R >>", "/F 0"),
+        ("/AP << /N {stream} 0 R >>", "/F (4)"),
+        ("/AP << /N {stream} 0 R >>", "/F 5"),
+        ("/AP << /N {stream} 0 R >>", "/F 6"),
+        ("/AP << /N {stream} 0 R >>", "/F 36"),
+        ("/AP << /N {stream} 0 R >>", "/F 260"),
+    ], ids=[
+        "missing-ap", "non-stream-n", "n-state-dict", "down-appearance", "rollover-appearance", "extra-ap-key",
+        "appearance-state", "null-appearance-state", "missing-flags", "no-print", "non-integer-flags",
+        "invisible", "hidden", "no-view", "toggle-no-view",
+    ])
+    def test_signature_widget_without_static_print_appearance_requires_review(
+        self, appearance_dict: str, extra: str,
+    ) -> None:
+        from pdf_checker.models import Verdict
+        from pdf_checker.service import ComparisonService
+
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=300, height=300)
+            page.insert_text((15, 30), "Hop dong co chu ky so.")
+            appearance = doc.get_new_xref()
+            doc.update_object(appearance, "<< /Type /XObject /Subtype /Form /BBox [0 0 125 60] >>")
+            doc.update_stream(appearance, b"q Q")
+            signature = doc.get_new_xref()
+            doc.update_object(
+                signature,
+                f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature_0) "
+                f"/Rect [15 200 140 260] /P {page.xref} 0 R {appearance_dict.format(stream=appearance)} {extra} >>",
+            )
+            doc.xref_set_key(page.xref, "Annots", f"[{signature} 0 R]")
+            doc.xref_set_key(doc.pdf_catalog(), "AcroForm", f"<< /Fields [{signature} 0 R] >>")
+            data = doc.tobytes()
+
+        extracted = extract_document(data, ocr_mode="off")
+        assert extracted.link_inspection_complete
+        assert "Form widgets" in extracted.interactive_content
+        report = ComparisonService().compare_bytes(data, data, ocr_mode="off", visual_dpi=72)
+        assert report.verdict is Verdict.REVIEW_REQUIRED
 
     @pytest.mark.parametrize(
         "variant",
@@ -1411,10 +1463,13 @@ class TestRealWorldContractExtractionFixes:
                 extra = ""
                 ft = "/Sig"
 
+            appearance = doc.get_new_xref()
+            doc.update_object(appearance, "<< /Type /XObject /Subtype /Form /BBox [0 0 125 60] >>")
+            doc.update_stream(appearance, b"q Q")
             doc.update_object(
                 sig_xref,
                 f"<< /Type /Annot /Subtype /Widget /FT {ft} /T (Field_0) "
-                f"/Rect [15 200 140 260] /F 4 /P {page.xref} 0 R {extra} >>",
+                f"/Rect [15 200 140 260] /F 4 /P {page.xref} 0 R /AP << /N {appearance} 0 R >> {extra} >>",
             )
             doc.xref_set_key(page.xref, "Annots", f"[{sig_xref} 0 R]")
             acro_xref = doc.get_new_xref()

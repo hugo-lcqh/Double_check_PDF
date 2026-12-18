@@ -5,7 +5,7 @@ import pytest
 from pdf_checker import moved_blocks
 from pdf_checker.diff_engine import compute_diff
 from pdf_checker.models import (
-    ChangeType, DiffChange, DiffTokenOp, ExtractedDocument, ExtractedPage,
+    SIGNATURE_APPEARANCE_NOTE, ChangeType, DiffChange, DiffTokenOp, ExtractedDocument, ExtractedPage,
     ExtractionMethod, RiskLevel, WorkBudget,
 )
 from pdf_checker.moved_blocks import merge_moved_blocks
@@ -148,6 +148,18 @@ def test_runs_risk_classification_on_edits(before: str, after: str, code: str, r
     assert "".join(t.text for t in move.tokens if t.op == DiffTokenOp.DELETE).strip() == removed
     assert "".join(t.text for t in move.tokens if t.op == DiffTokenOp.INSERT) == added
     _assert_raw_tokens(move)
+
+
+@pytest.mark.parametrize("after", ["100,000", "900,000"])
+def test_move_preserves_signature_note_alongside_edit_risk(after: str) -> None:
+    prefix = "Digitally signed by ACME. The parties agree to pay "
+    delete, insert = _pair(f"{prefix}100,000 USD on the due date.", f"{prefix}{after} USD on the due date.")
+    baseline, = merge_moved_blocks([delete, insert])
+    insert.risk_reasons.append(SIGNATURE_APPEARANCE_NOTE)
+    move, = merge_moved_blocks([delete, insert])
+    assert move.change_type is ChangeType.MOVED
+    assert move.risk_reasons == [*baseline.risk_reasons, SIGNATURE_APPEARANCE_NOTE]
+    assert move.model_dump(exclude={"risk_reasons"}) == baseline.model_dump(exclude={"risk_reasons"})
 
 
 @pytest.mark.parametrize("invisible", ["\u200b", "\u202e", "\u00ad"])

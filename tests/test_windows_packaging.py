@@ -7,8 +7,12 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from pdf_checker import __version__ as PACKAGE_VERSION
+from pdf_checker.docx_converter import DocxConverterInfo
 from pdf_checker.launcher import APP_MUTEX_NAME
+from pdf_checker.models import ComparisonMetadata, DocxConverterEngine
 
 REPO_ROOT: Path = Path(__file__).resolve().parents[1]
 WINDOWS_PACKAGING_DIR: Path = REPO_ROOT / "packaging" / "windows"
@@ -381,7 +385,7 @@ def test_installer_iss_encoding_and_version_sync() -> None:
 
     defines, sections = _parse_inno_setup(INSTALLER_ISS_PATH)
     assert defines["MyAppName"] == "Double Check PDF"
-    assert defines["MyAppVersion"] == re.sub(r"b\d+$", "-beta", PACKAGE_VERSION)
+    assert defines["MyAppVersion"] == re.sub(r"b(\d+)$", r"-beta.\1", PACKAGE_VERSION)
     assert defines["MyAppExeName"] == "DoubleCheckPDF.exe"
     assert defines["MyCliExeName"] == "pdfcheck.exe"
     assert defines["MyDistDir"].endswith(r"dist\DoubleCheckPDF")
@@ -421,7 +425,7 @@ def test_installer_iss_per_user_and_upgrade_safety_directives() -> None:
     assert setup["SolidCompression"] == "yes"
     assert setup["WizardStyle"] == "modern"
     assert _expand_iss_macros(setup["SetupIconFile"], defines).endswith("double_check_pdf.ico")
-    assert _expand_iss_macros(setup["AppVersion"], defines) == re.sub(r"b\d+$", "-beta", PACKAGE_VERSION)
+    assert _expand_iss_macros(setup["AppVersion"], defines) == re.sub(r"b(\d+)$", r"-beta.\1", PACKAGE_VERSION)
     numeric_version = re.sub(r"b\d+$", "", PACKAGE_VERSION) + ".0"
     assert _expand_iss_macros(setup["VersionInfoVersion"], defines) == numeric_version
 
@@ -539,6 +543,45 @@ def test_build_windows_ps1_security_and_fail_closed_defaults() -> None:
     assert extracted_smoke.document.source_format == "docx"
     assert len(extracted_smoke.document.pages) == 1
     assert "Service contract" in extracted_smoke.document.pages[0].raw_text
+
+
+@pytest.mark.parametrize(
+    ("detected_engine", "report_engine", "valid"),
+    [
+        (None, None, True),
+        ("ms_word", "ms_word", True),
+        ("libreoffice", "libreoffice", True),
+        ("ms_word", None, True),
+        (None, "ms_word", False),
+        ("libreoffice", "ms_word", False),
+    ],
+)
+def test_docx_smoke_validates_results_for_detected_converter(
+    detected_engine: DocxConverterEngine | None, report_engine: DocxConverterEngine | None, valid: bool,
+) -> None:
+    _, scripts = _strip_powershell_comments_and_strings(BUILD_WINDOWS_PS1_PATH.read_text(encoding="ascii"))
+    validator, = [
+        node for script in scripts for node in ast.parse(script).body
+        if isinstance(node, ast.FunctionDef) and node.name == "validate_auto_docx_result"
+    ]
+    namespace = {}
+    exec(compile(ast.Module(body=[validator], type_ignores=[]), str(BUILD_WINDOWS_PS1_PATH), "exec"), namespace)
+    validate = namespace[validator.name]
+    converter = DocxConverterInfo(detected_engine is not None, detected_engine, None)
+    metadata = ComparisonMetadata(
+        compared_at="2026-12-18T00:00:00Z",
+        original_filename="original.docx", modified_filename="modified.pdf",
+        original_page_count=1, modified_page_count=1, page_count_diff=0,
+        ocr_mode="off", ocr_lang="eng", original_format="docx",
+        comparison_mode="docx_via_pdf" if report_engine else "docx_vs_pdf",
+        docx_converter_engine=report_engine,
+        checks={"visual_status": "completed" if report_engine else "skipped_docx_source"},
+    )
+    if valid:
+        validate(metadata, converter)
+    else:
+        with pytest.raises(SystemExit, match="Unexpected auto DOCX result"):
+            validate(metadata, converter)
 
 
 def test_build_windows_ps1_pipeline_order_and_smoke_test_invariants() -> None:

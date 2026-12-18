@@ -14,7 +14,7 @@
   #define MyAppName "Double Check PDF"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.0-beta"
+  #define MyAppVersion "0.3.0-beta.2"
 #endif
 #ifndef MyAppVersionNumeric
   #define MyAppVersionNumeric "0.3.0.0"

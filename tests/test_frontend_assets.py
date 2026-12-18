@@ -1129,7 +1129,7 @@ const sandbox = {
         ok: true,
         status: 200,
         json: async () => ({
-          version: "0.3.0b1",
+          version: "0.3.0b2",
           tesseract_available: true,
           tesseract_languages: ["eng", "vie"],
           docx_converter_available: true,
@@ -1299,7 +1299,7 @@ function makeBaseReport(overrides) {
     ],
   });
   await runWithReport(fontDriftNullReport, "orig.docx");
-  assert.strictEqual(elementsById.get("footer-version").textContent, "Phiên bản v0.3.0-beta");
+  assert.strictEqual(elementsById.get("footer-version").textContent, "Phiên bản v0.3.0-beta.2");
   const pageFilter = elementsById.get("filter-change-page");
   pageFilter.value = "1";
   pageFilter.dispatchEvent({ type: "change" });
@@ -2900,7 +2900,7 @@ let healthHandler = async () => ({
   ok: true,
   status: 200,
   json: async () => ({
-    version: "0.3.0b1",
+    version: "0.3.0b2",
     tesseract_available: true,
     tesseract_languages: ["fra", "deu", "vie", "jpn", "eng", "chi_sim"],
     docx_converter_available: true,
@@ -3093,7 +3093,7 @@ function selectFiles(origFile, modFile) {
   assert.strictEqual(vOffline.get("health-text").textContent, "Không kết nối được API cục bộ (/api/health)");
   assert.strictEqual(vOffline.get("health-pill").classList.contains("status-pill-error"), true);
   assert.strictEqual(vOffline.get("docx-converter-text").textContent, "Word → PDF: chưa kết nối");
-  assert.strictEqual(vOffline.get("footer-version").textContent, "Phiên bản v0.3.0-beta");
+  assert.strictEqual(vOffline.get("footer-version").textContent, "Phiên bản v0.3.0-beta.2");
 
   // === B. Client-Side Upload Validation, Swap, Clear, Reset ===
   const origInput = elementsById.get("input-original");
@@ -4222,7 +4222,7 @@ const sandbox = {
   URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
   fetch: async (url) => {
     if (url === "/api/health") {
-      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b1", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
+      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b2", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
     }
     if (url === "/api/compare") {
       return { ok: true, status: 200, json: async () => reportPayload };
@@ -4636,7 +4636,7 @@ const sandbox = {
   URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
   fetch: async (url) => {
     if (url === "/api/health") {
-      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b1", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
+      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b2", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
     }
     if (url === "/api/compare") {
       return { ok: true, status: 200, json: async () => activeReport };
@@ -4869,8 +4869,8 @@ vm.runInContext(jsCode, sandbox);
     assert "ALL_UI_R2_VM_TESTS_PASSED" in proc.stdout
 
 
-def test_signature_added_card_matches_detail_title_in_node_vm(tmp_path: Path) -> None:
-    """Verify signature_added master item title matches formatChangeTitle in app.js."""
+def test_signature_note_displays_alongside_normal_severity_in_node_vm(tmp_path: Path) -> None:
+    """A signature note leaves the normal severity badge and insertion title in place."""
     node_bin = shutil.which("node")
     if node_bin is None:
         pytest.skip("node executable not installed in environment")
@@ -5017,9 +5017,9 @@ const mockDocument = {
 };
 
 const sigReport = {
-  verdict: "REVIEW_REQUIRED",
-  verdict_label: "CẦN RÀ SOÁT",
-  verdict_summary: "Có chữ ký số được thêm vào.",
+  verdict: "HIGH_RISK_ALERT",
+  verdict_label: "RỦI RO CAO",
+  verdict_summary: "Thay đổi thông tin MST.",
   metadata: {
     compared_at: "2026-12-17T06:00:00Z", original_filename: "a.docx", modified_filename: "b.pdf",
     original_page_count: 0, modified_page_count: 1, page_count_diff: 0,
@@ -5034,18 +5034,18 @@ const sigReport = {
     },
   },
   similarity: { strict_similarity: 92, normalized_similarity: 95, strict_exact_match: false, normalized_exact_match: false, original_char_count: 100, modified_char_count: 180, total_deleted_chars: 0, total_inserted_chars: 80 },
-  risk_summary: { critical: 0, high: 0, medium: 0, low: 1, anomaly_count: 0, total_changes: 1 },
+  risk_summary: { critical: 1, high: 0, medium: 0, low: 0, anomaly_count: 0, total_changes: 1 },
   page_diffs: [
     { slot_index: 0, page_original: null, page_modified: 7, status: "modified", strict_similarity: 92, normalized_similarity: 95, exact_match: false, change_count: 1, deleted_chars: 0, inserted_chars: 80, inline_tokens: [] },
   ],
   changes: [
     {
-      id: "chg-0001", page_original: null, page_modified: 7, change_type: "signature_added",
+      id: "chg-0001", page_original: null, page_modified: 7, change_type: "insert",
       original_text: "", modified_text: "Digitally signed by ACME\nOID.0.9.2342.19200300.100.1.1=MST:0100000001",
       context_before: "", context_after: "", deleted_chars: 0, inserted_chars: 80,
       tokens: [{ op: "insert", text: "Digitally signed by ACME\nOID.0.9.2342.19200300.100.1.1=MST:0100000001" }],
-      risk_level: "low", risk_codes: ["DIGITAL_SIGNATURE_ADDED"],
-      risk_reasons: ["Có chữ ký số được thêm vào (Trang 7)."], whitespace_only: false,
+      risk_level: "critical", risk_codes: ["PARTY_OR_BANK_CHANGED"],
+      risk_reasons: ["Thay đổi thông tin MST.", "Có thể là chữ ký số được thêm vào — hãy kiểm tra người ký, thời điểm ký và nội dung khung chữ ký."], whitespace_only: false,
     },
   ],
   anomalies: [],
@@ -5061,7 +5061,7 @@ const sandbox = {
   URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
   fetch: async (url) => {
     if (url === "/api/health") {
-      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b1", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
+      return { ok: true, status: 200, json: async () => ({ version: "0.3.0b2", tesseract_available: true, tesseract_languages: ["vie", "eng"], docx_converter_available: false, docx_converter_engine: null }) };
     }
     if (url === "/api/compare") {
       return { ok: true, status: 200, json: async () => sigReport };
@@ -5088,7 +5088,13 @@ vm.runInContext(jsCode, sandbox);
 
   const firstCardTitle = idMap.get("changes-list").querySelector(".change-card").querySelector(".change-item-title").textContent;
   const detailTitle = idMap.get("detail-title").textContent;
-  assert.strictEqual(detailTitle, "Có chữ ký số được thêm vào (Trang 7)");
+  assert.ok(detailTitle.startsWith("Thêm: Digitally signed by ACME"));
+  const badgeRow = idMap.get("changes-list").querySelector(".change-item-top");
+  assert.strictEqual(badgeRow.querySelector(".risk-critical").textContent, "NGHIÊM TRỌNG");
+  assert.strictEqual(badgeRow.querySelector(".signature-note-tag").textContent, "Có thể có chữ ký số");
+  const detailRiskBadge = idMap.get("detail-risk-badge");
+  assert.ok(detailRiskBadge.classList.contains("risk-critical"));
+  assert.strictEqual(detailRiskBadge.parentNode.querySelector(".signature-note-tag").title, sigReport.changes[0].risk_reasons[1]);
   assert.strictEqual(firstCardTitle, "1. " + detailTitle);
   assert.ok(!firstCardTitle.includes("(không có)"), "Unexpected replace placeholder in signature card: " + firstCardTitle);
   console.log("SIGNATURE_UI_OK");

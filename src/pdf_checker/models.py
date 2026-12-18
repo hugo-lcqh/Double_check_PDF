@@ -66,7 +66,7 @@ class ChangeType(str, Enum):
     PAGE_ADDED = "page_added"
     PAGE_REMOVED = "page_removed"
     MOVED = "moved"
-    SIGNATURE_ADDED = "signature_added"
+    SIGNATURE_ADDED = "signature_added"  # Legacy trial report value.
 
 
 class DiffTokenOp(str, Enum):
@@ -182,6 +182,11 @@ class DiffToken(BaseModel):
 
     op: DiffTokenOp
     text: str
+
+
+SIGNATURE_APPEARANCE_NOTE = (
+    "Có thể là chữ ký số được thêm vào — hãy kiểm tra người ký, thời điểm ký và nội dung khung chữ ký."
+)
 
 
 class DiffChange(BaseModel):

@@ -37,6 +37,14 @@ def _normalize_content(text: str) -> str:
     return _WS_RE.sub(" ", cleaned).strip()
 
 
+def test_header_footer_skeleton_keeps_long_interior_punctuation_in_linear_time() -> None:
+    text = "A" + "." * 49_998 + "B"
+    start = time.perf_counter()
+    assert diff_engine._header_footer_skeleton(text) == (text.lower(), False)
+    assert time.perf_counter() - start < 0.2
+    assert diff_engine._header_footer_skeleton("\t· | Header : /.,\u00a0") == ("header", False)
+
+
 def _make_page(
     page_num: int,
     raw_text: str,

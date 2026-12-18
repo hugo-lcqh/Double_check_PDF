@@ -22,6 +22,7 @@ from pdf_checker.models import (
     PageGroup,
     RiskLevel,
     RiskSummary,
+    SIGNATURE_APPEARANCE_NOTE,
     SimilarityMetrics,
     Verdict,
     VisualPageResult,
@@ -384,12 +385,13 @@ _IMMEDIATE_CALENDAR_BEFORE_RE = re.compile(
     r"(?<!\w)(?:ngày|tháng|năm|tuần|quý|day|month|year)\s+$",
     re.UNICODE,
 )
+# Only try the trailing unit at the start of a number, including grouped numbers.
 _COMPLETED_FINANCIAL_AMOUNT_RE = re.compile(
-    rf"(?:\d+(?:[.,]\d+)*\s*(?:[%$€£¥₫]|{_FINANCIAL_UNIT_ALT})|(?:[$€£¥₫]|{_FINANCIAL_UNIT_ALT})\s*\d+(?:[.,]\d+)*)",
+    rf"(?<!\d)(?<!\d[.,])(?>{_NUMBER_TOKEN_RE.pattern})\s*+(?:[%$€£¥₫]|{_FINANCIAL_UNIT_ALT})"
+    rf"|(?:[$€£¥₫]|{_FINANCIAL_UNIT_ALT})\s*{_NUMBER_TOKEN_RE.pattern}",
     re.UNICODE,
 )
 _CLAUSE_BOUNDARY_RE = re.compile(r"(?<!\d)[.!?](?!\d)\s+|[;!?]")
-_PARENTHETICAL_RE = re.compile(r"\([^)]*\)")
 _THOUSANDS_GROUPED_NUMBER_RE = re.compile(
     r"^(?:[1-9]\d{0,2}(?:\.\d{3})+(?:,\d{1,2})?|[1-9]\d{0,2}(?:,\d{3})+(?:\.\d{1,2})?)$"
 )
@@ -543,6 +545,20 @@ def _collapse_spaces(text: str) -> str:
 def _mask_matches(text: str, pattern: re.Pattern[str]) -> str:
     """Replace regex matches with equal-length spaces to neutralize false-positive compounds."""
     return pattern.sub(lambda m: " " * (m.end() - m.start()), text)
+
+
+def _mask_parentheticals(text: str) -> str:
+    """Mask from each opening parenthesis to the next closing one."""
+    parts: list[str] = []
+    offset = 0
+    while (start := text.find("(", offset)) != -1:
+        end = text.find(")", start + 1)
+        if end == -1:
+            break
+        parts.extend((text[offset:start], " " * (end + 1 - start)))
+        offset = end + 1
+    parts.append(text[offset:])
+    return "".join(parts)
 
 
 def _extract_numbers(text: str) -> list[str]:
@@ -715,7 +731,8 @@ def _is_calendar_number_after_label(window: str, num_start: int, num_end: int) -
     if not match:
         return False
     num_text = window[num_start:num_end]
-    if not num_text.isdigit():
+    # isdecimal + length cap: int() rejects superscripts and huge digit runs from crafted PDFs.
+    if not (num_text.isdecimal() and len(num_text) <= 4):
         return False
     label = match.group(0).strip()
     val = int(num_text)
@@ -773,7 +790,7 @@ def _is_number_span_financial(
     boundary_matches = list(_CLAUSE_BOUNDARY_RE.finditer(before_local))
     if boundary_matches:
         before_local = before_local[boundary_matches[-1].end() :]
-    before_parens_masked = _mask_matches(before_local, _PARENTHETICAL_RE)
+    before_parens_masked = _mask_parentheticals(before_local)
     completed_matches = list(_COMPLETED_FINANCIAL_AMOUNT_RE.finditer(before_parens_masked))
     if completed_matches:
         before_local = before_parens_masked[completed_matches[-1].end() :]
@@ -784,7 +801,7 @@ def _is_number_span_financial(
     after_boundary = _CLAUSE_BOUNDARY_RE.search(after_local)
     if after_boundary:
         after_local = after_local[: after_boundary.start()]
-    after_parens_masked = _mask_matches(after_local, _PARENTHETICAL_RE)
+    after_parens_masked = _mask_parentheticals(after_local)
     after_completed = _COMPLETED_FINANCIAL_AMOUNT_RE.search(after_parens_masked)
     if after_completed:
         after_local = after_parens_masked[: after_completed.start()]
@@ -992,16 +1009,21 @@ def classify_change(change: DiffChange) -> DiffChange:
     triggered rule codes and Vietnamese rationales are recorded in descending
     severity order.
     """
+    classified = _classify_change(change)
+    if (
+        SIGNATURE_APPEARANCE_NOTE in change.risk_reasons
+        and SIGNATURE_APPEARANCE_NOTE not in classified.risk_reasons
+    ):
+        return classified.model_copy(update={
+            "risk_reasons": [*classified.risk_reasons, SIGNATURE_APPEARANCE_NOTE],
+        })
+    return classified
+
+
+def _classify_change(change: DiffChange) -> DiffChange:
     if change.change_type is ChangeType.MOVED:
         # Move detection has already classified the actual edits within the block.
         return change.model_copy()
-
-    if change.change_type is ChangeType.SIGNATURE_ADDED:
-        return change.model_copy(update={
-            "risk_level": RiskLevel.LOW,
-            "risk_codes": ["DIGITAL_SIGNATURE_ADDED"],
-            "risk_reasons": [f"Có chữ ký số được thêm vào (Trang {change.page_modified})."],
-        })
 
     if change.change_type is ChangeType.PAGE_ADDED:
         page_desc = f" trang {change.page_modified}" if change.page_modified is not None else ""

@@ -32,6 +32,7 @@ from pdf_checker.models import (
     PageGroup,
     PageKind,
     RiskLevel,
+    SIGNATURE_APPEARANCE_NOTE,
     Verdict,
     VisualPageResult,
 )
@@ -950,8 +951,12 @@ def _write_change_card(
         f'<article class="change-card {risk_css}">'
         '<div class="change-header"><div class="change-meta">'
         f'<span class="badge {risk_css}">{_esc(risk_label)}</span>'
-        '<span class="code-pill mono"><bdi>'
     )
+    if SIGNATURE_APPEARANCE_NOTE in change.risk_reasons:
+        out.append('<span class="code-pill" title="')
+        out.append_escaped(SIGNATURE_APPEARANCE_NOTE)
+        out.append('">Có thể có chữ ký số</span>')
+    out.append('<span class="code-pill mono"><bdi>')
     out.append_escaped(change.id)
     out.append(f"</bdi></span><strong>{_esc(change_type_label)}</strong>")
     if page_label:
@@ -1001,7 +1006,7 @@ def _write_change_card(
         out.append("<div>")
         for code in change.risk_codes:
             out.append('<span class="code-pill mono">')
-            out.append_escaped(_CHANGE_TYPE_LABELS[ChangeType.SIGNATURE_ADDED] if code == "DIGITAL_SIGNATURE_ADDED" else code)
+            out.append_escaped(code)
             out.append("</span>")
         out.append("</div>")
     if change.risk_reasons:

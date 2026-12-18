@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import unicodedata
+from pathlib import Path
 
 import pytest
 
@@ -25,6 +28,30 @@ from pdf_checker.risk_analyzer import (
     compute_verdict,
     summarize_risks,
 )
+
+
+def test_financial_context_patterns_handle_long_nonmatches() -> None:
+    code = """
+from time import perf_counter
+
+from pdf_checker.risk_analyzer import _COMPLETED_FINANCIAL_AMOUNT_RE, _mask_parentheticals
+
+for text in ("1" * 50_000, "1." * 25_000):
+    start = perf_counter()
+    assert _COMPLETED_FINANCIAL_AMOUNT_RE.search(text) is None
+    assert perf_counter() - start < 0.2
+
+text = "(" * 50_000
+start = perf_counter()
+assert _mask_parentheticals(text) == text
+assert perf_counter() - start < 0.2
+assert _mask_parentheticals("a(b(c)d)e (f") == "a     d)e (f"
+assert _COMPLETED_FINANCIAL_AMOUNT_RE.findall("100,000 usd and $123.45") == ["100,000 usd", "$123.45"]
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1] / "src", check=True, timeout=5,
+    )
 
 
 def _make_change(
@@ -1589,3 +1616,12 @@ def test_retest_whitespace_wrapped_identical_token_is_low_but_split_tokens_are_n
     res_case = classify_change(chg_case)
     assert res_case.risk_level is RiskLevel.MEDIUM
     assert res_case.risk_codes == ["TEXT_CONTENT_CHANGED"]
+
+
+def test_calendar_label_ignores_huge_or_non_decimal_digit_runs():
+    from pdf_checker.risk_analyzer import _is_calendar_number_after_label
+
+    for num in ("9" * 5000, "\u00b2"):
+        window = "ngày " + num
+        assert _is_calendar_number_after_label(window, 5, len(window)) is False
+    assert _is_calendar_number_after_label("ngày 15", 5, 7) is True

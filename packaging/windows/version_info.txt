@@ -1,7 +1,7 @@
 # UTF-8
 #
 # Windows PE version resource for PyInstaller (`version=` in double_check_pdf.spec).
-# Keep FileVersion / ProductVersion aligned with `src/pdf_checker/__init__.py` (`0.3.0b1`).
+# Keep FileVersion / ProductVersion aligned with `src/pdf_checker/__init__.py` (`0.3.0b2`).
 
 VSVersionInfo(
     ffi=FixedFileInfo(

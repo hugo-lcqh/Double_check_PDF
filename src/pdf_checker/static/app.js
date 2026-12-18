@@ -859,7 +859,7 @@
     const converterDot = byId("docx-converter-dot");
     const converterText = byId("docx-converter-text");
     const footerVersion = byId("footer-version");
-    const fallbackVersion = "0.3.0-beta";
+    const fallbackVersion = "0.3.0-beta.2";
     footerVersion.textContent = "Phiên bản v" + fallbackVersion;
 
     try {
@@ -871,7 +871,7 @@
         throw new Error("HTTP " + response.status);
       }
       const data = await response.json();
-      const version = data && data.version ? String(data.version).replace(/b\d+$/, "-beta") : fallbackVersion;
+      const version = data && data.version ? String(data.version).replace(/b(\d+)$/, "-beta.$1") : fallbackVersion;
       footerVersion.textContent = "Phiên bản v" + version;
 
       const langs = Array.isArray(data && data.tesseract_languages) ? data.tesseract_languages : [];
@@ -3175,6 +3175,20 @@
     return normalized.slice(0, Math.max(1, maxLen - 1)) + "…";
   }
 
+  const SIGNATURE_APPEARANCE_NOTE =
+    "Có thể là chữ ký số được thêm vào — hãy kiểm tra người ký, thời điểm ký và nội dung khung chữ ký.";
+  let detailSignatureNoteTag = null;
+
+  function appendSignatureNoteTag(container, change) {
+    if (!Array.isArray(change.risk_reasons) || !change.risk_reasons.includes(SIGNATURE_APPEARANCE_NOTE)) {
+      return null;
+    }
+    const tag = el("span", "badge signature-note-tag", "Có thể có chữ ký số");
+    tag.title = SIGNATURE_APPEARANCE_NOTE;
+    container.appendChild(tag);
+    return tag;
+  }
+
   function getChangeReasonSubtitle(chg) {
     if (!chg || chg.entries || chg.change_type === "moved") {
       return "";
@@ -3884,6 +3898,7 @@
 
     const topRow = el("span", "change-item-top");
     topRow.appendChild(el("span", "badge risk-" + riskLevel, RISK_LABELS[riskLevel]));
+    appendSignatureNoteTag(topRow, chg);
     if (!chg.entries) topRow.appendChild(el("span", "change-page-tag", formatShortPageTag(chg)));
     if (isReviewed) {
       topRow.appendChild(el("span", "change-seen-tag", "✓ Đã xem"));
@@ -4074,8 +4089,8 @@
       const p = el("p", "detail-reason-row");
       const icon = el(
         "span",
-        "detail-reason-icon" + (isHighRisk ? " is-high" : ""),
-        "!"
+        "detail-reason-icon" + (isHighRisk && reasonText !== SIGNATURE_APPEARANCE_NOTE ? " is-high" : ""),
+        reasonText === SIGNATURE_APPEARANCE_NOTE ? "ℹ" : "!"
       );
       icon.setAttribute("aria-hidden", "true");
       p.appendChild(icon);
@@ -4213,6 +4228,8 @@
   function renderChangeDetailPane(filteredChanges, noChangesInReport) {
     const workspace = byId("changes-workspace");
     const riskBadge = byId("detail-risk-badge");
+    detailSignatureNoteTag?.remove();
+    detailSignatureNoteTag = null;
     const counterEl = byId("detail-nav-counter");
     const locationEl = byId("detail-meta-location");
     const titleEl = byId("detail-title");
@@ -4284,6 +4301,7 @@
 
     riskBadge.className = "badge risk-" + riskLevel;
     riskBadge.textContent = RISK_LABELS[riskLevel];
+    if (riskBadge.parentNode) detailSignatureNoteTag = appendSignatureNoteTag(riskBadge.parentNode, chg);
     byId("detail-meta-label").textContent = whitespaceActive ? "Khoảng trắng" : "Điểm ";
     counterEl.textContent = whitespaceActive ? "" : (activeIdx + 1) + " / " + list.length;
     locationEl.textContent = group && !entry ? "" : " · " +

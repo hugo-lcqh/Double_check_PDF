@@ -68,9 +68,6 @@ TRACE_TASK_WORK_LIMIT = 10_000_000
 SPLICE_PAGE_WORK_LIMIT: int = 1_000_000
 SPLICE_TASK_WORK_LIMIT: int = 10_000_000
 INTERACTION_WORK_LIMIT = 1_000_000
-MAX_SIGNATURE_WIDGET_AREA_RATIO = 0.25
-MAX_SIGNATURE_WIDGET_WIDTH_RATIO = 0.80
-MAX_SIGNATURE_WIDGET_HEIGHT_RATIO = 0.35
 
 _OPTIONAL_CONTENT = "Optional content layers (/OCProperties, /OCGs or /OCMD)"
 _HIDDEN_LINK_FLAGS = (
@@ -1908,7 +1905,7 @@ def _order_extracted_lines(
     lines: list[_ExtractedLine],
     *,
     splice_budget: WorkBudget | None = None,
-) -> list[_ExtractedLine]:
+) -> list[str]:
     """Order extracted lines using bordered-table cell order and two-column band awareness."""
     if not lines:
         return []
@@ -1923,7 +1920,7 @@ def _order_extracted_lines(
             lines, page_width, page_height, budget=eff_splice_budget,
         )
         ordered = _order_non_table_lines_with_columns(merged, page_width, page_height)
-        return ordered
+        return [line.text for line in ordered]
 
     table_cell_buckets: list[dict[tuple[int, int], list[_ExtractedLine]]] = [{} for _ in tables]
     non_table_lines: list[_ExtractedLine] = []
@@ -1986,7 +1983,7 @@ def _order_extracted_lines(
     )
     non_table_lines.sort(key=lambda item: (round(item.origin_y, 1), item.bbox[0], item.order_index))
 
-    output_lines: list[_ExtractedLine] = []
+    output_lines: list[str] = []
     nt_cursor = 0
     for t_idx, (tb, cells) in enumerate(tables):
         table_top = tb[1]
@@ -1996,7 +1993,7 @@ def _order_extracted_lines(
             nt_cursor += 1
         if before_segment:
             ordered_before = _order_non_table_lines_with_columns(before_segment, page_width, page_height)
-            output_lines.extend(ordered_before)
+            output_lines.extend(item.text for item in ordered_before)
 
         cell_map = table_cell_buckets[t_idx]
         _splice_table_cell_patches(
@@ -2007,12 +2004,12 @@ def _order_extracted_lines(
                 cell_map[cell_key], page_width, page_height, budget=eff_splice_budget,
             )
             cell_lines.sort(key=lambda item: (round(item.origin_y, 1), item.bbox[0], item.order_index))
-            output_lines.extend(cell_lines)
+            output_lines.extend(item.text for item in cell_lines)
 
     if nt_cursor < len(non_table_lines):
         after_segment = non_table_lines[nt_cursor:]
         ordered_after = _order_non_table_lines_with_columns(after_segment, page_width, page_height)
-        output_lines.extend(ordered_after)
+        output_lines.extend(item.text for item in ordered_after)
 
     return output_lines
 
@@ -2054,46 +2051,13 @@ def _count_dict_chars_within_limit(
     return char_count
 
 
-def _visible_line_x_bounds(line: _ExtractedLine) -> tuple[float, float] | None:
-    """Return horizontal bounds of non-whitespace glyphs in a line, excluding space overhang."""
-    x0 = math.inf
-    x1 = -math.inf
-    for frag in line.fragments:
-        if frag.chars:
-            for char in frag.chars:
-                if not str(char.get("c", "")).strip():
-                    continue
-                char_bbox = char.get("bbox")
-                if not char_bbox or len(char_bbox) != 4:
-                    continue
-                cx0 = float(char_bbox[0])
-                cx1 = float(char_bbox[2])
-                if math.isfinite(cx0) and math.isfinite(cx1):
-                    if cx0 < x0:
-                        x0 = cx0
-                    if cx1 > x1:
-                        x1 = cx1
-        elif frag.text.strip():
-            fx0 = float(frag.bbox[0])
-            fx1 = float(frag.bbox[2])
-            if math.isfinite(fx0) and math.isfinite(fx1):
-                if fx0 < x0:
-                    x0 = fx0
-                if fx1 > x1:
-                    x1 = fx1
-    if x0 <= x1 and math.isfinite(x0) and math.isfinite(x1):
-        return (x0, x1)
-    return None
-
-
 def _extract_digital_page(
     page: pymupdf.Page,
     page_num: int,
     max_chars_per_page: int,
     trace_budget: WorkBudget,
     splice_budget: WorkBudget | None = None,
-    signature_rects: Sequence[pymupdf.Rect] = (),
-) -> tuple[str, list[TextSpan], int, dict[int, int]]:
+) -> tuple[str, list[TextSpan], int]:
     """Extract reading-ordered digital text, span metadata, and image count for one page."""
     # Bound page text size before rawdict allocates per-character dicts across the whole page.
     probe_text = page.get_text(
@@ -2244,49 +2208,9 @@ def _extract_digital_page(
 
     healed_lines = _remerge_split_vietnamese_lines(extracted_lines)
     ordered_lines = _order_extracted_lines(page, healed_lines, splice_budget=splice_budget)
-    raw_text = normalize_strict_text("\n".join(line.text for line in ordered_lines))
-    signature_lines: dict[int, int] = {}
-    if signature_rects and trace_budget.consume(len(signature_rects) * len(ordered_lines)):
-        offset = 0
-        for line in ordered_lines:
-            line_count = normalize_strict_text(line.text).count("\n") + 1
-            bbox = pymupdf.Rect(line.bbox)
-            if line.text.strip() and not bbox.is_empty:
-                vis_bounds: tuple[float, float] | None = None
-                vis_checked = False
-                # Small sub-glyph tolerance for font side-bearing/rounding at tight /Sig edges.
-                edge_tol = min(1.0, max(0.5, 0.15 * line.size))
-                for signature_id, rect in enumerate(signature_rects):
-                    # A span box includes font ascenders/descenders beyond the
-                    # painted glyphs. Require the full visible width and the baseline.
-                    if not (
-                        rect.y0 <= line.origin_y <= rect.y1
-                        and rect.y0 <= (bbox.y0 + bbox.y1) / 2 <= rect.y1
-                    ):
-                        continue
-                    if rect.x0 <= bbox.x0 <= bbox.x1 <= rect.x1:
-                        signature_lines.update(dict.fromkeys(range(offset, offset + line_count), signature_id))
-                        break
-                    if bbox.x1 < rect.x0 - edge_tol or bbox.x0 > rect.x1 + edge_tol:
-                        continue
-                    # Trailing/leading spaces in wrapped signature text can cross a tight
-                    # widget rect; verify that visible (non-whitespace) glyphs stay inside.
-                    if not vis_checked:
-                        vis_checked = True
-                        char_cost = sum(len(frag.chars) for frag in line.fragments) or 1
-                        if trace_budget.consume(char_cost):
-                            vis_bounds = _visible_line_x_bounds(line)
-                    if vis_bounds is not None:
-                        vis_x0, vis_x1 = vis_bounds
-                        if (
-                            rect.x0 - edge_tol <= vis_x0 <= vis_x1 <= rect.x1 + edge_tol
-                            and rect.x0 <= (vis_x0 + vis_x1) / 2 <= rect.x1
-                        ):
-                            signature_lines.update(dict.fromkeys(range(offset, offset + line_count), signature_id))
-                            break
-            offset += line_count
+    raw_text = normalize_strict_text("\n".join(ordered_lines))
     image_count = _count_page_images(page)
-    return raw_text, spans, image_count, signature_lines
+    return raw_text, spans, image_count
 
 
 def _should_trigger_auto_ocr(
@@ -2614,7 +2538,6 @@ class _PdfInteractionInspector:
         self.budget = WorkBudget(INTERACTION_WORK_LIMIT)
         self.flags: set[str] = set()
         self.complete = True
-        self.has_signature_fields = False
         self.page_numbers = {doc.page_xref(i): i + 1 for i in range(doc.page_count)}
         self.catalog = self.m.pdf_load_object(self.pdf, doc.pdf_catalog())
 
@@ -2708,7 +2631,20 @@ class _PdfInteractionInspector:
 
         if field_type != "Sig":
             return False
-        self.has_signature_fields = True
+
+        if m.pdf_to_name(m.pdf_dict_gets(obj, "Subtype")) == "Widget":
+            if not m.pdf_is_int(visibility) or not (m.pdf_to_int64(visibility) & pymupdf.PDF_ANNOT_IS_PRINT):
+                return False
+            appearance = self._resolve(m.pdf_dict_gets(obj, "AP"), depth + 1)
+            if (
+                not m.pdf_is_dict(appearance)
+                or m.pdf_dict_len(appearance) != 1
+                or not m.pdf_is_stream(m.pdf_dict_gets(appearance, "N"))
+            ):
+                return False
+            self._charge(m.pdf_dict_len(obj), depth)
+            if any(key == "AS" for key, _ in self._items(obj)):
+                return False
 
         kids = m.pdf_dict_gets(obj, "Kids")
         if not m.pdf_is_null(kids):
@@ -2783,8 +2719,6 @@ class _PdfInteractionInspector:
         if m.pdf_is_indirect(obj):
             return  # Every indirect object is checked in the xref pass.
         if m.pdf_is_dict(obj):
-            if m.pdf_to_name(m.pdf_dict_gets(obj, "FT")) == "Sig":
-                self.has_signature_fields = True
             action = m.pdf_to_name(m.pdf_dict_gets(obj, "S"))
             if action == "JavaScript":
                 self.flags.add("JavaScript")
@@ -3014,32 +2948,8 @@ class _PdfInteractionInspector:
         description = self._format_link_description(kind, action, destination)
         return PdfLink(fingerprint=digest, description=description)
 
-    @staticmethod
-    def _is_plausible_signature_rect(bounds: pymupdf.Rect, page_bounds: pymupdf.Rect) -> bool:
-        """Reject empty, non-finite, off-page, or oversized /Sig widgets."""
-        if not all(map(math.isfinite, bounds)) or bounds.is_empty or bounds.is_infinite:
-            return False
-        if not all(map(math.isfinite, page_bounds)) or page_bounds.is_empty or page_bounds.is_infinite:
-            return False
-        page_w = page_bounds.width
-        page_h = page_bounds.height
-        page_area = page_w * page_h
-        widget_area = bounds.width * bounds.height
-        if page_w <= 0.0 or page_h <= 0.0 or page_area <= 0.0 or widget_area <= 0.0:
-            return False
-        if (bounds & page_bounds).is_empty:
-            return False
-        return (
-            bounds.width <= page_w * MAX_SIGNATURE_WIDGET_WIDTH_RATIO
-            and bounds.height <= page_h * MAX_SIGNATURE_WIDGET_HEIGHT_RATIO
-            and widget_area <= page_area * MAX_SIGNATURE_WIDGET_AREA_RATIO
-        )
-
-    def read_page(self, page: pymupdf.Page) -> tuple[list[PdfLink], list[pymupdf.Rect]]:
+    def read_page(self, page: pymupdf.Page) -> list[PdfLink]:
         links: list[PdfLink] = []
-        signature_rects: list[pymupdf.Rect] = []
-        text_coordinates: pymupdf.Matrix | None = None
-        page_bounds: pymupdf.Rect | None = None
         m = self.m
         try:
             self._charge(1, 0)
@@ -3053,21 +2963,7 @@ class _PdfInteractionInspector:
                 if subtype == "Link":
                     links.append(self._read_link(annot))
                 elif subtype == "Widget":
-                    if self._is_static_signature_field(annot):
-                        if text_coordinates is None:
-                            ctm = m.FzMatrix()
-                            m.pdf_page_transform(page._pdf_page(), m.FzRect(m.FzRect.Fixed_UNIT), ctm)
-                            # Match the unrotated, cropped coordinate system of get_text().
-                            text_coordinates = (
-                                pymupdf.Matrix(ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f)
-                                * page.derotation_matrix
-                            )
-                            page_bounds = page.rect * page.derotation_matrix
-                        rect = m.pdf_to_rect(m.pdf_dict_gets(annot, "Rect"))
-                        bounds = pymupdf.Rect(rect.x0, rect.y0, rect.x1, rect.y1) * text_coordinates
-                        if page_bounds is not None and self._is_plausible_signature_rect(bounds, page_bounds):
-                            signature_rects.append(bounds)
-                    else:
+                    if not self._is_static_signature_field(annot):
                         self.flags.add("Form widgets")
                 else:
                     self.flags.add("Non-link annotations")
@@ -3083,7 +2979,7 @@ class _PdfInteractionInspector:
                     ).hexdigest()
         except (RuntimeError, ValueError, pymupdf.mupdf.FzErrorBase, _InteractionBudgetExceeded):
             self.complete = False
-        return links, signature_rects
+        return links
 
 
 def extract_from_open_document(
@@ -3133,14 +3029,12 @@ def extract_from_open_document(
         hybrid_budget = WorkBudget(HYBRID_SCAN_PAGE_WORK_LIMIT, hybrid_task_budget)
         splice_budget = WorkBudget(SPLICE_PAGE_WORK_LIMIT, splice_task_budget)
 
-        links, signature_rects = inspector.read_page(page)
-        digital_raw, spans, image_count, signature_lines = _extract_digital_page(
+        digital_raw, spans, image_count = _extract_digital_page(
             page,
             page_num=page_num,
             max_chars_per_page=eff_max_chars_per_page,
             trace_budget=trace_budget,
             splice_budget=splice_budget,
-            signature_rects=signature_rects,
         )
         if trace_budget.incomplete:
             page_warnings.append(
@@ -3333,12 +3227,7 @@ def extract_from_open_document(
                 warnings=page_warnings,
                 incomplete=trace_budget.incomplete or hybrid_budget.incomplete or splice_budget.incomplete,
                 ocr_status=ocr_status,
-                links=links,
-                signature_lines=(
-                    signature_lines
-                    if extraction_method is not ExtractionMethod.OCR and raw_text.startswith(digital_raw)
-                    else {}
-                ),
+                links=inspector.read_page(page),
             )
         )
 
@@ -3350,7 +3239,6 @@ def extract_from_open_document(
         incomplete=any(page.incomplete for page in pages),
         interactive_content=sorted(inspector.flags),
         link_inspection_complete=inspector.complete,
-        has_signature_fields=inspector.has_signature_fields,
     )
 
 

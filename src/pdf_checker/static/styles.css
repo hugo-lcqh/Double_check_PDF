@@ -1744,6 +1744,13 @@ div.warning-banner {
   white-space: nowrap;
 }
 
+.signature-note-tag {
+  color: var(--muted);
+  border-color: currentColor;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
 .risk-critical {
   background: var(--critical-bg);
   color: var(--critical-fg);

@@ -8,7 +8,6 @@ import unicodedata
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
-from itertools import pairwise
 from typing import TypeVar
 
 from pydantic import BaseModel, Field
@@ -36,10 +35,7 @@ from pdf_checker.page_coverage import (
     aligned_page_coverage,
     stream_page_coverage,
 )
-
-from pdf_checker.signature_appearance import (
-    SignatureRange, added_signature_lines, signature_body, signature_ranges,
-)
+from pdf_checker.signature_appearance import note_signature_changes
 
 PAGE_MATCH_THRESHOLD: float = 0.35
 CHAR_DIFF_PAIR_LIMIT: int = 4_000_000
@@ -82,7 +78,7 @@ _WORD_PAGE_FIELD_RE = re.compile(
     r")",
     re.IGNORECASE | re.UNICODE,
 )
-_SKELETON_EDGE_PUNCT_RE = re.compile(r"^[\s\-–—|/:·•.,]+|[\s\-–—|/:·•.,]+$")
+_SKELETON_EDGE_PUNCT = " -–—|/:·•.,"
 
 _T = TypeVar("_T")
 
@@ -733,7 +729,6 @@ def _diff_modified_page(
     *,
     start_change_seq: int,
     budget: WorkBudget,
-    signatures: list[SignatureRange] | None = None,
 ) -> tuple[list[DiffChange], list[DiffToken], int, int, int]:
     """Run two-stage line+char diff on a modified page pair.
 
@@ -741,22 +736,6 @@ def _diff_modified_page(
     """
     raw_a = page_a.raw_text
     raw_b = page_b.raw_text
-    if signatures:
-        opcodes, signature_ops = _diff_signature_opcodes(raw_a, raw_b, signatures, budget)
-        groups = _group_chunk_opcodes(opcodes, raw_a, signature_ops)
-        changes = [
-            _build_group_change(
-                group, chunk_a=raw_a, chunk_b=raw_b, raw_a=raw_a, raw_b=raw_b,
-                base_a=0, base_b=0, page_original=page_a.page_num, page_modified=page_b.page_num,
-                change_id=f"chg-{start_change_seq + index:04d}",
-            )
-            for index, group in enumerate(groups, start=1)
-        ]
-        changes = _group_signature_changes(changes, [signature_ops.get(group[0]) for group in groups])
-        for index, change in enumerate(changes, start=start_change_seq + 1):
-            change.id = f"chg-{index:04d}"
-        tokens, _, matched, deleted, inserted = _page_opcode_evidence(opcodes, raw_a, raw_b)
-        return changes, tokens, matched, deleted, inserted
 
     lines_a = raw_a.splitlines(keepends=True)
     lines_b = raw_b.splitlines(keepends=True)
@@ -1091,7 +1070,7 @@ def _header_footer_skeleton(
             changed = True
 
     stripped = _WHITESPACE_RE.sub(" ", stripped)
-    stripped = _SKELETON_EDGE_PUNCT_RE.sub("", stripped)
+    stripped = stripped.strip(_SKELETON_EDGE_PUNCT)
     return stripped.casefold(), changed
 
 
@@ -1112,8 +1091,6 @@ def _zone_nonempty_indices(lines: list[str], limit: int, *, from_end: bool) -> l
 def _deduplicate_pdf_headers_footers(
     doc_a: ExtractedDocument,
     doc_b: ExtractedDocument,
-    *,
-    signatures: list[dict[int, int]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Strip repeated PDF header/footer lines matching Word headers/footers or sequential page numbers.
 
@@ -1244,7 +1221,11 @@ def _deduplicate_pdf_headers_footers(
                     for p_idx, li, _ in page_num_hits:
                         remove_b[p_idx].add(li)
 
-        return orig_texts, _clean_modified_lines(lines_b, remove_b, signatures)
+        cleaned_b = [
+            "\n".join(line for li, line in enumerate(page_lines) if li not in remove_b[p_idx])
+            for p_idx, page_lines in enumerate(lines_b)
+        ]
+        return orig_texts, cleaned_b
 
     # Font Drift Guard (doc_a is a converted PDF and doc_b is a PDF with drifted pagination).
     num_pages_a = len(pages_a)
@@ -1345,23 +1326,11 @@ def _deduplicate_pdf_headers_footers(
         "\n".join(line for li, line in enumerate(page_lines) if li not in remove_a[p_idx])
         for p_idx, page_lines in enumerate(lines_a)
     ]
-    cleaned_b = _clean_modified_lines(lines_b, remove_b, signatures)
+    cleaned_b = [
+        "\n".join(line for li, line in enumerate(page_lines) if li not in remove_b[p_idx])
+        for p_idx, page_lines in enumerate(lines_b)
+    ]
     return cleaned_a, cleaned_b
-
-
-def _clean_modified_lines(
-    pages: list[list[str]], removals: list[set[int]], signatures: list[dict[int, int]] | None,
-) -> list[str]:
-    cleaned = []
-    for page_index, (lines, removed) in enumerate(zip(pages, removals, strict=True)):
-        groups = signatures[page_index] if signatures is not None else {}
-        kept = [i for i in range(len(lines)) if i not in removed or i in groups]
-        if signatures is not None and groups:
-            signatures[page_index] = {
-                new: groups[old] for new, old in enumerate(kept) if old in groups
-            }
-        cleaned.append("\n".join(lines[i] for i in kept))
-    return cleaned
 
 
 def _join_page_stream(page_texts: list[str]) -> tuple[str, list[tuple[int, int]]]:
@@ -1889,99 +1858,6 @@ def _slice_opcodes_to_pdf_pages(
     return page_opcodes
 
 
-def _diff_signature_opcodes(
-    original: str, modified: str, signatures: list[SignatureRange], budget: WorkBudget,
-) -> tuple[list[_Opcode], dict[_Opcode, int]]:
-    """Compare body text first, then restore the appearance as isolated insertions."""
-    if not signatures:
-        return _diff_stream_opcodes(original, modified, budget), {}
-
-    body, spans = signature_body(modified, signatures)
-    body_offsets = [0]
-    for start, end in spans:
-        body_offsets.append(body_offsets[-1] + end - start)
-    slices = _slice_opcodes_to_pdf_pages(
-        _diff_stream_opcodes(original, body, budget), list(pairwise(body_offsets)),
-    )
-    opcodes: list[_Opcode] = []
-    signature_ops: dict[_Opcode, int] = {}
-    original_offset = 0
-    for index, ((start, _), ops) in enumerate(zip(spans, slices, strict=True)):
-        shift = start - body_offsets[index]
-        opcodes.extend((tag, a1, a2, b1 + shift, b2 + shift) for tag, a1, a2, b1, b2 in ops)
-        if ops:
-            original_offset = ops[-1][2]
-        if index < len(signatures):
-            sig_start, sig_end, group = signatures[index]
-            op = ("insert", original_offset, original_offset, sig_start, sig_end)
-            opcodes.append(op)
-            signature_ops[op] = group
-    return opcodes, signature_ops
-
-
-def _group_signature_changes(
-    changes: list[DiffChange], groups: list[int | None],
-) -> list[DiffChange]:
-    result: list[DiffChange] = []
-    positions: dict[tuple[int | None, int], int] = {}
-    for change, group in zip(changes, groups, strict=True):
-        if group is None:
-            result.append(change)
-            continue
-        key = (change.page_modified, group)
-        if key in positions:
-            first = result[positions[key]]
-            first.modified_text += change.modified_text
-            first.inserted_chars += change.inserted_chars
-            first.tokens.extend(change.tokens)
-        else:
-            change.change_type = ChangeType.SIGNATURE_ADDED
-            change.context_before = change.context_after = ""
-            positions[key] = len(result)
-            result.append(change)
-    return result
-
-
-def _added_page_signature_changes(
-    page: ExtractedPage, ranges: list[SignatureRange], *, sequence: int,
-) -> list[DiffChange]:
-    changes = []
-    for start, end, _ in ranges:
-        changes.append(_build_group_change(
-            [("insert", 0, 0, start, end)],
-            chunk_a="", chunk_b=page.raw_text, raw_a="", raw_b=page.raw_text,
-            base_a=0, base_b=0, page_original=None, page_modified=page.page_num,
-            change_id=f"chg-{sequence + len(changes) + 1:04d}",
-        ))
-    changes = _group_signature_changes(changes, [group for _, _, group in ranges])
-    for index, change in enumerate(changes, start=sequence + 1):
-        change.id = f"chg-{index:04d}"
-    return changes
-
-
-def _page_opcode_evidence(
-    ops: list[_Opcode], original: str, modified: str,
-) -> tuple[list[DiffToken], str, int, int, int]:
-    tokens: list[DiffToken] = []
-    orig_parts: list[str] = []
-    matched = deleted = inserted = 0
-    for tag, a1, a2, b1, b2 in ops:
-        old, new = original[a1:a2], modified[b1:b2]
-        if tag == "equal":
-            matched += len(old)
-            orig_parts.append(old)
-            _append_token(tokens, DiffTokenOp.EQUAL, old)
-        else:
-            if old:
-                deleted += len(old)
-                orig_parts.append(old)
-                _append_token(tokens, DiffTokenOp.DELETE, old)
-            if new:
-                inserted += len(new)
-                _append_token(tokens, DiffTokenOp.INSERT, new)
-    return tokens, "".join(orig_parts), matched, deleted, inserted
-
-
 def _split_covered_deletions(
     opcodes: list[_Opcode], runs: list[list[StreamMember]],
 ) -> list[_Opcode]:
@@ -2016,10 +1892,9 @@ def _stream_change_details(
     original: str, modified: str,
     orig_spans: list[tuple[int, int]], mod_spans: list[tuple[int, int]],
     doc_a: ExtractedDocument, doc_b: ExtractedDocument, page_diffs: list[PageDiffSummary],
-    *, incomplete: bool, signature_ops: dict[_Opcode, int] | None = None,
+    *, incomplete: bool,
 ) -> tuple[list[DiffChange], list[PageCoverage]]:
     word_text = doc_a.source_format == "docx"
-    signature_ops = signature_ops or {}
     source_runs: list[list[StreamMember]] = []
     target_runs: list[list[StreamMember]] = []
     if not incomplete:
@@ -2028,8 +1903,7 @@ def _stream_change_details(
             side="original", word_text=word_text,
         )
         target_runs = stream_page_coverage(
-            [op for op in char_opcodes if op not in signature_ops] if signature_ops else char_opcodes,
-            original, modified, doc_b.pages, mod_spans, side="modified",
+            char_opcodes, original, modified, doc_b.pages, mod_spans, side="modified",
         )
     split_ops = _split_covered_deletions(char_opcodes, source_runs)
     if split_ops is not char_opcodes:
@@ -2039,10 +1913,8 @@ def _stream_change_details(
         piece for runs in (source_runs, target_runs) for run in runs
         for member in run for _, piece in member.pieces
     }
-    isolated.update(signature_ops)
     referenced: dict[_Opcode, tuple[int, int | None]] = {}
     changes: list[DiffChange] = []
-    signature_groups: list[int | None] = []
     for slot_index, ops in enumerate(page_opcodes):
         page_diff = page_diffs[slot_index] if page_diffs else None
         groups = _group_chunk_opcodes(ops, original, isolated)
@@ -2073,8 +1945,6 @@ def _stream_change_details(
             if page_diff is not None:
                 change.char_offset_modified = max(0, change.char_offset_modified - mod_spans[slot_index][0])
             changes.append(change)
-            if signature_ops:
-                signature_groups.append(signature_ops.get(group[0]))
 
     coverage: list[tuple[int, PageCoverage]] = []
     sides: tuple[DocumentSide, ...] = ("original", "modified")
@@ -2093,37 +1963,26 @@ def _stream_change_details(
                 referenced[run[0].pieces[0][1]][0], PageCoverage(document_side=side, members=members),
             ))
     coverage.sort(key=lambda entry: entry[0])
-    if signature_ops:
-        changes = _group_signature_changes(changes, signature_groups)
-        page_counts = Counter(change.page_modified for change in changes)
-        for page in page_diffs:
-            page.change_count = page_counts[page.page_modified]
     return changes, [item for _, item in coverage]
 
 
 def _compute_stream_vs_pdf_diff(
     doc_a: ExtractedDocument,
     doc_b: ExtractedDocument,
-    signatures: list[dict[int, int]],
 ) -> DiffResult:
     """Compare a continuous original stream (Word .docx or Font-Drift PDF) against PDF pages."""
     pages_a = doc_a.pages
     pages_b = doc_b.pages
     is_docx_source = doc_a.source_format == "docx"
 
-    orig_texts, mod_texts = _deduplicate_pdf_headers_footers(doc_a, doc_b, signatures=signatures)
+    orig_texts, mod_texts = _deduplicate_pdf_headers_footers(doc_a, doc_b)
     orig_stream, orig_page_spans = _join_page_stream(orig_texts)
     mod_stream, mod_page_spans = _join_page_stream(mod_texts)
 
     budget = WorkBudget(DIFF_TASK_WORK_LIMIT)
     warnings: list[str] = []
 
-    ranges = [
-        (base + start, base + end, group)
-        for text, groups, (base, _) in zip(mod_texts, signatures, mod_page_spans, strict=True)
-        for start, end, group in signature_ranges(text, groups)
-    ]
-    char_opcodes, signature_ops = _diff_signature_opcodes(orig_stream, mod_stream, ranges, budget)
+    char_opcodes = _diff_stream_opcodes(orig_stream, mod_stream, budget)
     if budget.incomplete:
         warnings.append(
             "Stream-to-pages diff work budget exceeded; used a limited linear comparison."
@@ -2171,10 +2030,40 @@ def _compute_stream_vs_pdf_diff(
         pb_start, pb_end = mod_page_spans[slot_index]
         page_mod_slice = mod_stream[pb_start:pb_end]
 
-        first_orig_offset = next((a1 for _, a1, a2, _, _ in ops if a2 > a1), None)
-        inline_tokens, page_orig_slice, matched_strict_k, del_k, ins_k = _page_opcode_evidence(
-            ops, orig_stream, mod_stream
-        )
+        inline_tokens: list[DiffToken] = []
+        page_orig_parts: list[str] = []
+        matched_strict_k = 0
+        del_k = 0
+        ins_k = 0
+        first_orig_offset: int | None = None
+
+        for tag, a1, a2, b1, b2 in ops:
+            if first_orig_offset is None and a2 > a1:
+                first_orig_offset = a1
+            if tag == "equal":
+                seg = orig_stream[a1:a2]
+                page_orig_parts.append(seg)
+                matched_strict_k += len(seg)
+                _append_token(inline_tokens, DiffTokenOp.EQUAL, seg)
+            elif tag == "delete":
+                seg = orig_stream[a1:a2]
+                page_orig_parts.append(seg)
+                del_k += len(seg)
+                _append_token(inline_tokens, DiffTokenOp.DELETE, seg)
+            elif tag == "insert":
+                seg = mod_stream[b1:b2]
+                ins_k += len(seg)
+                _append_token(inline_tokens, DiffTokenOp.INSERT, seg)
+            else:  # replace
+                seg_a = orig_stream[a1:a2]
+                seg_b = mod_stream[b1:b2]
+                page_orig_parts.append(seg_a)
+                del_k += len(seg_a)
+                ins_k += len(seg_b)
+                _append_token(inline_tokens, DiffTokenOp.DELETE, seg_a)
+                _append_token(inline_tokens, DiffTokenOp.INSERT, seg_b)
+
+        page_orig_slice = "".join(page_orig_parts)
         total_matched_strict += matched_strict_k
         total_deleted += del_k
         total_inserted += ins_k
@@ -2276,8 +2165,10 @@ def _compute_stream_vs_pdf_diff(
 
     all_changes, coverage = _stream_change_details(
         char_opcodes, page_opcodes, orig_stream, mod_stream, orig_page_spans,
-        mod_page_spans, doc_a, doc_b, page_diffs, incomplete=bool(warnings), signature_ops=signature_ops,
+        mod_page_spans, doc_a, doc_b, page_diffs, incomplete=bool(warnings),
     )
+    if not warnings:
+        note_signature_changes(all_changes)
     return DiffResult(
         alignments=resolved_alignments,
         page_diffs=page_diffs,
@@ -2297,32 +2188,21 @@ def compute_diff(
     stream_vs_pages: bool = False,
 ) -> DiffResult:
     """Align pages, execute two-stage exact diffing, and calculate document similarity metrics."""
-    signatures = added_signature_lines(doc_a, doc_b)
     if stream_vs_pages or (
         alignments is None and doc_a.source_format == "docx" and doc_b.source_format == "pdf"
     ):
-        return _compute_stream_vs_pdf_diff(doc_a, doc_b, signatures)
+        return _compute_stream_vs_pdf_diff(doc_a, doc_b)
 
     pages_a = doc_a.pages
     pages_b = doc_b.pages
-    ranges_by_page = {
-        page.page_num: signature_ranges(page.raw_text, groups)
-        for page, groups in zip(pages_b, signatures, strict=True) if groups
-    }
 
     page_pairs: list[tuple[int, ExtractedPage | None, ExtractedPage | None]] = []
     align_budget = WorkBudget(DIFF_TASK_WORK_LIMIT)
     diff_budget = WorkBudget(DIFF_TASK_WORK_LIMIT)
     warnings: list[str] = []
     if alignments is None:
-        alignment_targets = []
-        for page in pages_b:
-            if ranges := ranges_by_page.get(page.page_num):
-                raw_body, _ = signature_body(page.raw_text, ranges)
-                page = page.model_copy(update={"raw_text": raw_body, "normalized_text": _normalize_content(raw_body)})
-            alignment_targets.append(page)
         aligned_indices = _align_page_indices(
-            pages_a, alignment_targets, budget=align_budget, warnings=warnings
+            pages_a, pages_b, budget=align_budget, warnings=warnings
         )
         for slot_index, (idx_a, idx_b) in enumerate(aligned_indices):
             page_a = pages_a[idx_a] if idx_a is not None else None
@@ -2426,8 +2306,7 @@ def compute_diff(
                 all_strict_matched = False
                 page_changes, inline_tokens, matched_strict, del_chars, ins_chars = (
                     _diff_modified_page(
-                        page_a, page_b, start_change_seq=len(all_changes), budget=page_budget,
-                        signatures=ranges_by_page.get(page_b.page_num),
+                        page_a, page_b, start_change_seq=len(all_changes), budget=page_budget
                     )
                 )
                 all_changes.extend(page_changes)
@@ -2555,8 +2434,6 @@ def compute_diff(
             all_norm_matched = False
             ins_chars = len(page_b.raw_text)
             total_inserted_chars += ins_chars
-            signatures_on_page = ranges_by_page.get(page_b.page_num, [])
-            page_body, _ = signature_body(page_b.raw_text, signatures_on_page)
             tokens = (
                 [DiffToken(op=DiffTokenOp.INSERT, text=page_b.raw_text)]
                 if page_b.raw_text
@@ -2570,19 +2447,17 @@ def compute_diff(
                     page_modified=page_b.page_num,
                     change_type=ChangeType.PAGE_ADDED,
                     original_text="",
-                    modified_text=page_body,
+                    modified_text=page_b.raw_text,
                     context_before="",
                     context_after="",
                     char_offset_original=0,
                     char_offset_modified=0,
                     deleted_chars=0,
-                    inserted_chars=len(page_body),
-                    tokens=[DiffToken(op=DiffTokenOp.INSERT, text=page_body)] if page_body else [],
+                    inserted_chars=ins_chars,
+                    tokens=tokens,
                     risk_level=RiskLevel.LOW,
                 )
             )
-            signature_changes = _added_page_signature_changes(page_b, signatures_on_page, sequence=seq)
-            all_changes.extend(signature_changes)
             resolved_alignments.append(
                 PageAlignment(
                     slot_index=slot_index,
@@ -2603,7 +2478,7 @@ def compute_diff(
                     strict_similarity=0.0,
                     normalized_similarity=0.0,
                     exact_match=False,
-                    change_count=1 + len(signature_changes),
+                    change_count=1,
                     deleted_chars=0,
                     inserted_chars=ins_chars,
                     extraction_method_original=None,
@@ -2643,6 +2518,8 @@ def compute_diff(
         for alignment in resolved_alignments:
             alignment.incomplete = True
 
+    if not warnings:
+        note_signature_changes(all_changes)
     return DiffResult(
         alignments=resolved_alignments,
         page_diffs=page_diffs,
