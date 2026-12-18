@@ -47,7 +47,7 @@ def run_js(case: str, payload: object = None) -> None:
         ["node", "-e", HARNESS + case, str(SCRIPT)],
         input=json.dumps(payload),
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=10,
         check=False,
     )

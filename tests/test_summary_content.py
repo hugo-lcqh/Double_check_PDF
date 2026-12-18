@@ -47,7 +47,7 @@ const ids = (items) => items.map((item) => item.rows.map((row) => row.evidence.i
 def run_js(case: str, payload: object = None) -> None:
     result = subprocess.run(
         ["node", "-e", HARNESS + case, str(STATIC)],
-        input=json.dumps(payload), capture_output=True, text=True, timeout=10, check=False,
+        input=json.dumps(payload), capture_output=True, encoding="utf-8", timeout=10, check=False,
     )
     assert result.returncode == 0, result.stderr
 

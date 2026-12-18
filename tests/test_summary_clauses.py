@@ -16,7 +16,7 @@ process.stdout.write(JSON.stringify(vm.runInContext("cases.map(resolveSummaryCla
 
 def resolve(*cases):
     result = subprocess.run(
-        ["node", "-e", RUN_CLAUSES, str(SCRIPT)], input=json.dumps(cases), text=True,
+        ["node", "-e", RUN_CLAUSES, str(SCRIPT)], input=json.dumps(cases), encoding="utf-8",
         capture_output=True, timeout=10, check=False,
     )
     assert result.returncode == 0, result.stderr
